@@ -17,6 +17,12 @@ const NAVBAR_SPACER_HEIGHT = 64;
 /** 播放条展开时，滚动内容底部预留高度（播放条 84px + 底部边距 16px + 安全余量 4px） */
 const PLAYBAR_SPACER_HEIGHT = 104;
 
+/** 回到顶部按钮被悬停超过该时长且没有任何操作时，向左让开被挡住的内容 */
+const BACK_TO_TOP_DWELL_MS = 2000;
+
+/** 让位时向左移动的距离（按钮宽度 40 + 间距 16），正好腾出原来的占位 */
+const BACK_TO_TOP_DWELL_SHIFT = 56;
+
 const ScrollContainer = ({
   ref,
   options,
@@ -37,7 +43,11 @@ const ScrollContainer = ({
   const internalRef = useRef<OverlayScrollbarsComponentRef<"div"> | null>(null);
   const scrollRef = ref ?? internalRef;
   const [showBackToTop, setShowBackToTop] = useState(false);
+  const [backToTopShifted, setBackToTopShifted] = useState(false);
   const [inMainContent, setInMainContent] = useState(false);
+  const backToTopElRef = useRef<HTMLDivElement | null>(null);
+  const dwellTimerRef = useRef<number | null>(null);
+  const dwellAnchorRef = useRef<DOMRect | null>(null);
   const { theme } = useTheme();
   const isDark = theme === "dark";
   const playbarCollapsed = useSettings(s => s.playbarCollapsed);
@@ -62,7 +72,64 @@ const ScrollContainer = ({
     }
   }, [resetOnChange, scrollRef]);
 
+  const clearDwellTimer = () => {
+    if (dwellTimerRef.current !== null) {
+      window.clearTimeout(dwellTimerRef.current);
+      dwellTimerRef.current = null;
+    }
+  };
+
+  const resetBackToTopShift = () => {
+    clearDwellTimer();
+    setBackToTopShifted(false);
+  };
+
+  const handleBackToTopEnter = () => {
+    if (backToTopShifted) return;
+    clearDwellTimer();
+    dwellTimerRef.current = window.setTimeout(() => {
+      dwellTimerRef.current = null;
+      dwellAnchorRef.current = backToTopElRef.current?.getBoundingClientRect() ?? null;
+      setBackToTopShifted(true);
+    }, BACK_TO_TOP_DWELL_MS);
+  };
+
+  const handleBackToTopLeave = () => {
+    if (backToTopShifted) return;
+    clearDwellTimer();
+  };
+
+  // 让位后指针离开「原占位 + 让位后的按钮」才归位，避免按钮一挪走就弹回来
+  useEffect(() => {
+    if (!backToTopShifted) return;
+
+    const hit = (rect: DOMRect | null | undefined, x: number, y: number) =>
+      !!rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+
+    const handlePointerMove = (event: PointerEvent) => {
+      const { clientX, clientY } = event;
+
+      if (
+        hit(dwellAnchorRef.current, clientX, clientY) ||
+        hit(backToTopElRef.current?.getBoundingClientRect(), clientX, clientY)
+      ) {
+        return;
+      }
+
+      setBackToTopShifted(false);
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+
+    return () => window.removeEventListener("pointermove", handlePointerMove);
+  }, [backToTopShifted]);
+
+  useEffect(() => {
+    return () => clearDwellTimer();
+  }, []);
+
   const handleBackToTop = () => {
+    resetBackToTopShift();
     const viewport = scrollRef.current?.osInstance()?.elements().viewport as HTMLElement | null;
 
     if (!viewport) return;
@@ -84,6 +151,7 @@ const ScrollContainer = ({
       }}
       events={{
         scroll: instance => {
+          resetBackToTopShift();
           if (!enableBackToTop) {
             setShowBackToTop(false);
             return;
@@ -100,10 +168,13 @@ const ScrollContainer = ({
         <AnimatePresence>
           {enableBackToTop && showBackToTop && (
             <motion.div
-              initial={{ scale: 0.6, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
+              ref={backToTopElRef}
+              initial={{ scale: 0.6, opacity: 0, x: 0 }}
+              animate={{ scale: 1, opacity: 1, x: backToTopShifted ? -BACK_TO_TOP_DWELL_SHIFT : 0 }}
               exit={{ scale: 0.6, opacity: 0 }}
               transition={{ duration: 0.25, ease: [0.4, 0, 0.2, 1] }}
+              onPointerEnter={handleBackToTopEnter}
+              onPointerLeave={handleBackToTopLeave}
               onClick={handleBackToTop}
               role="button"
               tabIndex={0}
