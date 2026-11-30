@@ -5,7 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢您反馈 Bug！请填写以下表单。
+        感谢您反馈 Bug！
+
+        **AI 会自动接单处理所提交的问题，如有修复内容，将在每周的大版本中发布。** 请按下表单填写，越详细越容易被快速定位与修复。
 
   - type: input
     id: version
@@ -32,13 +34,28 @@ body:
     attributes:
       label: 问题描述
       description: |
-        请描述该问题并附带问题截图，方便我们定位问题并排查。
-        可选择附上应用日志文件，以便快速定位问题。
-        默认日志位置：
+        请详细描述该问题，并按以下要点补充：
+
+        1. **现象**：出现了什么异常？
+        2. **预期**：您期望的正确行为是什么？
+        3. **复现步骤**：从打开应用到出现问题的完整操作步骤。
+        4. **环境**：操作系统版本、设备型号（如有）。
+
+        如有截图或屏幕录制，请直接粘贴或上传到下方。默认日志位置：
         - Windows: C:/Users/<用户名>/AppData/Roaming/Biu/logs/main.log 或 renderer.log
         - macOS: ~/Library/Application Support/Biu/logs/main.log 或 renderer.log
         - Linux: ~/.config/Biu/logs/main.log 或 renderer.log
+
         您可以直接将日志文件拖拽到下方的输入框中上传。
       placeholder: 详细问题描述...
     validations:
       required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志与截图
+      description: 可选。请粘贴相关日志片段，或上传截图/录屏。不要上传包含个人敏感信息（如密码、Token）的日志。
+      placeholder: 日志片段...
+    validations:
+      required: false

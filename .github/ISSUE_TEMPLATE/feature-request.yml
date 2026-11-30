@@ -2,11 +2,24 @@ name: ✨ 提需求 (Feature Request)
 description: 建议添加新功能
 labels: ["✨feature"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢您提出新功能建议！
+
+        **AI 会自动接单处理所提交的问题，如有修复内容，将在每周的大版本中发布。** 请按下表单填写，越详细越容易被评估与开发。
+
   - type: textarea
     id: description
     attributes:
       label: 需求详情
-      description: 请描述你想要的功能是什么。
+      description: |
+        请详细描述您想要的功能：
+
+        1. **功能是什么**：您希望添加什么功能？
+        2. **解决什么问题**：这个功能能解决您的什么痛点？
+        3. **期望行为**：理想情况下它应该如何工作？
+        4. **替代方案**：您是否尝试过其他方式解决？（可选）
       placeholder: 我希望添加一个...功能，因为...
     validations:
       required: true
