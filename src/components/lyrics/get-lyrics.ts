@@ -260,11 +260,17 @@ export async function getLyricsByBili(params: WebPlayerParams) {
  * 不按搜索接口返回顺序直接取第一个。
  */
 export interface GetLyricsAutoOptions {
+  /** 歌手 / UP 主名称，用于候选歌手匹配和 q4 查询词 */
   artist?: string;
+  /** 歌词缓存 key 使用的 B 站稿件 bvid */
   bvid?: string;
+  /** 歌词缓存 key 使用的 B 站分集 cid（string，区别于 params.cid） */
   cid?: string;
+  /** 目标时长（秒） */
   duration?: number;
+  /** 歌曲标题，q0 原始完整标题即取自这里 */
   keyword: string;
+  /** 传给 B 站播放器接口的参数；其中 params.cid 是 number */
   params: WebPlayerParams;
 }
 

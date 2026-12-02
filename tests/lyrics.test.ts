@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { getLyricsAuto, parseLrcToLines } from "@/components/lyrics/get-lyrics";
 import {
   buildSearchQueries,
+  dedupeCandidates,
   extractCoreTitle,
   getMatchedTags,
   type LyricsCandidate,
@@ -197,7 +198,7 @@ describe("候选排序与时长选择", () => {
     expect(ordered[0].candidate.id).toBe(2);
   });
 
-  test("候选无时长时不参与时长排序", () => {
+  test("无时长候选优先于时长差过大的候选", () => {
     const catalog = [
       candidate({ id: 1, name: "歌姬失格", duration: undefined }),
       candidate({ id: 2, name: "歌姬失格", duration: 500 }),
@@ -206,6 +207,39 @@ describe("候选排序与时长选择", () => {
     const ordered = orderCandidates(scored, 301);
 
     expect(ordered[0].candidate.id).toBe(1);
+  });
+
+  test("LrcLib 缺少 id 时按歌名/歌手/时长去重，不误合并", () => {
+    const first = candidate({
+      artists: ["ピノキオピー"],
+      duration: 301,
+      id: 0,
+      name: "歌姬失格",
+      source: "lrclib",
+    });
+    const another = candidate({
+      artists: ["ピノキオピー"],
+      duration: 301,
+      id: 0,
+      name: "别的歌",
+      source: "lrclib",
+    });
+    const duplicate = candidate({
+      artists: ["ピノキオピー"],
+      duration: 301,
+      id: 0,
+      name: "歌姬失格",
+      source: "lrclib",
+    });
+    const differentDuration = candidate({
+      artists: ["ピノキオピー"],
+      duration: 280,
+      id: 0,
+      name: "歌姬失格",
+      source: "lrclib",
+    });
+
+    expect(dedupeCandidates([first, another, duplicate, differentDuration])).toHaveLength(3);
   });
 
   test("有时长且有效的候选优先于无时长候选", () => {
