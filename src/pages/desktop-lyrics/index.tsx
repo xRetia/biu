@@ -359,7 +359,7 @@ const DesktopLyrics = () => {
   };
 
   // 异步加载歌词（与迷你播放器同源：先读缓存，未命中再搜索）
-  const loadLyrics = async (bvid: string, cid: string, songTitle: string) => {
+  const loadLyrics = async (bvid: string, cid: string, songTitle: string, duration?: number, artist?: string) => {
     const key = `${bvid}-${cid}`;
     if (loadedKeyRef.current === key) return;
     if (loadingRef.current) return;
@@ -377,7 +377,7 @@ const DesktopLyrics = () => {
       if (!lines.length) {
         const params: WebPlayerParams = { cid: Number(cid) };
         if (bvid) params.bvid = bvid;
-        const result = await getLyricsAuto(params, songTitle || "", bvid, cid);
+        const result = await getLyricsAuto(params, songTitle || "", bvid, cid, duration, artist);
         if (result?.lyrics.length) lines = result.lyrics;
       }
 
@@ -431,7 +431,7 @@ const DesktopLyrics = () => {
       if (next.bvid && next.cid) {
         const key = `${next.bvid}-${next.cid}`;
         if (loadedKeyRef.current !== key && !loadingRef.current) {
-          void loadLyrics(next.bvid, next.cid, next.title || "");
+          void loadLyrics(next.bvid, next.cid, next.title || "", next.duration, next.ownerName);
         }
       } else if (loadedKeyRef.current) {
         loadedKeyRef.current = "";

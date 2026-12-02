@@ -2,7 +2,20 @@ import { getLyric } from "@/service/ai-lyrics";
 import { getWebPlayerInfo, type WebPlayerParams } from "@/service/web-player";
 import { StoreNameMap } from "@shared/store";
 
-const timeTagPattern = /\[(\d{1,2}):(\d{1,2})(?:\.(\d{1,3}))?\]/g;
+import {
+  buildSearchQueries,
+  dedupeCandidates,
+  extractCoreTitle,
+  getMatchedTags,
+  type LyricsCandidate,
+  type LyricsMatchHints,
+  orderCandidates,
+  rankCandidates,
+  type ScoredCandidate,
+  type SearchQuery,
+} from "./lyric-match";
+
+const timeTagPattern = /\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
 
 export function parseLrcToLines(raw?: string | null) {
   if (!raw) return [] as LyricLine[];
@@ -29,44 +42,167 @@ export function parseLrcToLines(raw?: string | null) {
   return result.toSorted((a, b) => a.time - b.time);
 }
 
-/**
- * 尝试从网易云搜索歌词
- * 返回 { lyrics, tLyrics } 原始 LRC 文本（未解析），找不到则返回 null
- */
-async function searchNeteaseLyrics(keyword: string): Promise<{ lyrics: string; tLyrics: string } | null> {
-  try {
-    const searchRes = await window.electron.searchNeteaseSongs({
-      s: keyword,
-      type: 1,
-      limit: 5,
-      offset: 0,
-    });
-    const firstSong = searchRes?.result?.songs?.[0];
-    if (!firstSong?.id) return null;
+function mapNeteaseCandidates(songs: NeteaseSong[] | undefined, query: SearchQuery): LyricsCandidate[] {
+  return (songs ?? [])
+    .filter((song): song is NeteaseSong & { id: number } => typeof song.id === "number")
+    .map(song => ({
+      artists: (song.artists ?? []).map(artist => artist.name).filter((name): name is string => Boolean(name)),
+      duration: song.duration ? song.duration / 1000 : undefined,
+      id: song.id,
+      name: song.name ?? "",
+      query: query.query,
+      queryType: query.type,
+      source: "netease" as const,
+    }));
+}
 
-    const lyricsRes = await window.electron.getNeteaseLyrics({ id: firstSong.id });
-    const lyrics = lyricsRes?.lrc?.lyric?.trim() || lyricsRes?.klyric?.lyric?.trim() || "";
-    const tLyrics = lyricsRes?.tlyric?.lyric?.trim() || "";
+function mapLrclibCandidates(items: SearchSongByLrclibResponse[] | undefined, query: SearchQuery): LyricsCandidate[] {
+  return (items ?? [])
+    .filter(item => item.syncedLyrics?.trim())
+    .map(item => ({
+      artists: item.artistName ? [item.artistName] : [],
+      duration: item.duration && item.duration > 0 ? item.duration : undefined,
+      id: typeof item.id === "number" ? item.id : 0,
+      lyrics: item.syncedLyrics?.trim() || "",
+      name: item.trackName || item.name || "",
+      query: query.query,
+      queryType: query.type,
+      source: "lrclib" as const,
+    }));
+}
+
+async function searchNeteaseCandidates(queries: SearchQuery[]) {
+  const candidates: LyricsCandidate[] = [];
+
+  for (const query of queries) {
+    try {
+      const res = await window.electron.searchNeteaseSongs({
+        s: query.query,
+        type: 1,
+        limit: 20,
+        offset: 0,
+      });
+      candidates.push(...mapNeteaseCandidates(res?.result?.songs, query));
+    } catch (error) {
+      console.warn("[lyrics] 网易云搜索失败：", query.query, error);
+    }
+  }
+
+  return dedupeCandidates(candidates);
+}
+
+async function searchLrclibCandidates(queries: SearchQuery[]) {
+  const candidates: LyricsCandidate[] = [];
+
+  for (const query of queries) {
+    try {
+      const res = await window.electron.searchLrclibLyrics({ q: query.query });
+      candidates.push(...mapLrclibCandidates(res, query));
+    } catch (error) {
+      console.warn("[lyrics] LrcLib 搜索失败：", query.query, error);
+    }
+  }
+
+  return dedupeCandidates(candidates);
+}
+
+interface ResolvedLyricText {
+  lyrics: string;
+  tLyrics: string;
+}
+
+async function resolveCandidateLyrics(candidate: LyricsCandidate): Promise<ResolvedLyricText | null> {
+  if (candidate.source === "lrclib") {
+    const lyrics = candidate.lyrics?.trim();
+
+    return lyrics ? { lyrics, tLyrics: candidate.tLyrics?.trim() || "" } : null;
+  }
+
+  try {
+    const res = await window.electron.getNeteaseLyrics({ id: candidate.id });
+    const lyrics = res?.lrc?.lyric?.trim() || res?.klyric?.lyric?.trim() || "";
     if (!lyrics) return null;
 
-    return { lyrics, tLyrics };
-  } catch {
+    return { lyrics, tLyrics: res?.tlyric?.lyric?.trim() || "" };
+  } catch (error) {
+    console.warn("[lyrics] 获取网易云歌词失败：", candidate.name, error);
+
     return null;
   }
 }
 
-/**
- * 尝试从 LrcLib 搜索歌词
- * 返回原始 synced LRC 文本，找不到则返回 null
- */
-async function searchLrclibLyrics(keyword: string): Promise<string | null> {
-  try {
-    const res = await window.electron.searchLrclibLyrics({ q: keyword });
-    const first = res?.find(item => item.syncedLyrics?.trim());
-    return first?.syncedLyrics?.trim() || null;
-  } catch {
-    return null;
+function logScoredCandidates(label: string, scored: ScoredCandidate[]) {
+  if (!scored.length) {
+    console.info(`[lyrics] ${label}：无歌名命中候选`);
+
+    return;
   }
+
+  console.info(
+    `[lyrics] ${label} Top${Math.min(5, scored.length)}：`,
+    scored.slice(0, 5).map(item => ({
+      name: item.candidate.name,
+      duration: item.candidate.duration,
+      similarity: Number(item.nameSimilarity.toFixed(3)),
+      durationDiff: item.durationDiff === undefined ? "-" : Number(item.durationDiff.toFixed(1)),
+      artistMatch: item.artistMatch,
+      versionMatch: item.versionMatch,
+      query: item.candidate.query,
+      queryType: item.candidate.queryType,
+      source: item.candidate.source,
+    })),
+  );
+}
+
+interface PickedLyrics {
+  candidate: LyricsCandidate;
+  lyrics: ResolvedLyricText;
+  parsed: LyricLine[];
+  scored: ScoredCandidate;
+}
+
+async function pickFromCandidates(
+  candidates: LyricsCandidate[],
+  hints: LyricsMatchHints,
+  label: string,
+): Promise<PickedLyrics | null> {
+  const ranked = rankCandidates(candidates, hints);
+  logScoredCandidates(label, ranked);
+  if (!ranked.length) return null;
+
+  const ordered = orderCandidates(ranked, hints.duration);
+
+  for (const scored of ordered) {
+    const lyrics = await resolveCandidateLyrics(scored.candidate);
+    if (!lyrics) continue;
+
+    const parsed = parseLrcToLines(lyrics.lyrics);
+    if (!parsed.length) continue;
+
+    const reason = label.includes("原始")
+      ? "原始完整查询命中"
+      : scored.durationDiff !== undefined && scored.durationDiff <= 30
+        ? "时长最接近"
+        : "歌名相似度";
+
+    console.info("[lyrics] 最终选择：", {
+      reason,
+      name: scored.candidate.name,
+      duration: scored.candidate.duration,
+      targetDuration: hints.duration,
+      durationDiff: scored.durationDiff,
+      similarity: Number(scored.nameSimilarity.toFixed(3)),
+      artistMatch: scored.artistMatch,
+      versionMatch: scored.versionMatch,
+      query: scored.candidate.query,
+      queryType: scored.candidate.queryType,
+      source: scored.candidate.source,
+    });
+
+    return { candidate: scored.candidate, lyrics, parsed, scored };
+  }
+
+  return null;
 }
 
 /**
@@ -113,41 +249,94 @@ export async function getLyricsByBili(params: WebPlayerParams) {
 
 /**
  * 自动搜索歌词的 fallback 链：
- * 1. B 站 CC 字幕（getLyricsByBili）
- * 2. 网易云音乐搜索
- * 3. LrcLib 搜索
+ * 1. B 站 CC 字幕
+ * 2. 原始完整歌名（网易云 → LrcLib）
+ * 3. 兜底 query（括号内歌名 / 主标题 / 去括号标题 / 主标题+歌手）
  *
- * 找到后自动缓存到 LyricsCache，避免重复搜索。
- * 返回解析后的 { lyrics, tLyrics }，找不到则返回 null。
+ * 音乐平台候选先按歌名相似度 ≥ 0.8 过滤，取 Top5 后再按目标时长差选择；
+ * 不按搜索接口返回顺序直接取第一个。
  */
 export async function getLyricsAuto(
   params: WebPlayerParams,
   keyword: string,
   bvid?: string,
   cid?: string,
+  duration?: number,
+  artist?: string,
 ): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
-  // 1. B 站字幕
-  const biliResult = await getLyricsByBili(params);
-  if (biliResult?.length) return { lyrics: biliResult, tLyrics: [] };
+  const title = keyword?.trim();
+  if (!title) return null;
 
-  // 2. 网易云
-  const neteaseResult = await searchNeteaseLyrics(keyword);
-  if (neteaseResult) {
-    if (bvid && cid) await cacheLyrics(bvid, cid, neteaseResult.lyrics, neteaseResult.tLyrics);
-    const parsed = parseLrcToLines(neteaseResult.lyrics);
-    if (parsed.length) {
-      const parsedT = parseLrcToLines(neteaseResult.tLyrics);
-      return { lyrics: parsed, tLyrics: parsedT };
+  const hints: LyricsMatchHints = { artist, duration, title };
+  const queries = buildSearchQueries(title, artist);
+  const originalQuery = queries.find(query => query.type === "original");
+  const fallbackQueries = queries.filter(query => query.type !== "original");
+
+  console.info("[lyrics] 原始查询：", title);
+  console.info("[lyrics] 核心歌名：", extractCoreTitle(title));
+  console.info("[lyrics] 命中标签：", getMatchedTags(title));
+  console.info(
+    "[lyrics] 兜底查询：",
+    fallbackQueries.map(query => `${query.type}:${query.query}`),
+  );
+
+  // 1. B 站字幕：接口异常不能阻断后面的平台兜底
+  try {
+    const biliResult = await getLyricsByBili(params);
+    if (biliResult?.length) return { lyrics: biliResult, tLyrics: [] };
+  } catch (error) {
+    console.warn("[lyrics] B 站字幕获取失败，尝试音乐平台兜底", error);
+  }
+
+  // 2. 原始完整歌名：q0 高置信结果优先，先网易云再 LrcLib
+  if (originalQuery) {
+    const neteaseOriginal = await pickFromCandidates(
+      await searchNeteaseCandidates([originalQuery]),
+      hints,
+      "原始查询-网易云",
+    );
+    if (neteaseOriginal) {
+      if (bvid && cid) await cacheLyrics(bvid, cid, neteaseOriginal.lyrics.lyrics, neteaseOriginal.lyrics.tLyrics);
+
+      return {
+        lyrics: neteaseOriginal.parsed,
+        tLyrics: parseLrcToLines(neteaseOriginal.lyrics.tLyrics),
+      };
+    }
+
+    const lrclibOriginal = await pickFromCandidates(
+      await searchLrclibCandidates([originalQuery]),
+      hints,
+      "原始查询-LrcLib",
+    );
+    if (lrclibOriginal) {
+      if (bvid && cid) await cacheLyrics(bvid, cid, lrclibOriginal.lyrics.lyrics, lrclibOriginal.lyrics.tLyrics);
+
+      return {
+        lyrics: lrclibOriginal.parsed,
+        tLyrics: parseLrcToLines(lrclibOriginal.lyrics.tLyrics),
+      };
     }
   }
 
-  // 3. LrcLib
-  const lrclibResult = await searchLrclibLyrics(keyword);
-  if (lrclibResult) {
-    if (bvid && cid) await cacheLyrics(bvid, cid, lrclibResult);
-    const parsed = parseLrcToLines(lrclibResult);
-    if (parsed.length) return { lyrics: parsed, tLyrics: [] };
+  // 3. 兜底 query：合并网易云 + LrcLib 结果，去重后统一按歌名命中 + 分数选择
+  if (fallbackQueries.length) {
+    const neteaseCandidates = await searchNeteaseCandidates(fallbackQueries);
+    const lrclibCandidates = await searchLrclibCandidates(fallbackQueries);
+    const merged = dedupeCandidates([...neteaseCandidates, ...lrclibCandidates]);
+    const fallbackResult = await pickFromCandidates(merged, hints, "兜底查询");
+
+    if (fallbackResult) {
+      if (bvid && cid) await cacheLyrics(bvid, cid, fallbackResult.lyrics.lyrics, fallbackResult.lyrics.tLyrics);
+
+      return {
+        lyrics: fallbackResult.parsed,
+        tLyrics: parseLrcToLines(fallbackResult.lyrics.tLyrics),
+      };
+    }
   }
+
+  console.info("[lyrics] 所有歌词源均未命中：", title);
 
   return null;
 }
