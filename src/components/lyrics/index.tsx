@@ -170,14 +170,14 @@ const Lyrics = ({
         }
 
         const keyword = playItem.pageTitle || playItem.title;
-        const result = await getLyricsAuto(
+        const result = await getLyricsAuto({
           params,
           keyword,
-          playItem.bvid,
-          playItem.cid,
-          playItem.duration,
-          playItem.ownerName,
-        );
+          bvid: playItem.bvid,
+          cid: playItem.cid,
+          duration: playItem.duration,
+          artist: playItem.ownerName,
+        });
 
         if (canceled) return;
 

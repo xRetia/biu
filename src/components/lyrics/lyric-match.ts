@@ -537,9 +537,16 @@ export function orderCandidates(scored: ScoredCandidate[], targetDuration?: numb
   const minDiff = Math.min(...durationPool.map(item => item.durationDiff as number));
   const near = durationPool.filter(item => (item.durationDiff as number) <= minDiff + 2);
   const nearSet = new Set(near);
-  const rest = pool.filter(item => !nearSet.has(item));
 
-  return [...near.toSorted(compareBySelection), ...rest];
+  // 有时长且在 30 秒内的候选优先尝试；无时长候选放在它们之后，
+  // 只有所有有时长候选都不可用时才尝试无时长候选。
+  const remainingValid = valid
+    .filter(item => !nearSet.has(item))
+    .toSorted((a, b) => (a.durationDiff as number) - (b.durationDiff as number) || compareBySelection(a, b));
+  const noDuration = pool.filter(item => item.durationDiff === undefined);
+  const invalidTimed = pool.filter(item => item.durationDiff !== undefined && (item.durationDiff as number) > 30);
+
+  return [...near.toSorted(compareBySelection), ...remainingValid, ...noDuration, ...invalidTimed];
 }
 
 function getCandidateKey(candidate: LyricsCandidate) {

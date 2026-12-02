@@ -377,7 +377,7 @@ const DesktopLyrics = () => {
       if (!lines.length) {
         const params: WebPlayerParams = { cid: Number(cid) };
         if (bvid) params.bvid = bvid;
-        const result = await getLyricsAuto(params, songTitle || "", bvid, cid, duration, artist);
+        const result = await getLyricsAuto({ params, keyword: songTitle || "", bvid, cid, duration, artist });
         if (result?.lyrics.length) lines = result.lyrics;
       }
 

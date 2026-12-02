@@ -208,6 +208,17 @@ describe("候选排序与时长选择", () => {
     expect(ordered[0].candidate.id).toBe(1);
   });
 
+  test("有时长且有效的候选优先于无时长候选", () => {
+    const catalog = [
+      candidate({ id: 1, name: "歌姬失格", duration: undefined }),
+      candidate({ id: 2, name: "歌姬失格", duration: 301 }),
+    ];
+    const scored = rankCandidates(catalog, { duration: 301, title: "歌姬失格" });
+    const ordered = orderCandidates(scored, 301);
+
+    expect(ordered.map(item => item.candidate.id)).toEqual([2, 1]);
+  });
+
   test("时长差超过 30 秒的候选基本排除", () => {
     const catalog = [
       candidate({ id: 1, name: "歌姬失格", duration: 100 }),
@@ -248,7 +259,14 @@ describe("getLyricsAuto 搜索流程", () => {
       result: { songs: [{ id: 1, name: "歌姬失格", duration: 301_000 }] },
     });
 
-    const result = await getLyricsAuto({ cid: 1 }, title, "BV1", "1", 301, "ピノキオピー");
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: title,
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+      artist: "ピノキオピー",
+    });
 
     expect(electronMock.searchNeteaseSongs).toHaveBeenCalledTimes(1);
     expect(electronMock.searchNeteaseSongs).toHaveBeenCalledWith({
@@ -267,7 +285,7 @@ describe("getLyricsAuto 搜索流程", () => {
       s === title ? { result: { songs: [] } } : { result: { songs: [{ id: 2, name: "歌姬失格", duration: 301_000 }] } },
     );
 
-    const result = await getLyricsAuto({ cid: 1 }, title, "BV1", "1", 301);
+    const result = await getLyricsAuto({ params: { cid: 1 }, keyword: title, bvid: "BV1", cid: "1", duration: 301 });
 
     expect(electronMock.searchNeteaseSongs).toHaveBeenNthCalledWith(1, {
       s: title,
@@ -292,7 +310,7 @@ describe("getLyricsAuto 搜索流程", () => {
         : { result: { songs: [{ id: 2, name: "歌姬失格", duration: 301_000 }] } },
     );
 
-    const result = await getLyricsAuto({ cid: 1 }, title, "BV1", "1", 301);
+    const result = await getLyricsAuto({ params: { cid: 1 }, keyword: title, bvid: "BV1", cid: "1", duration: 301 });
 
     expect(electronMock.searchNeteaseSongs).toHaveBeenNthCalledWith(1, {
       s: title,
@@ -314,7 +332,13 @@ describe("getLyricsAuto 搜索流程", () => {
       { artistName: "ピノキオピー", duration: 301, id: 9, syncedLyrics: LRC, trackName: "歌姬失格" },
     ]);
 
-    const result = await getLyricsAuto({ cid: 1 }, "歌姬失格", "BV1", "1", 301);
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+    });
 
     expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
   });
@@ -336,7 +360,13 @@ describe("getLyricsAuto 搜索流程", () => {
       return { lrc: { lyric: LRC } };
     });
 
-    const result = await getLyricsAuto({ cid: 1 }, "歌姬失格", "BV1", "1", 301);
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+    });
 
     expect(fetchedIds).toEqual([3]);
     expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);

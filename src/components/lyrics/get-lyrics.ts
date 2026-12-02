@@ -74,6 +74,7 @@ function mapLrclibCandidates(items: SearchSongByLrclibResponse[] | undefined, qu
 async function searchNeteaseCandidates(queries: SearchQuery[]) {
   const candidates: LyricsCandidate[] = [];
 
+  // 串行查询：避免同时请求多个关键词触发网易云风控/限流
   for (const query of queries) {
     try {
       const res = await window.electron.searchNeteaseSongs({
@@ -94,6 +95,7 @@ async function searchNeteaseCandidates(queries: SearchQuery[]) {
 async function searchLrclibCandidates(queries: SearchQuery[]) {
   const candidates: LyricsCandidate[] = [];
 
+  // 串行查询：避免并发请求过多被限流
   for (const query of queries) {
     try {
       const res = await window.electron.searchLrclibLyrics({ q: query.query });
@@ -165,6 +167,7 @@ async function pickFromCandidates(
   candidates: LyricsCandidate[],
   hints: LyricsMatchHints,
   label: string,
+  isOriginal = false,
 ): Promise<PickedLyrics | null> {
   const ranked = rankCandidates(candidates, hints);
   logScoredCandidates(label, ranked);
@@ -179,7 +182,7 @@ async function pickFromCandidates(
     const parsed = parseLrcToLines(lyrics.lyrics);
     if (!parsed.length) continue;
 
-    const reason = label.includes("原始")
+    const reason = isOriginal
       ? "原始完整查询命中"
       : scored.durationDiff !== undefined && scored.durationDiff <= 30
         ? "时长最接近"
@@ -256,14 +259,23 @@ export async function getLyricsByBili(params: WebPlayerParams) {
  * 音乐平台候选先按歌名相似度 ≥ 0.8 过滤，取 Top5 后再按目标时长差选择；
  * 不按搜索接口返回顺序直接取第一个。
  */
-export async function getLyricsAuto(
-  params: WebPlayerParams,
-  keyword: string,
-  bvid?: string,
-  cid?: string,
-  duration?: number,
-  artist?: string,
-): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
+export interface GetLyricsAutoOptions {
+  artist?: string;
+  bvid?: string;
+  cid?: string;
+  duration?: number;
+  keyword: string;
+  params: WebPlayerParams;
+}
+
+export async function getLyricsAuto({
+  params,
+  keyword,
+  bvid,
+  cid,
+  duration,
+  artist,
+}: GetLyricsAutoOptions): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
   const title = keyword?.trim();
   if (!title) return null;
 
@@ -294,6 +306,7 @@ export async function getLyricsAuto(
       await searchNeteaseCandidates([originalQuery]),
       hints,
       "原始查询-网易云",
+      true,
     );
     if (neteaseOriginal) {
       if (bvid && cid) await cacheLyrics(bvid, cid, neteaseOriginal.lyrics.lyrics, neteaseOriginal.lyrics.tLyrics);
@@ -308,6 +321,7 @@ export async function getLyricsAuto(
       await searchLrclibCandidates([originalQuery]),
       hints,
       "原始查询-LrcLib",
+      true,
     );
     if (lrclibOriginal) {
       if (bvid && cid) await cacheLyrics(bvid, cid, lrclibOriginal.lyrics.lyrics, lrclibOriginal.lyrics.tLyrics);
