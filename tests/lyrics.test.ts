@@ -273,6 +273,23 @@ describe("候选排序与时长选择", () => {
     expect(scored.map(item => item.candidate.id)).toEqual([3]);
   });
 
+  test("歌名自身带 feat. 时不能被标签过滤误杀", () => {
+    const scored = rankCandidates(
+      [
+        candidate({
+          artists: ["東京真中"],
+          duration: 143,
+          id: 3419957257,
+          name: "フォーモ feat. 重音テト",
+        }),
+      ],
+      { duration: 143, title: "【本家投稿】東京真中 - フォーモ feat. 重音テト" },
+    );
+
+    expect(scored).toHaveLength(1);
+    expect(scored[0].candidate.id).toBe(3419957257);
+  });
+
   test("歌名本身就叫 4K 时仍能命中", () => {
     const scored = rankCandidates([candidate({ id: 1, name: "4K" })], { title: "《4K》" });
 
@@ -310,6 +327,36 @@ describe("getLyricsAuto 搜索流程", () => {
       offset: 0,
     });
     expect(electronMock.searchLrclibLyrics).not.toHaveBeenCalled();
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+
+  test("q0 结果歌名带 feat. 时不会被过滤误杀", async () => {
+    const title = "【本家投稿】東京真中 - フォーモ feat. 重音テト";
+
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: {
+        songs: [
+          {
+            id: 3419957257,
+            name: "フォーモ feat. 重音テト",
+            artists: [{ name: "東京真中" }],
+            duration: 143_000,
+          },
+        ],
+      },
+    });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: title,
+      bvid: "BV1",
+      cid: "1",
+      duration: 143,
+      artist: "東京真中",
+    });
+
+    expect(electronMock.searchNeteaseSongs).toHaveBeenCalledTimes(1);
+    expect(electronMock.getNeteaseLyrics).toHaveBeenCalledWith({ id: 3419957257 });
     expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
   });
 

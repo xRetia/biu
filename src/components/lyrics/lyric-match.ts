@@ -485,6 +485,19 @@ function compareScored(a: ScoredCandidate, b: ScoredCandidate) {
   );
 }
 
+/** 候选名去掉所有标签后是否为空；只有"纯标签名"才需要特殊处理 */
+function isTagOnlyName(name: string) {
+  let stripped = normalizeText(name);
+  if (!stripped) return true;
+
+  for (const tag of FILTERABLE_TAGS) {
+    const normalizedTag = normalizeText(tag);
+    if (normalizedTag) stripped = stripped.split(normalizedTag).join("");
+  }
+
+  return stripped.length === 0;
+}
+
 /** 先按歌名命中过滤（相似度 ≥ 0.8），再按歌名/歌手/版本/来源排序 */
 export function rankCandidates(candidates: LyricsCandidate[], hints: LyricsMatchHints) {
   const normalizedTitle = normalizeText(hints.title);
@@ -494,9 +507,9 @@ export function rankCandidates(candidates: LyricsCandidate[], hints: LyricsMatch
     .filter(scored => {
       if (scored.nameSimilarity < 0.8) return false;
 
-      // 候选歌名本身就是标签（MV、录音棚等）时，不能因为主标题里也有这个标签就算命中；
-      // 除非整首歌名就是它（如《4K》《MV》）。
-      if (isFilterableTagContent(scored.coreName)) {
+      // 只有"纯标签名"（MV、录音棚等）才需要主标题完全等于它；
+      // 歌名里带 feat./prod. 这类词但仍有实际歌名的候选不能误杀。
+      if (isTagOnlyName(scored.coreName)) {
         return normalizedTitle === scored.coreName;
       }
 
