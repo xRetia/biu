@@ -18,7 +18,7 @@ const NAVBAR_SPACER_HEIGHT = 64;
 const PLAYBAR_SPACER_HEIGHT = 104;
 
 /** 回到顶部按钮被悬停超过该时长且没有任何操作时，向左让开被挡住的内容 */
-const BACK_TO_TOP_DWELL_MS = 2000;
+const BACK_TO_TOP_DWELL_MS = 1200;
 
 /** 让位时向左移动的距离（按钮宽度 40 + 间距 16），正好腾出原来的占位 */
 const BACK_TO_TOP_DWELL_SHIFT = 56;
