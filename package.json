@@ -1,6 +1,6 @@
 {
   "name": "biu",
-  "version": "3.0.1-xretia",
+  "version": "3.1.0-xretia",
   "private": true,
   "engines": {
     "node": "22.17.1"

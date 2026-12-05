@@ -1177,7 +1177,7 @@
             </svg>
             <span id="dlLabel">下载最新版本</span>
           </a>
-          <p class="ver" id="ver" aria-label="当前版本 v3.0.1，最新版">
+          <p class="ver" id="ver" aria-label="当前版本 v3.1.0，最新版">
             <span class="ver-label" aria-hidden="true">当前版本</span>
             <span class="ver-num" id="verNum" aria-hidden="true"></span>
             <span class="ver-latest" aria-hidden="true">最新版</span>
@@ -1593,7 +1593,7 @@ pnpm test       # Vitest</pre
 
       // 下载按钮：按当前系统和架构直接指向对应安装包，点一下就开始下载
       (() => {
-        const VERSION = "3.0.1-xretia";
+        const VERSION = "3.1.0-xretia";
         const BASE = `https://github.com/xRetia/biu/releases/download/v${VERSION}`;
         const btn = document.getElementById("dlBtn");
         const label = document.getElementById("dlLabel");
@@ -1645,11 +1645,11 @@ pnpm test       # Vitest</pre
           .catch(() => {});
       })();
 
-      // 版本号：滚动到 3.0.1
+      // 版本号：滚动到 3.1.0
       (() => {
         const box = document.getElementById("verNum");
         if (!box) return;
-        const target = "3.0.1";
+        const target = "3.1.0";
         const rows = "0123456789"
           .repeat(3)
           .split("")

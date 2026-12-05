@@ -1,5 +1,24 @@
 # Changelog
 
+## v3.1.0-xretia
+
+[compare changes](https://github.com/xRetia/biu/compare/v3.0.1-xretia...v3.1.0-xretia)
+
+这一版重点修复歌词自动匹配：标题里的来源标签不再干扰搜索，候选选择也不再看搜索结果顺序。
+
+### 🔥 功能优化
+
+- **歌词多源匹配**：先用原始完整歌名搜索，搜不到或置信度低时再用括号内歌名、去标签标题、主标题 + 歌手等兜底词 ([cc5220e](https://github.com/xRetia/biu/commit/cc5220e))
+- **候选排序**：先过滤歌名命中，再按歌名相似度、歌手、版本和时长选择；2 秒内视为同档时长，超过 30 秒的候选排到最后 ([cc5220e](https://github.com/xRetia/biu/commit/cc5220e))
+- **回到顶部按钮**：悬停 2 秒后自动左移让出下面条目的删除按钮，移开后恢复 ([4ef280c](https://github.com/xRetia/biu/commit/4ef280c))
+
+### 🩹 修复问题
+
+- **标题标签误伤**：Hi-res、4K、MV、日推歌单等来源标签不再混入兜底词；`feat.`、`prod.`、`歌名 - 歌手` 和简繁歌名不再被误杀 ([cc5220e](https://github.com/xRetia/biu/commit/cc5220e))
+- **网易云歌词时间戳**：`[mm:ss:xx]` 冒号分隔时间不再只显示「作词 / 作曲」两行 ([cc5220e](https://github.com/xRetia/biu/commit/cc5220e))
+- **LrcLib IPC 类型拼写**：修正 `SeachSongByLrclibParams` 拼写错误 ([cc5220e](https://github.com/xRetia/biu/commit/cc5220e))
+- **搜索建议面板**：补回面板圆角 ([edb6308](https://github.com/xRetia/biu/commit/edb6308))
+
 ## v3.0.1-xretia
 
 [compare changes](https://github.com/xRetia/biu/compare/v2.4.0-xretia...v3.0.1-xretia)
