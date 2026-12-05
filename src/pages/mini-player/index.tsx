@@ -255,7 +255,7 @@ const MiniPlayer = () => {
   }, [playMode]);
 
   // 异步加载歌词（去重：同一 bvid+cid 只拉一次）
-  const loadLyrics = async (bvid: string, cid: string, songTitle: string) => {
+  const loadLyrics = async (bvid: string, cid: string, songTitle: string, duration?: number, artist?: string) => {
     const key = `${bvid}-${cid}`;
     if (loadedLyricsKeyRef.current === key) return;
     if (lyricsLoadingRef.current) return;
@@ -273,7 +273,7 @@ const MiniPlayer = () => {
       if (!nextLines.length) {
         const params: WebPlayerParams = { cid: Number(cid) };
         if (bvid) params.bvid = bvid;
-        const result = await getLyricsAuto(params, songTitle || "", bvid, cid);
+        const result = await getLyricsAuto({ params, keyword: songTitle || "", bvid, cid, duration, artist });
         if (result?.lyrics.length) nextLines = result.lyrics;
       }
 
@@ -318,7 +318,7 @@ const MiniPlayer = () => {
       if (state.bvid && state.cid) {
         const key = `${state.bvid}-${state.cid}`;
         if (loadedLyricsKeyRef.current !== key && !lyricsLoadingRef.current) {
-          void loadLyrics(state.bvid, state.cid, state.title || "");
+          void loadLyrics(state.bvid, state.cid, state.title || "", state.duration, state.ownerName);
         }
       } else {
         // 无 bvid/cid → 清空歌词
