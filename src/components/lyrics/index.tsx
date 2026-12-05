@@ -31,7 +31,7 @@ type PlayItem = ReturnType<ReturnType<typeof usePlayList.getState>["getPlayItem"
 
 const activeTextBase = "text-white drop-shadow-[0_4px_24px_rgba(0,0,0,0.35)]";
 
-const timeTagPattern = /\[(\d{1,2}):(\d{1,2})(?:\.(\d{1,3}))?\]/g;
+const timeTagPattern = /\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
 
 const DEFAULT_FONT_SIZE = 20;
 const DEFAULT_OFFSET = 0;
@@ -170,7 +170,14 @@ const Lyrics = ({
         }
 
         const keyword = playItem.pageTitle || playItem.title;
-        const result = await getLyricsAuto(params, keyword, playItem.bvid, playItem.cid);
+        const result = await getLyricsAuto({
+          params,
+          keyword,
+          bvid: playItem.bvid,
+          cid: playItem.cid,
+          duration: playItem.duration,
+          artist: playItem.ownerName,
+        });
 
         if (canceled) return;
 
