@@ -115,7 +115,7 @@ const SearchInput: React.FC<SearchInputProps> = ({ onFocusChange }) => {
         className="window-no-drag w-full"
         classNames={{
           inputWrapper:
-            "border border-default-300/70 bg-default-400/20 dark:border-default-600/70 dark:bg-default-500/20 hover:bg-default-400/30 dark:hover:bg-default-500/30 group-data-[focus=true]:border-primary group-data-[focus=true]:bg-default-400/30 dark:group-data-[focus=true]:border-primary dark:group-data-[focus=true]:bg-default-500/30",
+            "bg-default-400/20 dark:bg-default-500/20 hover:bg-default-400/30 dark:hover:bg-default-500/30 group-data-[focus=true]:bg-default-400/30 dark:group-data-[focus=true]:bg-default-500/30",
         }}
       />
       {open &&

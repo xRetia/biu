@@ -84,7 +84,7 @@ const SearchButton = ({ onSearch }: Props) => {
               placeholder="搜索"
               startContent={<RiSearchLine size={18} className="text-default-400" />}
               classNames={{
-                inputWrapper: "h-10 border border-default-300/70 dark:border-default-600/70 pr-1",
+                inputWrapper: "h-10 pr-1",
               }}
             />
           </motion.div>
