@@ -214,15 +214,15 @@
         <code>win-portable</code>
       </td>
       <td>
-        解压/下载即用，不改系统配置<br />
+        解压 ZIP 后运行，不改系统配置<br />
         适合U盘/临时环境/无管理员权限
       </td>
       <td>
         应用内自动更新受限，通常需要手动下载替换
       </td>
       <td>
-        <code>Biu-&lt;version&gt;-win-portable-x64.exe</code><br />
-        <code>Biu-&lt;version&gt;-win-portable-arm64.exe</code>
+        <code>Biu-&lt;version&gt;-win-portable-x64.zip</code><br />
+        <code>Biu-&lt;version&gt;-win-portable-arm64.zip</code>
       </td>
     </tr>
     <tr>

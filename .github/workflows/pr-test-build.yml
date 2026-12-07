@@ -84,6 +84,7 @@ jobs:
           name: biu-${{ matrix.os }}
           path: |
             dist/artifacts/*.exe
+            dist/artifacts/*.zip
             dist/artifacts/*.yml
             dist/artifacts/*.dmg
             dist/artifacts/*.AppImage
