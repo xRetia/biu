@@ -1,5 +1,6 @@
 import { ipcMain } from "electron";
 
+import { translateTextsToZh } from "./api/bing-translate";
 import { getLyricsByLrclib } from "./api/lrclib-lyric";
 import { getLyricsByNetease, getSongByNetease } from "./api/netease-lyric";
 import { channel } from "./channel";
@@ -16,6 +17,11 @@ export function registerLyricsHandlers() {
 
   ipcMain.handle(channel.lyrics.searchLrclib, async (_, params: SearchSongByLrclibParams) => {
     return getLyricsByLrclib(params);
+  });
+
+  ipcMain.handle(channel.lyrics.translate, async (_, texts: string[]) => {
+    if (!Array.isArray(texts) || !texts.length) return [];
+    return translateTextsToZh(texts);
   });
 
   ipcMain.handle(channel.lyrics.addFurigana, async (_, text: string) => {

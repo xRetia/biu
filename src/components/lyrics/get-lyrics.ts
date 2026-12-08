@@ -16,6 +16,54 @@ import {
 } from "./lyric-match";
 
 const timeTagPattern = /\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+const cjkPattern = /[\u2E80-\u9FFF\uF900-\uFAFF]/g;
+
+export function serializeLrcToText(lines: LyricLine[]) {
+  return lines
+    .map(line => {
+      const totalSeconds = line.time / 1000;
+      const minutes = Math.floor(totalSeconds / 60);
+      const seconds = Math.floor(totalSeconds % 60);
+      const millis = Math.floor(line.time % 1000);
+      const tag = `[${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}]`;
+
+      return `${tag}${line.text}`;
+    })
+    .join("\n");
+}
+
+/**
+ * 歌词原文以汉字为主（中文歌）时跳过机器翻译，避免把歌词“翻译”成没意义的转述
+ */
+function isMostlyChinese(text: string) {
+  const letters = text.replace(/\s/g, "");
+  if (!letters) return false;
+  const cjk = letters.match(cjkPattern)?.length ?? 0;
+
+  return cjk / letters.length > 0.3;
+}
+
+/**
+ * 歌词源没有自带翻译时，用 Bing 机器翻译兜底生成一行对一行的译文；
+ * 失败或结果过少时返回空数组，不影响原歌词展示
+ */
+async function translateLyricLines(lines: LyricLine[]): Promise<LyricLine[]> {
+  if (!lines.length || isMostlyChinese(lines.map(line => line.text).join(""))) return [];
+
+  try {
+    const translated = await window.electron.translateLyrics(lines.map(line => line.text));
+    const result = lines
+      .map((line, index) => ({ time: line.time, text: translated[index]?.trim() || "" }))
+      .filter(line => line.text);
+
+    // 超过一半行没拿到译文视为整体失败，避免展示残缺翻译
+    return result.length >= Math.ceil(lines.length / 2) ? result : [];
+  } catch (error) {
+    console.warn("[lyrics] 机器翻译兜底失败：", error);
+
+    return [];
+  }
+}
 
 export function parseLrcToLines(raw?: string | null) {
   if (!raw) return [] as LyricLine[];
@@ -274,6 +322,30 @@ export interface GetLyricsAutoOptions {
   params: WebPlayerParams;
 }
 
+export interface GetLyricsAutoResult {
+  lyrics: LyricLine[];
+  tLyrics: LyricLine[];
+}
+
+/**
+ * 统一出口：原文 + 自带译文；无自带译文时走 Bing 机器翻译兜底，并回写缓存
+ */
+async function finalizeLyrics(
+  branch: { lyrics: LyricLine[]; rawLyrics: string; tLyricsRaw: string } | null,
+  cacheKey: { bvid?: string; cid?: string },
+): Promise<GetLyricsAutoResult | null> {
+  if (!branch?.lyrics.length) return null;
+
+  let tLyrics = parseLrcToLines(branch.tLyricsRaw);
+  if (!tLyrics.length) tLyrics = await translateLyricLines(branch.lyrics);
+
+  if (cacheKey.bvid && cacheKey.cid) {
+    await cacheLyrics(cacheKey.bvid, cacheKey.cid, branch.rawLyrics, serializeLrcToText(tLyrics));
+  }
+
+  return { lyrics: branch.lyrics, tLyrics };
+}
+
 export async function getLyricsAuto({
   params,
   keyword,
@@ -281,7 +353,7 @@ export async function getLyricsAuto({
   cid,
   duration,
   artist,
-}: GetLyricsAutoOptions): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
+}: GetLyricsAutoOptions): Promise<GetLyricsAutoResult | null> {
   const title = keyword?.trim();
   if (!title) return null;
 
@@ -301,7 +373,11 @@ export async function getLyricsAuto({
   // 1. B 站字幕：接口异常不能阻断后面的平台兜底
   try {
     const biliResult = await getLyricsByBili(params);
-    if (biliResult?.length) return { lyrics: biliResult, tLyrics: [] };
+    if (biliResult?.length) {
+      const tLyrics = await translateLyricLines(biliResult);
+
+      return { lyrics: biliResult, tLyrics };
+    }
   } catch (error) {
     console.warn("[lyrics] B 站字幕获取失败，尝试音乐平台兜底", error);
   }
@@ -315,12 +391,14 @@ export async function getLyricsAuto({
       true,
     );
     if (neteaseOriginal) {
-      if (bvid && cid) await cacheLyrics(bvid, cid, neteaseOriginal.lyrics.lyrics, neteaseOriginal.lyrics.tLyrics);
-
-      return {
-        lyrics: neteaseOriginal.parsed,
-        tLyrics: parseLrcToLines(neteaseOriginal.lyrics.tLyrics),
-      };
+      return finalizeLyrics(
+        {
+          lyrics: neteaseOriginal.parsed,
+          rawLyrics: neteaseOriginal.lyrics.lyrics,
+          tLyricsRaw: neteaseOriginal.lyrics.tLyrics,
+        },
+        { bvid, cid },
+      );
     }
 
     const lrclibOriginal = await pickFromCandidates(
@@ -330,12 +408,14 @@ export async function getLyricsAuto({
       true,
     );
     if (lrclibOriginal) {
-      if (bvid && cid) await cacheLyrics(bvid, cid, lrclibOriginal.lyrics.lyrics, lrclibOriginal.lyrics.tLyrics);
-
-      return {
-        lyrics: lrclibOriginal.parsed,
-        tLyrics: parseLrcToLines(lrclibOriginal.lyrics.tLyrics),
-      };
+      return finalizeLyrics(
+        {
+          lyrics: lrclibOriginal.parsed,
+          rawLyrics: lrclibOriginal.lyrics.lyrics,
+          tLyricsRaw: lrclibOriginal.lyrics.tLyrics,
+        },
+        { bvid, cid },
+      );
     }
   }
 
@@ -347,12 +427,14 @@ export async function getLyricsAuto({
     const fallbackResult = await pickFromCandidates(merged, hints, "兜底查询");
 
     if (fallbackResult) {
-      if (bvid && cid) await cacheLyrics(bvid, cid, fallbackResult.lyrics.lyrics, fallbackResult.lyrics.tLyrics);
-
-      return {
-        lyrics: fallbackResult.parsed,
-        tLyrics: parseLrcToLines(fallbackResult.lyrics.tLyrics),
-      };
+      return finalizeLyrics(
+        {
+          lyrics: fallbackResult.parsed,
+          rawLyrics: fallbackResult.lyrics.lyrics,
+          tLyricsRaw: fallbackResult.lyrics.tLyrics,
+        },
+        { bvid, cid },
+      );
     }
   }
 

@@ -37,6 +37,7 @@ export const channel = {
     getNeteaseLyrics: "lyrics:netease-lyrics",
     searchLrclib: "lyrics:lrclib-search",
     addFurigana: "lyrics:add-furigana",
+    translate: "lyrics:translate",
   },
   router: {
     navigate: "router:navigate",
