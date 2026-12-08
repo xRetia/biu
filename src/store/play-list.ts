@@ -84,6 +84,8 @@ interface State {
   nextId?: string;
   /** 是否在随机播放模式下保持视频分集顺序 */
   shouldKeepPagesOrderInRandomPlayMode: boolean;
+  /** 随机模式是否使用新版随机（路径式无放回：沿 10 首路径前后走，走到头才从未播歌曲补一首） */
+  useShuffleBagRandom: boolean;
 }
 
 export interface PlayItem {
@@ -107,6 +109,7 @@ interface Action {
   setRate: (rate: number) => void; // 0.5-2.0
   seek: (s: number) => void;
   setShouldKeepPagesOrderInRandomPlayMode: (shouldKeep: boolean) => void;
+  setUseShuffleBagRandom: (enabled: boolean) => void;
 
   init: VoidFunction;
   play: (params: PlayItem) => Promise<void>;
@@ -207,6 +210,175 @@ const createAudio = (): HTMLAudioElement => {
 
 export const audio = createAudio();
 
+/**
+ * 新版随机（无放回随机）：
+ * - 下一首只从「本轮还没播过」的歌里抽，保证一轮内每首最多播一次
+ * - 上一首沿最近 10 首的播放历史后退；上一首是显式操作，允许回到已经播过的歌
+ * - 一轮全部播完后开启新一轮，已播集合清空，但历史保留
+ * - 历史只存在内存里，歌单显示顺序不变
+ */
+const RANDOM_PATH_LIMIT = 10;
+
+let randomPlayedIds = new Set<string>();
+/** 播放历史：按实际播放顺序排列，最多 10 首，用于上一首 */
+let randomPath: string[] = [];
+
+const resetRandomPlaybackState = () => {
+  randomPlayedIds = new Set();
+  randomPath = [];
+};
+
+const startNewRandomRound = () => {
+  randomPlayedIds = new Set();
+};
+
+/**
+ * 历史超过 10 首时裁剪，keepIds 里的歌一定保留。
+ * from 指定从哪一端丢弃：向前播放丢最旧的（前端），向后播放丢最远的（后端）。
+ */
+const trimRandomPath = (keepIds: string[] = [], from: "front" | "back" = "front") => {
+  const excess = randomPath.length - RANDOM_PATH_LIMIT;
+  if (excess <= 0) return;
+
+  const removable = randomPath.filter(id => !keepIds.includes(id));
+  const ordered = from === "front" ? removable : [...removable].reverse();
+  const toRemove = new Set(ordered.slice(0, excess));
+
+  randomPath = randomPath.filter(id => !toRemove.has(id));
+};
+
+/** MV 补全分集后条目 id 会变，把本轮已播/历史缓存迁移到新 id，避免同一首被当成未播 */
+const replaceRandomPlayedId = (oldId: string, newId: string) => {
+  if (randomPlayedIds.delete(oldId)) {
+    randomPlayedIds.add(newId);
+  }
+  randomPath = randomPath.map(id => (id === oldId ? newId : id));
+};
+
+/**
+ * 从本轮还没播过的歌里随机抽一首。
+ * excludeIds 用于“上一首”补历史时避开已经在历史里的歌。
+ * 返回 undefined 表示没有可抽的歌（本轮已播完且排除后也没有剩余）。
+ */
+const pickUnplayedId = (list: PlayData[], excludeIds: Set<string> = new Set()) => {
+  const listIdSet = new Set(list.map(item => item.id));
+  randomPlayedIds = new Set([...randomPlayedIds].filter(id => listIdSet.has(id)));
+
+  const candidates = list
+    .filter(item => !randomPlayedIds.has(item.id) && !excludeIds.has(item.id))
+    .map(item => item.id);
+  const nextId = shuffle(candidates)[0];
+  if (nextId) {
+    randomPlayedIds.add(nextId);
+  }
+  return nextId;
+};
+
+/**
+ * 把新歌接到当前歌后面；当前歌之后的历史先裁掉，保证历史是一条线。
+ */
+const appendToRandomPath = (currentId: string, nextId: string) => {
+  const currentIndexInPath = randomPath.indexOf(currentId);
+  randomPath = currentIndexInPath === -1 ? [currentId] : randomPath.slice(0, currentIndexInPath + 1);
+  randomPath = randomPath.filter(id => id !== nextId);
+  randomPath.push(nextId);
+  trimRandomPath([currentId, nextId], "front");
+};
+
+/**
+ * 手动选歌/手动下一首：标记为已播，并把历史接到这首歌上。
+ * 已经播过的歌仍然保留在已播集合里，下一首随机不会再抽到它。
+ */
+const noteManualRandomPlay = (currentId: string | undefined, nextId: string) => {
+  if (currentId) {
+    randomPlayedIds.add(currentId);
+  }
+  randomPlayedIds.add(nextId);
+
+  const nextIndexInPath = randomPath.indexOf(nextId);
+  if (nextIndexInPath !== -1) {
+    randomPath = randomPath.slice(0, nextIndexInPath + 1);
+  } else {
+    const currentIndexInPath = currentId ? randomPath.indexOf(currentId) : -1;
+    randomPath = currentIndexInPath === -1 ? [] : randomPath.slice(0, currentIndexInPath + 1);
+    randomPath.push(nextId);
+  }
+  trimRandomPath([nextId], "front");
+};
+
+/**
+ * 下一首：只从本轮没播过的歌里抽；一轮播完开新一轮。
+ * 返回 undefined 表示无歌可播。
+ */
+const pickNextRandomId = (list: PlayData[], currentId: string) => {
+  randomPlayedIds.add(currentId);
+
+  let nextId = pickUnplayedId(list);
+  if (!nextId) {
+    // 本轮已播完：清空已播集合，再开一轮；当前歌仍然不能重复
+    startNewRandomRound();
+    randomPlayedIds.add(currentId);
+    nextId = pickUnplayedId(list);
+  }
+
+  if (nextId) {
+    appendToRandomPath(currentId, nextId);
+  }
+  return nextId;
+};
+
+/**
+ * 上一首：沿播放历史后退；历史到头时从本轮未播的歌里补一首到前面。
+ * 上一首是用户显式操作，允许回到已经播过的歌。
+ */
+const stepRandomPathBackward = (list: PlayData[], currentId: string) => {
+  const listIdSet = new Set(list.map(item => item.id));
+  randomPath = randomPath.filter(id => listIdSet.has(id));
+
+  let currentIndexInPath = randomPath.indexOf(currentId);
+  if (currentIndexInPath === -1) {
+    // 当前歌不在历史里（手动选歌/列表变化）：以它为起点重新记录
+    randomPath = [currentId];
+    currentIndexInPath = 0;
+  }
+
+  randomPlayedIds.add(currentId);
+
+  const targetIndex = currentIndexInPath - 1;
+  // 历史上已经有上一站：直接走，不重新抽
+  if (targetIndex >= 0) {
+    return randomPath[targetIndex];
+  }
+
+  // 历史前面没有歌：先从本轮未播且不在历史里的歌抽
+  let prevId = pickUnplayedId(list, new Set(randomPath));
+  if (!prevId) {
+    // 材料用完了：开启新一轮。优先选历史之外的歌接上，保持历史连续；
+    // 只有历史已经覆盖整个歌单时才重开一条历史。
+    startNewRandomRound();
+    randomPlayedIds.add(currentId);
+
+    const pathIdSet = new Set(randomPath);
+    let rest = list.filter(item => item.id !== currentId && !pathIdSet.has(item.id)).map(item => item.id);
+
+    if (!rest.length) {
+      randomPath = [currentId];
+      rest = list.filter(item => item.id !== currentId).map(item => item.id);
+    }
+
+    prevId = shuffle(rest)[0];
+    if (!prevId) {
+      return undefined;
+    }
+    randomPlayedIds.add(prevId);
+  }
+
+  randomPath.unshift(prevId);
+  // 向后走丢最远的一端，保留刚补上的历史
+  trimRandomPath([currentId, prevId], "back");
+  return prevId;
+};
+
 // Stall 检测：独立于 timeupdate 事件的定时器兜底
 // timeupdate 仅在 currentTime 变化时触发，音频卡死后不再发 timeupdate
 // 因此必须用 setInterval 独立轮询才能检测到真正的卡死
@@ -303,6 +475,43 @@ export const isSame = (
 const shouldReportPlayRecord = (item?: { type: PlayDataType; source?: "local" | "online" }) =>
   item?.type === "mv" && item?.source !== "local";
 
+/**
+ * 队列去重键：同一 bvid 的不同分集算不同条目（pageIndex 不同），
+ * 同一分集才算重复。裸 MV 条目没有 pageIndex，按第一集处理。
+ */
+const getPlayItemIdentity = (item: Pick<PlayData, "type" | "bvid" | "sid" | "pageIndex" | "source" | "id">) => {
+  if (item.source === "local" && item.id) {
+    return `local:${item.id}`;
+  }
+  if (item.type === "mv" && item.bvid) {
+    return `mv:${item.bvid}:${item.pageIndex ?? 1}`;
+  }
+  if (item.type === "audio" && item.sid !== undefined) {
+    return `audio:${item.sid}`;
+  }
+  return `id:${item.id ?? ""}`;
+};
+
+const dedupePlayData = (items: PlayData[]) => {
+  const keyToKeptId = new Map<string, string>();
+  const removedIdToKeptId = new Map<string, string>();
+  const kept: PlayData[] = [];
+
+  for (const item of items) {
+    const key = getPlayItemIdentity(item);
+    const keptId = keyToKeptId.get(key);
+
+    if (keptId === undefined) {
+      keyToKeptId.set(key, item.id);
+      kept.push(item);
+    } else {
+      removedIdToKeptId.set(item.id, keptId);
+    }
+  }
+
+  return { kept, removedIdToKeptId };
+};
+
 export const usePlayList = create<State & Action>()(
   persist(
     immer((set, get) => {
@@ -332,6 +541,7 @@ export const usePlayList = create<State & Action>()(
 
         if (currentPlayItem?.type === "mv" && currentPlayItem?.bvid && currentPlayItem?.cid) {
           const mvPlayData = await getDashUrl(currentPlayItem.bvid, currentPlayItem.cid);
+          if (get().playId !== currentPlayItem.id) return;
           if (mvPlayData?.audioUrl) {
             if (audio.src !== mvPlayData.audioUrl) {
               audio.src = mvPlayData.audioUrl;
@@ -341,7 +551,7 @@ export const usePlayList = create<State & Action>()(
               }
             }
             set(state => {
-              const listItem = state.list.find(item => item.id === state.playId);
+              const listItem = state.list.find(item => item.id === currentPlayItem.id);
               if (listItem) {
                 listItem.audioUrl = mvPlayData.audioUrl;
                 listItem.videoUrl = mvPlayData.videoUrl;
@@ -363,6 +573,7 @@ export const usePlayList = create<State & Action>()(
 
         if (currentPlayItem?.type === "audio" && currentPlayItem?.sid) {
           const musicPlayData = await getAudioUrl(currentPlayItem.sid);
+          if (get().playId !== currentPlayItem.id) return;
           if (musicPlayData?.audioUrl) {
             if (audio.src !== musicPlayData.audioUrl) {
               audio.src = musicPlayData.audioUrl;
@@ -372,7 +583,7 @@ export const usePlayList = create<State & Action>()(
               }
             }
             set(state => {
-              const listItem = state.list.find(item => item.id === state.playId);
+              const listItem = state.list.find(item => item.id === currentPlayItem.id);
               if (listItem) {
                 listItem.audioUrl = musicPlayData.audioUrl;
                 listItem.isLossless = musicPlayData.isLossless;
@@ -398,6 +609,7 @@ export const usePlayList = create<State & Action>()(
         rate: 1,
         duration: undefined,
         shouldKeepPagesOrderInRandomPlayMode: true,
+        useShuffleBagRandom: false,
         list: [],
         init: async () => {
           if (audio) {
@@ -405,6 +617,24 @@ export const usePlayList = create<State & Action>()(
             audio.muted = get().isMuted;
             audio.playbackRate = get().rate;
             audio.loop = get().playMode === PlayMode.Single;
+
+            // 清理持久化队列里同一首歌的重复条目（收藏夹/合集接口可能返回重复视频）
+            const { list } = get();
+            if (list.length > 1) {
+              const { kept, removedIdToKeptId } = dedupePlayData(list);
+              if (kept.length !== list.length) {
+                set(state => {
+                  state.list = kept;
+                  if (state.playId && removedIdToKeptId.has(state.playId)) {
+                    state.playId = removedIdToKeptId.get(state.playId);
+                  }
+                  if (state.nextId) {
+                    const mappedNextId = removedIdToKeptId.get(state.nextId) ?? state.nextId;
+                    state.nextId = mappedNextId === state.playId ? undefined : mappedNextId;
+                  }
+                });
+              }
+            }
 
             audio.ondurationchange = () => {
               const dur = audio.duration;
@@ -644,6 +874,8 @@ export const usePlayList = create<State & Action>()(
           const nextIndex = (currentIndex + 1) % playModeList.length;
           const nextPlayMode = playModeList[nextIndex].value;
 
+          resetRandomPlaybackState();
+
           if (audio) {
             audio.loop = nextPlayMode === PlayMode.Single;
           }
@@ -690,8 +922,12 @@ export const usePlayList = create<State & Action>()(
         setShouldKeepPagesOrderInRandomPlayMode: shouldKeep => {
           set({ shouldKeepPagesOrderInRandomPlayMode: shouldKeep });
         },
+        setUseShuffleBagRandom: enabled => {
+          resetRandomPlaybackState();
+          set({ useShuffleBagRandom: enabled });
+        },
         play: async ({ type, bvid, sid, title, cover, ownerName, ownerMid, id, source, audioUrl }: PlayItem) => {
-          const { list, playId } = get();
+          const { list, playId, useShuffleBagRandom } = get();
           const currentItem = list?.find(item => item.id === playId);
           const sanitizedTitle = sanitizeTitle(title);
           const candidate = { type, bvid, sid, source, id };
@@ -708,7 +944,17 @@ export const usePlayList = create<State & Action>()(
           // 列表已存在
           const existItem = list?.find(item => isSame(item, candidate));
           if (existItem) {
-            set({ playId: existItem.id });
+            // 手动选歌不清空本轮已播集合，只把它标记为已播并接到历史上
+            if (useShuffleBagRandom) {
+              noteManualRandomPlay(playId, existItem.id);
+            }
+            set(state => {
+              state.playId = existItem.id;
+              // 手动播放的就是原本排队中的下一首时，nextId 已失去意义
+              if (state.nextId === existItem.id) {
+                state.nextId = undefined;
+              }
+            });
             try {
               await ensureAudioSrcValid();
               await playAudioSafely();
@@ -760,16 +1006,25 @@ export const usePlayList = create<State & Action>()(
             return;
           }
 
+          // 新添加并播放的歌同样标记为已播，不清空本轮已播集合
+          if (useShuffleBagRandom) {
+            noteManualRandomPlay(playId, nextPlayItem.id);
+          }
           set(state => {
             state.list = [...state.list, ...playItem];
             state.playId = nextPlayItem.id;
           });
         },
         playListItem: async (id: string) => {
-          if (get().playId === id) {
+          const { playId, useShuffleBagRandom } = get();
+          if (playId === id) {
             return;
           }
 
+          // 手动点歌不清空本轮已播集合，只把它标记为已播并接到历史上
+          if (useShuffleBagRandom) {
+            noteManualRandomPlay(playId, id);
+          }
           set(state => {
             state.playId = id;
             if (state.nextId === id) {
@@ -778,19 +1033,28 @@ export const usePlayList = create<State & Action>()(
           });
         },
         playList: async items => {
-          const newList = items.map(item => ({
+          if (!items.length) {
+            return;
+          }
+
+          const mappedList = items.map(item => ({
             ...item,
             title: sanitizeTitle(item.title),
             id: item.source === "local" && item.id ? item.id : idGenerator(),
           }));
+          // 收藏夹/合集接口可能返回重复视频，同一首歌同一分集只保留一条
+          const newList = dedupePlayData(mappedList).kept;
 
+          resetRandomPlaybackState();
           set(state => {
             state.list = newList;
             state.playId = newList[0].id;
+            // 旧列表遗留的 nextId 在新列表里不存在，必须清掉，否则下一次切歌会跳到空 id
+            state.nextId = undefined;
           });
         },
         next: async () => {
-          const { playMode, list, playId, nextId, shouldKeepPagesOrderInRandomPlayMode } = get();
+          const { playMode, list, playId, nextId, shouldKeepPagesOrderInRandomPlayMode, useShuffleBagRandom } = get();
 
           if (!list?.length) {
             return;
@@ -801,14 +1065,41 @@ export const usePlayList = create<State & Action>()(
           }
 
           if (nextId) {
+            // nextId 可能来自被替换掉的旧列表，只接受当前列表里存在的 id
+            if (list.some(item => item.id === nextId)) {
+              // nextId 指向当前歌时没有意义：清掉后继续按正常逻辑切下一首，而不是什么都不做
+              if (nextId === playId) {
+                set(state => {
+                  state.nextId = undefined;
+                });
+              } else {
+                if (useShuffleBagRandom) {
+                  // 手动“下一首播放”：标记为已播，并把历史接到这首歌上
+                  noteManualRandomPlay(playId, nextId);
+                }
+                set(state => {
+                  state.playId = nextId;
+                  state.nextId = undefined;
+                });
+                return;
+              }
+            } else {
+              set(state => {
+                state.nextId = undefined;
+              });
+            }
+          }
+
+          const currentIndex = list.findIndex(item => item.id === playId);
+          if (currentIndex === -1) {
+            // playId 不在列表中（例如持久化的队列被外部改过），回到第一首而不是抛错
             set(state => {
-              state.playId = nextId;
+              state.playId = list[0].id;
               state.nextId = undefined;
             });
             return;
           }
 
-          const currentIndex = list.findIndex(item => item.id === playId);
           const nextIndex = (currentIndex + 1) % list.length;
           switch (playMode) {
             case PlayMode.Sequence:
@@ -834,17 +1125,26 @@ export const usePlayList = create<State & Action>()(
                 break;
               }
 
-              // 保持分集顺序，且当前为分集视频，且不是最后一集
-              if (
-                shouldKeepPagesOrderInRandomPlayMode &&
-                currentPlayItem.pageIndex &&
-                currentPlayItem.pageIndex !== currentPlayItem.totalPage
-              ) {
-                const nextPage = list.find(
-                  item => item.bvid === currentPlayItem.bvid && item.pageIndex === currentPlayItem.pageIndex! + 1,
-                );
-                if (nextPage) {
-                  set({ playId: nextPage.id });
+              if (useShuffleBagRandom) {
+                // 保持分集顺序：下一集直接播，并标记为已播
+                if (
+                  shouldKeepPagesOrderInRandomPlayMode &&
+                  currentPlayItem.pageIndex &&
+                  currentPlayItem.pageIndex !== currentPlayItem.totalPage
+                ) {
+                  const nextPage = list.find(
+                    item => item.bvid === currentPlayItem.bvid && item.pageIndex === currentPlayItem.pageIndex! + 1,
+                  );
+                  if (nextPage && nextPage.id !== playId) {
+                    noteManualRandomPlay(playId, nextPage.id);
+                    set({ playId: nextPage.id });
+                    break;
+                  }
+                }
+
+                const nextRandomId = pickNextRandomId(list, playId);
+                if (nextRandomId) {
+                  set({ playId: nextRandomId });
                   break;
                 }
               }
@@ -860,7 +1160,7 @@ export const usePlayList = create<State & Action>()(
           }
         },
         prev: async () => {
-          const { playId, list } = get();
+          const { playId, list, playMode, useShuffleBagRandom } = get();
 
           if (!list?.length) {
             return;
@@ -872,6 +1172,15 @@ export const usePlayList = create<State & Action>()(
 
           const currentIndex = list.findIndex(item => item.id === playId);
           if (currentIndex === -1) return;
+
+          if (playMode === PlayMode.Random && useShuffleBagRandom) {
+            // 沿播放历史后退：历史上有上一站就直接走，没有才从本轮未播的歌里补
+            const prevRandomId = stepRandomPathBackward(list, playId);
+            if (prevRandomId) {
+              set({ playId: prevRandomId });
+            }
+            return;
+          }
 
           const prevIndex = (currentIndex - 1 + list.length) % list.length;
 
@@ -1011,6 +1320,7 @@ export const usePlayList = create<State & Action>()(
             return;
           }
 
+          // 追加新歌不清空本轮已播集合；新歌会作为未播材料参与随机
           set({
             list: [...list, ...paddingItems],
           });
@@ -1021,6 +1331,7 @@ export const usePlayList = create<State & Action>()(
             return;
           }
 
+          // 删除分集不重置本轮已播集合；如果删的是当前歌，next 会从剩余未播歌里抽
           if (id === get().playId) {
             try {
               await get().next();
@@ -1042,7 +1353,8 @@ export const usePlayList = create<State & Action>()(
             return;
           }
 
-          const { playId, list } = get();
+          // 删除歌曲不重置本轮已播集合；如果删的是当前歌，next 会从剩余未播歌里抽
+          const { playId, list, useShuffleBagRandom } = get();
           const playItem = list.find(item => item.id === playId);
           const removedItem = list.find(item => item.id === id);
 
@@ -1058,6 +1370,9 @@ export const usePlayList = create<State & Action>()(
                 const lastIndex = list.findLastIndex(item => isSame(item, removedItem));
                 if (lastIndex !== -1) {
                   const nextPlayIndex = (lastIndex + 1) % list.length;
+                  if (useShuffleBagRandom) {
+                    noteManualRandomPlay(playId, list[nextPlayIndex].id);
+                  }
                   set(state => {
                     state.playId = state.list[nextPlayIndex].id;
                   });
@@ -1074,6 +1389,7 @@ export const usePlayList = create<State & Action>()(
           });
         },
         clear: () => {
+          resetRandomPlaybackState();
           const currentPlayItem = get().getPlayItem?.();
           if (shouldReportPlayRecord(currentPlayItem)) {
             endPlayReport();
@@ -1113,6 +1429,7 @@ export const usePlayList = create<State & Action>()(
         playId: state.playId,
         nextId: state.nextId,
         shouldKeepPagesOrderInRandomPlayMode: state.shouldKeepPagesOrderInRandomPlayMode,
+        useShuffleBagRandom: state.useShuffleBagRandom,
       }),
     },
   ),
@@ -1129,10 +1446,11 @@ async function refreshCurrentAudioSource(): Promise<boolean> {
   try {
     if (playItem.type === "mv" && playItem.bvid && playItem.cid) {
       const mvPlayData = await getDashUrl(playItem.bvid, playItem.cid);
+      if (usePlayList.getState().playId !== playItem.id) return false;
       if (mvPlayData?.audioUrl) {
         audio.src = mvPlayData.audioUrl;
         usePlayList.setState(state => {
-          const listItem = state.list.find(item => item.id === state.playId);
+          const listItem = state.list.find(item => item.id === playItem.id);
           if (listItem) {
             listItem.audioUrl = mvPlayData.audioUrl;
             listItem.videoUrl = mvPlayData.videoUrl;
@@ -1146,10 +1464,11 @@ async function refreshCurrentAudioSource(): Promise<boolean> {
 
     if (playItem.type === "audio" && playItem.sid) {
       const musicPlayData = await getAudioUrl(playItem.sid);
+      if (usePlayList.getState().playId !== playItem.id) return false;
       if (musicPlayData?.audioUrl) {
         audio.src = musicPlayData.audioUrl;
         usePlayList.setState(state => {
-          const listItem = state.list.find(item => item.id === state.playId);
+          const listItem = state.list.find(item => item.id === playItem.id);
           if (listItem) {
             listItem.audioUrl = musicPlayData.audioUrl;
             listItem.isLossless = musicPlayData.isLossless;
@@ -1212,6 +1531,8 @@ usePlayList.subscribe(async (state, prevState) => {
       if (playItem?.type === "mv") {
         if (playItem?.bvid && playItem?.cid) {
           const mvPlayData = await getDashUrl(playItem.bvid, playItem.cid);
+          // 用户可能在请求期间已经切歌，旧请求不能再抢回播放/写错列表项
+          if (usePlayList.getState().playId !== playItem.id) return;
           if (mvPlayData?.audioUrl) {
             resetAudioAndPlay(mvPlayData?.audioUrl);
 
@@ -1222,7 +1543,7 @@ usePlayList.subscribe(async (state, prevState) => {
             });
 
             usePlayList.setState(state => {
-              const listItem = state.list.find(item => item.id === state.playId);
+              const listItem = state.list.find(item => item.id === playItem.id);
               if (listItem) {
                 listItem.audioUrl = mvPlayData?.audioUrl;
                 listItem.videoUrl = mvPlayData?.videoUrl;
@@ -1242,9 +1563,11 @@ usePlayList.subscribe(async (state, prevState) => {
           }
         } else if (playItem?.bvid) {
           const mvData = await getMVData(playItem.bvid);
+          if (usePlayList.getState().playId !== playItem.id) return;
           const [firstMV, ...restMV] = mvData;
           if (firstMV?.cid) {
             const mvPlayData = await getDashUrl(playItem.bvid, firstMV.cid);
+            if (usePlayList.getState().playId !== playItem.id) return;
             if (mvPlayData?.audioUrl) {
               resetAudioAndPlay(mvPlayData?.audioUrl);
 
@@ -1255,7 +1578,8 @@ usePlayList.subscribe(async (state, prevState) => {
               });
 
               usePlayList.setState(state => {
-                const listItemIndex = state.list.findIndex(item => item.id === state.playId);
+                const listItemIndex = state.list.findIndex(item => item.id === playItem.id);
+                if (listItemIndex === -1) return;
                 state.list.splice(
                   listItemIndex,
                   1,
@@ -1272,6 +1596,7 @@ usePlayList.subscribe(async (state, prevState) => {
                 );
                 state.playId = firstMV.id;
               });
+              replaceRandomPlayedId(playItem.id, firstMV.id);
             } else {
               log.error("无法获取音频播放链接", {
                 type: "mv",
@@ -1296,6 +1621,7 @@ usePlayList.subscribe(async (state, prevState) => {
 
       if (playItem?.type === "audio" && playItem?.sid) {
         const musicPlayData = await getAudioUrl(playItem.sid);
+        if (usePlayList.getState().playId !== playItem.id) return;
         if (musicPlayData?.audioUrl) {
           resetAudioAndPlay(musicPlayData?.audioUrl);
 
@@ -1306,7 +1632,7 @@ usePlayList.subscribe(async (state, prevState) => {
           });
 
           usePlayList.setState(state => {
-            const listItem = state.list.find(item => item.id === state.playId);
+            const listItem = state.list.find(item => item.id === playItem.id);
             if (listItem) {
               listItem.audioUrl = musicPlayData?.audioUrl;
             }

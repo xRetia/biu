@@ -57,12 +57,58 @@ vi.mock("@heroui/react", async () => {
   return { ...actual, addToast: vi.fn() };
 });
 
+vi.mock("es-toolkit/array", async importOriginal => {
+  const actual = await importOriginal<typeof import("es-toolkit/array")>();
+  return {
+    ...actual,
+    // 让随机抽取按列表顺序返回，保证“一轮内不重复”的断言可复现
+    shuffle: <T>(items: T[]) => [...items],
+  };
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   usePlayList.getState().clear();
+  usePlayList.setState({ useShuffleBagRandom: false });
 });
 
 describe("play-list store", () => {
+  test("stale MV expansion does not take back playback", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+
+    let resolveView: (value: any) => void = () => {};
+    const viewPromise = new Promise(resolve => {
+      resolveView = resolve;
+    });
+    const { getWebInterfaceView } = await import("@/service/web-interface-view");
+    vi.mocked(getWebInterfaceView).mockReturnValueOnce(viewPromise as any);
+
+    usePlayList.setState({
+      list: [
+        { id: "mv-bare", type: "mv", bvid: "BVslow", title: "slow" },
+        { id: "audio-next", type: "audio", sid: 2, title: "audio-next", audioUrl: "https://audio.test/next.mp3" },
+      ],
+      playId: "mv-bare",
+    });
+
+    // 模拟用户在 MV 信息返回前就切到下一首
+    usePlayList.setState({ playId: "audio-next" });
+    resolveView({
+      data: {
+        aid: 1,
+        title: "slow",
+        pic: "",
+        owner: { name: "owner", mid: 1 },
+        pages: [{ cid: 12345, page: 1, part: "p1", duration: 60, first_frame: "" }],
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(usePlayList.getState().playId).toBe("audio-next");
+    expect(usePlayList.getState().list.map(item => item.id)).toEqual(["mv-bare", "audio-next"]);
+  });
+
   test("initial state", () => {
     const s = usePlayList.getState();
     expect(s.isPlaying).toBe(false);
@@ -126,6 +172,55 @@ describe("play-list store", () => {
     expect(usePlayList.getState().playId).toBe(firstId);
   });
 
+  test("playList dedupes identical songs but keeps different pages", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+    await s.playList([
+      { type: "audio", sid: 1, title: "a1" },
+      { type: "audio", sid: 1, title: "a1 duplicate" },
+      { type: "audio", sid: 2, title: "a2" },
+      { type: "mv", bvid: "BVdup", title: "mv1" },
+      { type: "mv", bvid: "BVdup", title: "mv1 duplicate" },
+    ]);
+
+    expect(usePlayList.getState().list.map(item => item.sid ?? item.bvid)).toEqual([1, 2, "BVdup"]);
+  });
+
+  test("init dedupes persisted duplicates and remaps playId", async () => {
+    const s = usePlayList.getState();
+    usePlayList.setState({
+      list: [
+        { id: "a", type: "audio", sid: 1, title: "a1" },
+        { id: "b", type: "audio", sid: 2, title: "a2" },
+        { id: "c", type: "audio", sid: 1, title: "a1 duplicate" },
+      ],
+      playId: "c",
+      nextId: "c",
+    });
+
+    await s.init();
+
+    expect(usePlayList.getState().list).toHaveLength(2);
+    expect(usePlayList.getState().playId).toBe("a");
+    expect(usePlayList.getState().nextId).toBeUndefined();
+  });
+
+  test("init keeps different pages of the same video", async () => {
+    const s = usePlayList.getState();
+    usePlayList.setState({
+      list: [
+        { id: "p1", type: "mv", bvid: "BVmulti", cid: "1", pageIndex: 1, title: "p1", totalPage: 2 },
+        { id: "p2", type: "mv", bvid: "BVmulti", cid: "2", pageIndex: 2, title: "p2", totalPage: 2 },
+        { id: "p1dup", type: "mv", bvid: "BVmulti", cid: "1", pageIndex: 1, title: "p1", totalPage: 2 },
+      ],
+      playId: "p1",
+    });
+
+    await s.init();
+
+    expect(usePlayList.getState().list.map(item => item.id)).toEqual(["p1", "p2"]);
+  });
+
   test("random mode keeps pages order", async () => {
     const s = usePlayList.getState();
     await s.init();
@@ -159,6 +254,258 @@ describe("play-list store", () => {
     expect(usePlayList.getState().playId).toBe("2-id");
   });
 
+  test("no-repeat random plays every track once per cycle", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+
+    await s.playList(
+      Array.from({ length: 10 }, (_, index) => ({
+        type: "audio" as const,
+        sid: 100 + index,
+        title: `song-${index}`,
+      })),
+    );
+
+    const firstId = usePlayList.getState().playId as string;
+    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true, playId: firstId });
+
+    const seen = new Set<string>([firstId]);
+
+    for (let index = 0; index < 9; index += 1) {
+      await usePlayList.getState().next();
+      seen.add(usePlayList.getState().playId as string);
+    }
+
+    expect(seen.size).toBe(10);
+  });
+
+  test("new random next skips played songs and starts a new round", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+
+    await s.playList([
+      { type: "audio", sid: 1, title: "a1" },
+      { type: "audio", sid: 2, title: "a2" },
+      { type: "audio", sid: 3, title: "a3" },
+      { type: "audio", sid: 4, title: "a4" },
+      { type: "audio", sid: 5, title: "a5" },
+    ]);
+
+    const [first, second, third, fourth, fifth] = usePlayList.getState().list;
+    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true, playId: first.id });
+
+    await usePlayList.getState().next();
+    expect(usePlayList.getState().playId).toBe(second.id);
+
+    await usePlayList.getState().next();
+    expect(usePlayList.getState().playId).toBe(third.id);
+
+    // 上一首沿播放历史后退，不重新随机
+    await usePlayList.getState().prev();
+    expect(usePlayList.getState().playId).toBe(second.id);
+
+    await usePlayList.getState().prev();
+    expect(usePlayList.getState().playId).toBe(first.id);
+
+    // 再往前：已经播过的歌不再抽，拿到本轮未播的 fourth
+    await usePlayList.getState().next();
+    expect(usePlayList.getState().playId).toBe(fourth.id);
+
+    await usePlayList.getState().next();
+    expect(usePlayList.getState().playId).toBe(fifth.id);
+
+    // 一轮播完，下一首开启新一轮
+    await usePlayList.getState().next();
+    expect(usePlayList.getState().playId).toBe(first.id);
+  });
+
+  test("manual play keeps the no-repeat round", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+
+    await s.playList([
+      { type: "audio", sid: 1, title: "a1" },
+      { type: "audio", sid: 2, title: "a2" },
+      { type: "audio", sid: 3, title: "a3" },
+      { type: "audio", sid: 4, title: "a4" },
+      { type: "audio", sid: 5, title: "a5" },
+    ]);
+
+    const [first, second, third, fourth, fifth] = usePlayList.getState().list;
+    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true, playId: first.id });
+
+    await s.next();
+    await s.next();
+    expect(usePlayList.getState().playId).toBe(third.id);
+
+    // 手动点歌（列表点击）不能清空本轮已播集合
+    await s.playListItem(first.id);
+    expect(usePlayList.getState().playId).toBe(first.id);
+
+    await s.next();
+    expect(usePlayList.getState().playId).toBe(fourth.id);
+
+    // 手动播放（搜索结果等）同样不能清空
+    await s.play({ type: "audio", sid: 2, title: "a2" });
+    expect(usePlayList.getState().playId).toBe(second.id);
+
+    await s.next();
+    expect(usePlayList.getState().playId).toBe(fifth.id);
+  });
+
+  test("new random extends the path from unplayed songs at the front", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+
+    await s.playList(
+      Array.from({ length: 12 }, (_, index) => ({
+        type: "audio" as const,
+        sid: 300 + index,
+        title: `song-${index}`,
+      })),
+    );
+
+    const list = usePlayList.getState().list;
+    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true, playId: list[0].id });
+
+    // 向前播 11 首，历史只保留最近 10 首（song-2 .. song-11）
+    for (let index = 0; index < 11; index += 1) {
+      await usePlayList.getState().next();
+    }
+    expect(usePlayList.getState().playId).toBe(list[11].id);
+
+    // 沿播放历史后退 10 次到 song-2
+    for (let index = 10; index >= 2; index -= 1) {
+      await usePlayList.getState().prev();
+      expect(usePlayList.getState().playId).toBe(list[index].id);
+    }
+
+    // 历史前面没有歌了：开启新一轮，抽到 song-0
+    await usePlayList.getState().prev();
+    expect(usePlayList.getState().playId).toBe(list[0].id);
+  });
+
+  test("new random keeps a manually queued next song when the path is full", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+
+    await s.playList(
+      Array.from({ length: 12 }, (_, index) => ({
+        type: "audio" as const,
+        sid: 500 + index,
+        title: `song-${index}`,
+      })),
+    );
+
+    const list = usePlayList.getState().list;
+    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true, playId: list[0].id });
+
+    // 走满 10 首路径：song-0 .. song-9
+    for (let index = 0; index < 9; index += 1) {
+      await usePlayList.getState().next();
+    }
+    expect(usePlayList.getState().playId).toBe(list[9].id);
+
+    // 路径已满时手动指定下一首，不能被裁剪逻辑从尾部丢掉
+    s.addToNext({ type: "audio", sid: 510, title: "song-10" });
+    const queuedId = usePlayList.getState().nextId as string;
+    expect(queuedId).toBe(list[10].id);
+
+    await s.next();
+    expect(usePlayList.getState().playId).toBe(queuedId);
+
+    // 队列里的这首仍在路径上，上一首应回到 song-9
+    await s.prev();
+    expect(usePlayList.getState().playId).toBe(list[9].id);
+  });
+
+  test("no-repeat random counts pages played via keep-pages-order", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+
+    const base = {
+      type: "mv" as const,
+      bvid: "BVpages",
+      title: "mv",
+      cover: "",
+      ownerName: "owner",
+      ownerMid: 1,
+      hasMultiPart: true,
+      totalPage: 2,
+      duration: 60,
+    };
+    const pages = [1, 2].map(page => ({
+      ...base,
+      id: `p${page}`,
+      cid: String(page),
+      pageIndex: page,
+      pageTitle: `p${page}`,
+    }));
+    const other = {
+      ...base,
+      id: "q1",
+      bvid: "BVother",
+      cid: "3",
+      pageIndex: 1,
+      pageTitle: "q1",
+    };
+
+    s.setUseShuffleBagRandom(true);
+    usePlayList.setState({
+      list: [...pages, other],
+      playId: "p1",
+      playMode: PlayMode.Random,
+      shouldKeepPagesOrderInRandomPlayMode: true,
+    });
+
+    const seen = new Set(["p1"]);
+
+    for (let index = 0; index < 2; index += 1) {
+      await s.next();
+      const id = usePlayList.getState().playId as string;
+      expect(seen.has(id)).toBe(false);
+      seen.add(id);
+    }
+  });
+
+  test("playList clears nextId from the previous queue", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+
+    await s.playList([
+      { type: "audio", sid: 1, title: "a1" },
+      { type: "audio", sid: 2, title: "a2" },
+    ]);
+    await s.addToNext({ type: "audio", sid: 3, title: "a3" });
+    expect(usePlayList.getState().nextId).toBeTruthy();
+
+    await s.playList([
+      { type: "audio", sid: 10, title: "b1" },
+      { type: "audio", sid: 11, title: "b2" },
+    ]);
+    const [, second] = usePlayList.getState().list;
+    expect(usePlayList.getState().nextId).toBeUndefined();
+
+    usePlayList.setState({ playMode: PlayMode.Sequence });
+    await s.next();
+    expect(usePlayList.getState().playId).toBe(second.id);
+  });
+
+  test("next ignores a stale nextId that is not in the list", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+
+    await s.playList([
+      { type: "audio", sid: 1, title: "a1" },
+      { type: "audio", sid: 2, title: "a2" },
+    ]);
+    usePlayList.setState({ nextId: "missing-id", playMode: PlayMode.Sequence });
+
+    await s.next();
+    expect(usePlayList.getState().nextId).toBeUndefined();
+    expect(usePlayList.getState().playId).toBe(usePlayList.getState().list[1].id);
+  });
+
   test("addToNext inserts after current", async () => {
     const s = usePlayList.getState();
     await s.init();
@@ -169,6 +516,19 @@ describe("play-list store", () => {
     const nextItem = usePlayList.getState().list[idx + 1];
     expect(usePlayList.getState().nextId).toBe(nextItem.id);
     expect(nextItem.sid).toBe(20);
+  });
+
+  test("playing the queued next item clears nextId", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+    await s.playList([{ type: "audio", sid: 10, title: "a10" }]);
+    await s.addToNext({ type: "audio", sid: 20, title: "a20" });
+    const queuedId = usePlayList.getState().nextId as string;
+
+    await s.play({ type: "audio", sid: 20, title: "a20" });
+
+    expect(usePlayList.getState().playId).toBe(queuedId);
+    expect(usePlayList.getState().nextId).toBeUndefined();
   });
 
   test("addList deduplicates and preserves playing item", async () => {

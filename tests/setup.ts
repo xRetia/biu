@@ -67,6 +67,20 @@ if (typeof g.window.removeEventListener !== "function") {
 g.window.electron = undefined;
 g.Audio = FakeAudio as any;
 
+// setup 把 window 换成了 globalThis，jsdom 的 localStorage 随之丢失；
+// zustand persist 写入时会直接读 localStorage，这里补一个内存实现。
+const localStorageData = new Map<string, string>();
+g.localStorage = {
+  get length() {
+    return localStorageData.size;
+  },
+  clear: () => localStorageData.clear(),
+  getItem: (key: string) => localStorageData.get(key) ?? null,
+  key: (index: number) => [...localStorageData.keys()][index] ?? null,
+  removeItem: (key: string) => localStorageData.delete(key),
+  setItem: (key: string, value: string) => localStorageData.set(key, String(value)),
+};
+
 vi.mock("electron-log/renderer", () => {
   const logger = {
     error: vi.fn(),
