@@ -80,6 +80,23 @@ body,
   padding-bottom: 72px;
 }
 
+/* ============================================================
+ * 不可见子树里的动画一律暂停
+ *
+ * `visibility: hidden` 只让元素不参与绘制，**不会暂停 CSS 动画**。
+ * 主界面播放栏、播放器里的播放/分集列表面板都用 `invisible` 收起，
+ * 但里面长歌名/歌手名的跑马灯是 `infinite` 动画，收起后仍按显示器
+ * 刷新率推进 —— 实测会把合成器顶到 100fps 以上（实测 100.1fps，
+ * 暂停后 1.3fps），逼着整个窗口每帧重新合成，CPU/GPU 全被拖起来。
+ *
+ * `animation-play-state` 只改合成器状态，不触发重排重绘；
+ * 恢复可见时从暂停处继续，视觉上没有差异。
+ * ============================================================ */
+.invisible,
+.invisible * {
+  animation-play-state: paused !important;
+}
+
 /* stylelint-disable no-descending-specificity --
  * base/hover/覆盖组按「折叠→展开」语义排列，特定性存在降序，
  * no-descending-specificity 保守误报，属历史遗留，此处统一忽略。

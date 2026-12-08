@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { Drawer, DrawerBody, DrawerContent, Image, Modal, ModalBody, ModalContent, ModalHeader } from "@heroui/react";
 import { RiArrowDownSLine, RiArrowLeftSLine, RiArrowRightSLine, RiCloseLine, RiSettings3Line } from "@remixicon/react";
@@ -63,10 +64,13 @@ const FullScreenPlayer = () => {
   const [isCommentOpen, setIsCommentOpen] = useState(false);
   const [isUiVisible, setIsUiVisible] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isLyricsSearchOpen, setIsLyricsSearchOpen] = useState(false);
+  const [isLyricsControlsOpen, setIsLyricsControlsOpen] = useState(false);
   const pageListRef = useRef<HTMLDivElement>(null);
   const playListRef = useRef<HTMLDivElement>(null);
   const commentRef = useRef<HTMLDivElement>(null);
   const hideUiTimeoutRef = useRef<number | null>(null);
+  const wasLyricsControlsOpenRef = useRef(false);
 
   useClickAway(() => {
     if (isPageListOpen) {
@@ -126,6 +130,40 @@ const FullScreenPlayer = () => {
     }
   }, [isUiVisible, isSettingsOpen]);
 
+  /**
+   * 字号/偏移弹窗打开期间冻结自动隐藏，关闭后恢复普通计时。
+   *
+   * 调节时指针停在 body 级 portal 的弹窗上，DrawerBody 收不到 mousemove，
+   * 「静止 3 秒」的定时器会照常触发 —— `showControls` 变 false 后整个控制组
+   * 连同 Popover 和滑杆一起卸载，拖动中的滑杆随即丢失 pointer capture，
+   * 表现为「按钮闪一下、调整脱手」。
+   *
+   * 只冻结「正在操作」的这段时间：弹窗一关就重新起 3 秒表，鼠标不在动也一样，
+   * 免得控制栏关掉弹窗后永远挂着不消失。首次挂载（wasOpen=false）不主动起表，
+   * 保持原来的「打开播放器后等首次鼠标移动再计时」。
+   */
+  useEffect(() => {
+    const wasOpen = wasLyricsControlsOpenRef.current;
+    wasLyricsControlsOpenRef.current = isLyricsControlsOpen;
+
+    if (isLyricsControlsOpen) {
+      if (hideUiTimeoutRef.current) {
+        window.clearTimeout(hideUiTimeoutRef.current);
+        hideUiTimeoutRef.current = null;
+      }
+      return;
+    }
+
+    if (!wasOpen || isSettingsOpen) return;
+
+    if (hideUiTimeoutRef.current) {
+      window.clearTimeout(hideUiTimeoutRef.current);
+    }
+    hideUiTimeoutRef.current = window.setTimeout(() => {
+      setIsUiVisible(false);
+    }, 3000);
+  }, [isLyricsControlsOpen, isSettingsOpen]);
+
   const handleMouseEnter = () => {
     if (hideUiTimeoutRef.current) {
       window.clearTimeout(hideUiTimeoutRef.current);
@@ -145,7 +183,7 @@ const FullScreenPlayer = () => {
   };
 
   const scheduleHideUi = (delay: number) => {
-    if (isSettingsOpen) return;
+    if (isSettingsOpen || isLyricsControlsOpen) return;
     if (hideUiTimeoutRef.current) {
       window.clearTimeout(hideUiTimeoutRef.current);
     }
@@ -237,13 +275,25 @@ const FullScreenPlayer = () => {
                 <div aria-hidden className="absolute inset-0 -z-10" style={{ backgroundColor: backgroundColor }} />
               )}
               {showBlurredBackground && (
+                // 背景是静态图，非当前层用 visibility: hidden 而不是只给 opacity: 0 ——
+                // opacity:0 的层仍可能参与合成，visibility:hidden 才真正不绘制；
+                // visibility 用 0s 延迟到淡出结束再切，交叉淡入效果保持不变。
+                //
+                // 这里曾试过 `will-change: transform` 把背景提成独立合成层，想让它
+                // 「只光栅化一次」。实测无效：13.5% → 13.5%（背景图本身只占 0.4%，
+                // 毛玻璃 0.3%）。真正的成本源是频谱画布在抽屉子树里每帧触发整窗合成，
+                // 已在频谱那边用 Portal 移出抽屉解决，见下方 showSpectrum 的注释。
                 <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
                   <div
                     className="absolute inset-0"
                     style={{
                       opacity: activeBgLayer === "a" ? 1 : 0,
-                      transition: `opacity ${effectsProfile.transitionMs}ms ease`,
-                      willChange: "opacity",
+                      visibility: activeBgLayer === "a" ? "visible" : "hidden",
+                      // 进入时立刻可见再淡入；离开时先淡出，结束才切 visibility
+                      transition:
+                        activeBgLayer === "a"
+                          ? `opacity ${effectsProfile.transitionMs}ms ease, visibility 0s linear 0s`
+                          : `opacity ${effectsProfile.transitionMs}ms ease, visibility 0s linear ${effectsProfile.transitionMs}ms`,
                     }}
                   >
                     {blurredA && (
@@ -252,20 +302,17 @@ const FullScreenPlayer = () => {
                         style={{ backgroundImage: `url(${blurredA})`, opacity: 0.92 }}
                       />
                     )}
-                    <div
-                      className="absolute inset-0"
-                      style={{
-                        background: bgLayerA.gradientBackground,
-                        willChange: "opacity",
-                      }}
-                    />
+                    <div className="absolute inset-0" style={{ background: bgLayerA.gradientBackground }} />
                   </div>
                   <div
                     className="absolute inset-0"
                     style={{
                       opacity: activeBgLayer === "b" ? 1 : 0,
-                      transition: `opacity ${effectsProfile.transitionMs}ms ease`,
-                      willChange: "opacity",
+                      visibility: activeBgLayer === "b" ? "visible" : "hidden",
+                      transition:
+                        activeBgLayer === "b"
+                          ? `opacity ${effectsProfile.transitionMs}ms ease, visibility 0s linear 0s`
+                          : `opacity ${effectsProfile.transitionMs}ms ease, visibility 0s linear ${effectsProfile.transitionMs}ms`,
                     }}
                   >
                     {blurredB && (
@@ -274,13 +321,7 @@ const FullScreenPlayer = () => {
                         style={{ backgroundImage: `url(${blurredB})`, opacity: 0.92 }}
                       />
                     )}
-                    <div
-                      className="absolute inset-0"
-                      style={{
-                        background: bgLayerB.gradientBackground,
-                        willChange: "opacity",
-                      }}
-                    />
+                    <div className="absolute inset-0" style={{ background: bgLayerB.gradientBackground }} />
                   </div>
                 </div>
               )}
@@ -362,6 +403,8 @@ const FullScreenPlayer = () => {
                       centered={!showCover}
                       showControls={isUiVisible}
                       onOpenComments={playItem.type === "mv" ? openComments : undefined}
+                      onSearchOpenChange={setIsLyricsSearchOpen}
+                      onControlsOpenChange={setIsLyricsControlsOpen}
                     />
                   </div>
                 )}
@@ -376,24 +419,48 @@ const FullScreenPlayer = () => {
                 </div>
               )}
 
-              {showSpectrum && (
-                <div
-                  className="pointer-events-none absolute inset-x-0 z-30 flex w-full justify-center"
-                  style={{
-                    bottom: isUiVisible ? 20 : 8,
-                    transition: "bottom 300ms ease",
-                  }}
-                >
-                  <div className="max-w-8xl mx-auto flex w-full justify-center px-6">
-                    <AudioWaveform
-                      width={Math.min(1400, Math.max(600, Math.round(windowWidth * 0.85)))}
-                      height={30}
-                      barCount={Math.max(80, Math.min(200, Math.round((windowWidth * 0.85) / 4)))}
-                      barColor={spectrumColor || "currentColor"}
-                    />
-                  </div>
-                </div>
-              )}
+              {showSpectrum &&
+                // 频谱画布必须渲染到 body 上，不能用普通子节点。
+                //
+                // 抽屉根节点（HeroUI DrawerContent）是 `overflow: auto` 的全屏滚动容器，
+                // 里面任何一帧重绘都会连带整块 1920×1080 重新合成。实测：同一块
+                // 1420×50、同样 30fps 绘制的画布，放在抽屉里 GPU 13.53%，挂到 body 上
+                // 只有 2.65% —— 视觉位置完全一致（都是 (250, 990)），差 5 倍。
+                // 而且降帧率无效：60fps→5fps GPU 只从 9.5% 变到 10.8%，停掉才归零，
+                // 说明成本是「每次更新触发一次整窗合成」，与频率无关。
+                //
+                // 之前试过 will-change / contain / isolation / position:fixed，全部无效
+                // （13.5% → 13.5%）；只有真正离开抽屉的 DOM 子树才有用，所以这里用 Portal。
+                //
+                // 代价是它不再属于抽屉的层叠上下文，会盖在弹窗上面，所以下面的
+                // 评论面板/设置/歌词搜索打开时先把它摘掉 —— 上游这几种情况下
+                // 频谱本来就压在面板下面看不见，视觉一致。
+                !isCommentOpen &&
+                !isSettingsOpen &&
+                !isLyricsSearchOpen &&
+                createPortal(
+                  <div
+                    className="pointer-events-none flex w-full justify-center"
+                    style={{
+                      position: "fixed",
+                      left: 0,
+                      right: 0,
+                      bottom: isUiVisible ? 20 : 8,
+                      zIndex: 60,
+                      transition: "bottom 300ms ease",
+                    }}
+                  >
+                    <div className="max-w-8xl mx-auto flex w-full justify-center px-6">
+                      <AudioWaveform
+                        width={Math.min(1400, Math.max(600, Math.round(windowWidth * 0.85)))}
+                        height={30}
+                        barCount={Math.max(80, Math.min(200, Math.round((windowWidth * 0.85) / 4)))}
+                        barColor={spectrumColor || "currentColor"}
+                      />
+                    </div>
+                  </div>,
+                  document.body,
+                )}
 
               {/* 底部进度条：贴紧窗口最底部，带辉光 */}
               <div

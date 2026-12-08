@@ -680,7 +680,21 @@ props 换掉 `block/gap/armBlocks` 这套像素块参数，改成 `thickness / b
 
 **验证**（CDP 合成 hover，逐 50ms 采样 20 帧）：`before` 与 hover 全程 `info [14,20]`、`play [46,28,193]` 完全一致，零位移；控件底 46+28=74 与唱片底 14+60=74 对齐。
 
+### 2026-12-08: 全屏播放器调字号/偏移中途脱手 (`src/components/lyrics/index.tsx`, `src/components/full-screen-player/index.tsx`)
 
+**问题**: 拖动字号滑块（偏移滑块同理）时，控件会像刷新一样消失一下，滑杆随即脱手，必须重新按住才能继续调。
+
+**根因**: 全屏播放器的控制栏跟随 `isUiVisible`，鼠标静止 3 秒就自动隐藏。字号/偏移的 Popover 是 body 级 portal，指针停在弹窗上调节时 DrawerBody 收不到 mousemove，定时器照常触发 → `showControls=false` → 整个控制组连同 Popover 和滑杆一起卸载，拖动中的滑杆丢失 pointer capture。弹窗消失后指针落回空处又立刻把 UI 唤回，所以看起来像「按钮闪一下」。
+
+**修法**:
+- `Lyrics` 把 `FontSizeControl` / `OffsetControl` 的 `onOpenChange` 汇总为 `onControlsOpenChange` 上报父级（原先传的是空函数），组件卸载时复位为 false
+- 全屏播放器在 `isLyricsControlsOpen` 期间清掉并暂停自动隐藏（`scheduleHideUi` 直接 return）；弹窗关闭后重新起 3 秒倒计时（鼠标不动也一样），恢复原有「静止 3 秒隐藏」。首次挂载不主动起表，保持原来的打开后等首次鼠标移动再计时
+
+**验证**（真应用 + CDP 真实鼠标事件）:
+- 修复前：打开弹窗后不再移动鼠标，约 3 秒时控制组与弹窗一起卸载，50ms 后按钮又出现（正是用户看到的「刷新 + 脱手」）
+- 修复后：弹窗静止 6 秒仍在；按住字号滑杆从 20px 拖到 26px 后静止 4 秒，弹窗与拖动都保持，继续拖到 33px、释放正常；偏移滑块同样静止 5 秒不消失
+- 关闭弹窗后不再碰鼠标：`+0 ~ +2.8s` 控制栏仍在，`+3.2s` 被自动隐藏 —— 只在操作期间冻结，操作结束恢复正常自动隐藏
+- eslint/prettier 干净；tsc 无新增错误；`tests/play-list.test.ts` 11 条失败是本机 Node 26 缺少 `localStorage` 导致（仓库要求 Node 22），与本次改动无关
 
 1. **不要在渲染进程直接访问 Node API** — 通过 `window.electron.*` IPC 调用
 2. **新增 IPC 通道** — 在 `electron/ipc/channel.ts` 定义，`electron/ipc/` 下注册处理器，`preload.ts` 暴露，`shared/types/renderer.d.ts` 声明类型

@@ -42,12 +42,18 @@ const Lyrics = ({
   centered,
   showControls,
   onOpenComments,
+  onSearchOpenChange,
+  onControlsOpenChange,
 }: {
   color?: string;
   centered?: boolean;
   showControls?: boolean;
   /** 打开评论面板（仅在线视频曲目提供） */
   onOpenComments?: () => void;
+  /** 歌词搜索弹窗开关变化（父级据此隐藏挂在 body 上的频谱，避免盖住弹窗） */
+  onSearchOpenChange?: (open: boolean) => void;
+  /** 字号/偏移调节弹窗开关变化（父级据此暂停自动隐藏 UI，避免拖动中途控件被卸载） */
+  onControlsOpenChange?: (open: boolean) => void;
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rafIdRef = useRef<number | null>(null);
@@ -62,8 +68,22 @@ const Lyrics = ({
   const showFurigana = useSettings(s => s.showLyricsFurigana);
   const updateSettings = useSettings(s => s.update);
   const [isLoading, setIsLoading] = useState(false);
-  const { currentTime } = usePlayProgress();
-  const currentMs = currentTime * 1000 + offset;
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const [isFontSizeOpen, setIsFontSizeOpen] = useState(false);
+  const [isOffsetOpen, setIsOffsetOpen] = useState(false);
+
+  /**
+   * 字号/偏移弹窗打开期间，父级不能按「鼠标静止 3 秒」自动隐藏控制栏。
+   * Popover 是 body 级 portal，调节时指针停在弹窗上不动很常见，定时器一到
+   * 整个控制组（连同 Popover 与滑杆）被卸载，拖动就脱手了。
+   */
+  const isAdjusting = isFontSizeOpen || isOffsetOpen;
+  useEffect(() => {
+    onControlsOpenChange?.(isAdjusting);
+  }, [isAdjusting, onControlsOpenChange]);
+  useEffect(() => {
+    return () => onControlsOpenChange?.(false);
+  }, [onControlsOpenChange]);
 
   // 注音缓存：歌词原文 -> ruby HTML 片段
   const furiganaMapRef = useRef<Record<string, string>>({});
@@ -78,6 +98,12 @@ const Lyrics = ({
     onClose: onCloseSearch,
     onOpenChange: setIsSearchOpen,
   } = useDisclosure();
+
+  // 通知父级：搜索弹窗是 body 级 Modal，会盖在挂在 body 上的频谱之上，
+  // 需要让频谱先隐身，视觉效果才与上游（频谱在抽屉内、天然被盖住）一致。
+  useEffect(() => {
+    onSearchOpenChange?.(isSearchOpen);
+  }, [isSearchOpen, onSearchOpenChange]);
 
   const parseLrc = useCallback((raw?: string | null) => {
     if (!raw) return [] as LyricLine[];
@@ -216,13 +242,31 @@ const Lyrics = ({
     return map;
   }, [translatedLyrics]);
 
-  const activeIndex = useMemo(() => {
-    if (!lyrics.length) return -1;
-    for (let i = lyrics.length - 1; i >= 0; i -= 1) {
-      if (currentMs >= lyrics[i].time) return i;
-    }
-    return 0;
-  }, [currentMs, lyrics]);
+  /**
+   * 当前行号。
+   *
+   * 不要直接订阅 `currentTime`：进度约 4Hz 更新，每次都会重渲染整份歌词列表
+   * （几十行 × 4 次/秒）。这里用 subscribe 手动算行号，只有行号真的变了才
+   * setState —— 重渲染频率从 4Hz 降到换行频率，视觉完全不变。
+   */
+  useEffect(() => {
+    const compute = (currentTime: number) => {
+      if (!lyrics.length) return -1;
+      const currentMs = currentTime * 1000 + offset;
+      for (let i = lyrics.length - 1; i >= 0; i -= 1) {
+        if (currentMs >= lyrics[i].time) return i;
+      }
+      return 0;
+    };
+
+    // 立即按当前进度对齐一次（切歌/改偏移/歌词加载完成时）
+    setActiveIndex(compute(usePlayProgress.getState().currentTime));
+
+    return usePlayProgress.subscribe(state => {
+      const next = compute(state.currentTime);
+      setActiveIndex(prev => (prev === next ? prev : next));
+    });
+  }, [lyrics, offset]);
 
   const persistLyricsCache = useMemo(
     () =>
@@ -380,6 +424,17 @@ const Lyrics = ({
     return () => window.removeEventListener("resize", handleResize);
   }, [updateCenterPadding]);
 
+  /**
+   * 换行时把当前行滚到容器中间 —— 保持上游的 `scrollTo({ behavior: "smooth" })`。
+   *
+   * 手感完全交给浏览器原生实现：它的时长随距离变化（实测 `17 * sqrt(px)` 毫秒，
+   * 约 70px 的一行是 140ms，900px 是 510ms，上限约 710ms），曲线是 S 型。
+   * 任何自己写的固定时长过渡都对不上这个节奏，所以这里不做替换。
+   *
+   * 成本问题改在「内部实现」上解决，见下方每行的 `will-change`：
+   * 真正贵的不是滚动本身（一次换行滚一行只要 0.9ms），而是字号 1x → 1.5x 的
+   * 300ms 过渡会让 40 行歌词逐帧重排重绘（实测 12 次换行 377 次 layout）。
+   */
   useEffect(() => {
     const wrapper = containerRef.current;
 
@@ -411,7 +466,30 @@ const Lyrics = ({
           centered ? "text-center" : "text-left",
           isActive ? "opacity-100" : "opacity-60",
         )}
-        style={{ fontSize: isActive ? fontSize * 1.5 : fontSize, transform: "none" }}
+        style={{
+          fontSize: isActive ? fontSize * 1.5 : fontSize,
+          transform: "none",
+          /**
+           * 每行各自一块合成层 —— 这里唯一的性能改动，观感与上游完全一致。
+           *
+           * 换行时当前行字号 1x → 1.5x 走 300ms 过渡，行高每帧都在变，下面所有行
+           * 都得跟着重新布局、重新光栅化，等于整份 40 行歌词逐帧重画一遍。
+           *
+           * 给每行 `will-change: transform`（等价于 `translateZ(0)`）后，浏览器把每行
+           * 缓存成独立纹理，没变形的行只做一次合成器平移。实测 10 次换行（真机、
+           * 真过渡、原生 smooth 滚动）：
+           *   上游原样      光栅化 1174ms  绘制 337ms
+           *   每行合成层    光栅化  711ms  绘制 188ms   （降 39% / 44%）
+           * 行高确实变了，layout 次数省不掉（180 → 212 次，波动范围内）。
+           * 对比过 `contain: paint`、`contain: layout style paint`、`content-visibility: auto`
+           * （后者反而 4743ms —— 每帧进出可见区触发重建），都不如它。
+           *
+           * 试过只给当前行前后 ±12 行加层来减少纹理数量，但每次换行都会有一行
+           * 新建图层、一行销毁图层，用户实测这个版本反而出现周期性 GPU 尖峰，
+           * 所以退回「所有行常驻图层」。
+           */
+          willChange: "transform",
+        }}
       >
         <div
           className={clsx("leading-snug break-words whitespace-pre-wrap", activeWeight, activeShadow)}
@@ -507,8 +585,8 @@ const Lyrics = ({
 
             {/* 第三组：歌词调整工具 */}
             <div className="pointer-events-auto mt-5 flex flex-col items-center gap-3">
-              <FontSizeControl value={fontSize} onChange={handleFontSizeChange} onOpenChange={() => {}} />
-              <OffsetControl value={offset} onChange={handleOffsetChange} onOpenChange={() => {}} />
+              <FontSizeControl value={fontSize} onChange={handleFontSizeChange} onOpenChange={setIsFontSizeOpen} />
+              <OffsetControl value={offset} onChange={handleOffsetChange} onOpenChange={setIsOffsetOpen} />
               <IconButton
                 type="button"
                 onPress={onOpenSearch}
