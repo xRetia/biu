@@ -1,78 +1,56 @@
 import got from "got";
 
-const AUTH_URL = "https://edge.microsoft.com/translate/auth";
-const API_URL = "https://api.cognitive.microsofttranslator.com/translate";
-const TOKEN_MIN_TTL_MS = 5 * 60 * 1000;
-const CHUNK_SIZE = 100;
+// 微软现行免费翻译接口（2026-08 起旧 JWT 流程 /translate/auth 已废弃，此端点无需鉴权）
+const TRANSLATE_URL = "https://edge.microsoft.com/translate/translatetext";
+const MAX_ITEMS = 20;
+const MAX_CHARS = 3000;
 
-interface BingTranslationResult {
+interface TranslateTextResponseItem {
   translations?: { text?: string }[];
 }
 
-let cachedToken: { expiresAt: number; token: string } | null = null;
+function splitChunks(texts: string[]): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let chars = 0;
 
-function extractTokenExpiry(token: string): number {
-  const payload = token.split(".")[1];
-  if (payload) {
-    try {
-      const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { exp?: number };
-      if (typeof parsed.exp === "number" && parsed.exp * 1000 > Date.now() + TOKEN_MIN_TTL_MS) {
-        return parsed.exp * 1000 - 60 * 1000;
-      }
-    } catch {
-      // 解析失败走默认 TTL
+  for (const text of texts) {
+    if (current.length >= MAX_ITEMS || (current.length && chars + text.length > MAX_CHARS)) {
+      chunks.push(current);
+      current = [];
+      chars = 0;
     }
+    current.push(text);
+    chars += text.length;
   }
-  return Date.now() + 8 * 60 * 1000;
-}
+  if (current.length) chunks.push(current);
 
-async function getToken(): Promise<string> {
-  if (cachedToken && Date.now() < cachedToken.expiresAt) return cachedToken.token;
-
-  const token = await got.get(AUTH_URL, { timeout: { request: 10000 }, retry: { limit: 3 } }).text();
-  cachedToken = { expiresAt: extractTokenExpiry(token), token };
-
-  return token;
-}
-
-async function translateChunk(chunk: string[], token: string): Promise<BingTranslationResult[]> {
-  return got
-    .post(API_URL, {
-      headers: { authorization: `Bearer ${token}` },
-      json: chunk.map(text => ({ Text: text })),
-      retry: { limit: 2 },
-      searchParams: { "api-version": "3.0", to: "zh-Hans" },
-      timeout: { request: 15000 },
-    })
-    .json<BingTranslationResult[]>();
+  return chunks;
 }
 
 /**
- * 使用 Bing（Edge 免费翻译接口，无需密钥）将文本批量翻译为简体中文。
- * 单次请求最多 100 条文本，超出部分分块请求；token 失效时刷新重试一次。
+ * 使用微软免费翻译接口将文本批量翻译为简体中文，按传入顺序返回译文。
  */
 export async function translateTextsToZh(texts: string[]): Promise<string[]> {
   const results: string[] = [];
 
-  for (let start = 0; start < texts.length; start += CHUNK_SIZE) {
-    const chunk = texts.slice(start, start + CHUNK_SIZE);
-    let responses: BingTranslationResult[];
+  for (const chunk of splitChunks(texts)) {
+    const responses = await got
+      .post(TRANSLATE_URL, {
+        json: chunk,
+        retry: { limit: 3 },
+        searchParams: { from: "", to: "zh-Hans", isEnterpriseClient: "false" },
+        timeout: { request: 15000 },
+      })
+      .json<TranslateTextResponseItem[]>();
 
-    try {
-      responses = await translateChunk(chunk, await getToken());
-    } catch (error) {
-      console.warn("[translate] 翻译请求失败，刷新 token 重试：", error instanceof Error ? error.message : error);
-      cachedToken = null;
-      responses = await translateChunk(chunk, await getToken());
+    if (!Array.isArray(responses) || responses.length !== chunk.length) {
+      throw new Error(`翻译结果数量不匹配：期望 ${chunk.length}，实际 ${responses?.length ?? 0}`);
     }
 
     for (const response of responses) {
       results.push(response.translations?.[0]?.text ?? "");
     }
-  }
-
-  if (results.length !== texts.length) {
-    throw new Error(`翻译结果数量不匹配：期望 ${texts.length}，实际 ${results.length}`);
   }
 
   return results;
