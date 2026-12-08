@@ -26,6 +26,7 @@ const electronMock = {
   searchLrclibLyrics: vi.fn(),
   searchNeteaseSongs: vi.fn(),
   setStore: vi.fn(),
+  translateLyrics: vi.fn(),
 };
 
 const LRC = "[00:01.00]歌姬失格";
@@ -49,6 +50,7 @@ beforeEach(() => {
   electronMock.searchLrclibLyrics.mockResolvedValue([]);
   electronMock.searchNeteaseSongs.mockResolvedValue({ result: { songs: [] } });
   electronMock.setStore.mockResolvedValue(undefined);
+  electronMock.translateLyrics.mockResolvedValue([]);
 });
 
 describe("parseLrcToLines", () => {
@@ -522,5 +524,87 @@ describe("getLyricsAuto 搜索流程", () => {
 
     expect(fetchedIds).toEqual([3]);
     expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+});
+
+describe("机器翻译兜底", () => {
+  beforeEach(() => {
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: { songs: [{ id: 1, name: "歌姬失格", duration: 301_000 }] },
+    });
+  });
+
+  test("源歌词无自带翻译且原文非中文时，逐行机器翻译并缓存", async () => {
+    electronMock.getNeteaseLyrics.mockResolvedValue({ lrc: { lyric: "[00:01.00]Hello world\n[00:03.00]Goodbye" } });
+    electronMock.translateLyrics.mockResolvedValue(["你好世界", "再见"]);
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+    });
+
+    expect(electronMock.translateLyrics).toHaveBeenCalledWith(["Hello world", "Goodbye"]);
+    expect(result?.tLyrics).toEqual([
+      { time: 1000, text: "你好世界" },
+      { time: 3000, text: "再见" },
+    ]);
+    expect(electronMock.setStore).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        "BV1-1": expect.objectContaining({ tLyrics: "[00:01.000]你好世界\n[00:03.000]再见" }),
+      }),
+    );
+  });
+
+  test("自带翻译时优先使用官方翻译，不调用机器翻译", async () => {
+    electronMock.getNeteaseLyrics.mockResolvedValue({
+      lrc: { lyric: "[00:01.00]Hello world" },
+      tlyric: { lyric: "[00:01.00]官方翻译" },
+    });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+    });
+
+    expect(electronMock.translateLyrics).not.toHaveBeenCalled();
+    expect(result?.tLyrics).toEqual([{ time: 1000, text: "官方翻译" }]);
+  });
+
+  test("中文歌词不触发机器翻译", async () => {
+    electronMock.getNeteaseLyrics.mockResolvedValue({ lrc: { lyric: LRC } });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+    });
+
+    expect(electronMock.translateLyrics).not.toHaveBeenCalled();
+    expect(result?.tLyrics).toEqual([]);
+  });
+
+  test("机器翻译失败时歌词照常返回，翻译为空", async () => {
+    electronMock.getNeteaseLyrics.mockResolvedValue({ lrc: { lyric: "[00:01.00]Hello world" } });
+    electronMock.translateLyrics.mockRejectedValue(new Error("network down"));
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+    });
+
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "Hello world" }]);
+    expect(result?.tLyrics).toEqual([]);
   });
 });
