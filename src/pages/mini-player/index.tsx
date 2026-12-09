@@ -27,11 +27,13 @@ import { useStyle } from "./use-style";
 
 const PlayModeList = getPlayModeList(16);
 
-/** 面板圆角：与 Win11 窗口圆角同量级，光带跟着贴着面板轮廓走 */
-const PANEL_RADIUS = 10;
+/** 窗口四周留给自绘投影的透明边距（主进程开窗时按同一组值放大窗口）：上沿 0，左右各 10，下方 20 */
+const [GUTTER_TOP, GUTTER_X, GUTTER_BOTTOM] = (new URLSearchParams(window.location.search).get("gutter") ?? "0,10,20")
+  .split(",")
+  .map(value => Number(value) || 0);
 
-/** 有没有系统材质由主进程按平台判定（Win11 亚克力 / macOS vibrancy），没有时底板整块由页面画 */
-const HAS_SYSTEM_MATERIAL = new URLSearchParams(window.location.search).get("material") !== "none";
+/** 胶囊圆角：两端全圆、中间直边（半径取面板高度的一半），光带跟着贴着胶囊轮廓走 */
+const PANEL_RADIUS = Math.round((window.innerHeight - GUTTER_TOP - GUTTER_BOTTOM) / 2);
 
 /** 底板模式 -> 底板色调样式（材质本身由主进程设在窗口上，见 app.css .mini-panel--*） */
 const BACKDROP_CLASSES: Record<MiniPlayerBackdrop, string> = {
@@ -42,7 +44,7 @@ const BACKDROP_CLASSES: Record<MiniPlayerBackdrop, string> = {
 
 /** 玻璃上的圆形按钮：常态无底色，hover 时才浮出一层薄片 */
 const glassBtn =
-  "window-no-drag size-7 min-w-7 rounded-full bg-transparent! text-foreground/75 hover:bg-black/10! hover:text-primary! dark:text-foreground/85 dark:hover:bg-white/15!";
+  "window-no-drag size-6 min-w-6 rounded-full bg-transparent! text-foreground/75 hover:bg-black/10! hover:text-primary! dark:text-foreground/85 dark:hover:bg-white/15!";
 
 /** 无缝循环时两份文字之间的间隔 */
 const MARQUEE_SEPARATOR = "\u00A0\u00A0\u00A0";
@@ -134,7 +136,7 @@ const CoverView = memo(() => {
 
   return (
     // 黑胶唱片：黑色盘托 + 中间圆形封面（唱片标）+ 固定高光，封面随播放旋转
-    <div className="mini-cover relative size-15 flex-shrink-0">
+    <div className="mini-cover relative size-11 flex-shrink-0">
       <div className={clx("vinyl-label", isPlaying && "vinyl-label--playing")}>
         {cover ? (
           <Image
@@ -155,7 +157,7 @@ const CoverView = memo(() => {
         ) : (
           // 无封面时显示 logo 占位
           <div className="flex size-full items-center justify-center bg-white/10">
-            <LogoIcon className="text-foreground/35 size-6" />
+            <LogoIcon className="text-foreground/35 size-4" />
           </div>
         )}
       </div>
@@ -227,10 +229,6 @@ const MiniPlayer = () => {
   const [viewOverride, setViewOverride] = useState<MiniPlayerViewSettings | null>(null);
   const backdrop = normalizeMiniPlayerBackdrop(viewOverride?.backdrop ?? backdropFromSettings);
   const marqueeEnabled = viewOverride?.marquee ?? marqueeFromSettings;
-
-  useEffect(() => {
-    void window.electron.setMiniPlayerBackdrop(backdrop);
-  }, [backdrop]);
 
   // 歌词加载去重：同一 bvid+cid 只拉一次
   const loadedLyricsKeyRef = useRef<string>("");
@@ -367,106 +365,106 @@ const MiniPlayer = () => {
 
   return (
     <div className="window-drag h-screen w-screen overflow-hidden select-none">
-      {/* 光带贴着面板边缘游走 */}
-      <MarqueeLights
-        mode="listen"
-        thickness={3}
-        bandCount={2}
-        radius={PANEL_RADIUS}
-        zIndex={60}
-        isPlaying={isPlaying}
-        enabled={marqueeEnabled}
-      />
-      {/* 底板铺满整个窗口：材质/实色由主进程设在窗口上，这里只叠色调（见 app.css .mini-panel*） */}
-      <div
-        className={clx(
-          "mini-panel flex h-full w-full items-center gap-3.5 px-3.5",
-          BACKDROP_CLASSES[backdrop],
-          !HAS_SYSTEM_MATERIAL && "mini-panel--css",
-        )}
-        onMouseEnter={() => setIsHovered(true)}
-        onMouseLeave={() => setIsHovered(false)}
-      >
-        <CoverView />
-        {/* 右栏：上行歌词、下行控件；行高填满面板，标题贴顶、控件贴底，
+      <div className="h-full w-full" style={{ padding: `${GUTTER_TOP}px ${GUTTER_X}px ${GUTTER_BOTTOM}px` }}>
+        {/* 光带贴着胶囊面板边缘游走 */}
+        <MarqueeLights
+          mode="listen"
+          thickness={3}
+          bandCount={2}
+          radius={PANEL_RADIUS}
+          inset={{ top: GUTTER_TOP, right: GUTTER_X, bottom: GUTTER_BOTTOM, left: GUTTER_X }}
+          zIndex={60}
+          isPlaying={isPlaying}
+          enabled={marqueeEnabled}
+        />
+        {/* 底板整块由页面画：半透明胶囊 + 1px 浅边框 + 自绘投影（#9） */}
+        <div
+          className={clx("mini-panel flex h-full w-full items-center gap-2.5 px-3", BACKDROP_CLASSES[backdrop])}
+          style={{ borderRadius: PANEL_RADIUS }}
+          onMouseEnter={() => setIsHovered(true)}
+          onMouseLeave={() => setIsHovered(false)}
+        >
+          <CoverView />
+          {/* 右栏：上行歌词、下行控件；行高填满面板，标题贴顶、控件贴底，
             两块之间的空隙由 justify-between 分配，不在上下留一圈无用的空白 */}
-        <div className="flex h-full min-w-0 flex-1 flex-col justify-between py-3.5">
-          <div className="flex h-5 items-center justify-center overflow-hidden">
-            <InfoView
-              title={title}
-              ownerName={ownerName}
-              lyrics={lyrics}
-              activeLyricIndex={activeLyricIndex}
-              isHovered={isHovered}
-            />
-          </div>
-          <div className="flex items-center justify-between">
-            <Button
-              isIconOnly
-              size="sm"
-              variant="light"
-              disableAnimation
-              onPress={togglePlayMode}
-              className={clx(glassBtn, "size-6 min-w-6")}
-              aria-label="播放模式"
-            >
-              {playModeIcon}
-            </Button>
-            <div className="flex items-center gap-1.5">
+          <div className="flex h-full min-w-0 flex-1 flex-col justify-between py-2">
+            <div className="flex h-4 items-center justify-center overflow-hidden">
+              <InfoView
+                title={title}
+                ownerName={ownerName}
+                lyrics={lyrics}
+                activeLyricIndex={activeLyricIndex}
+                isHovered={isHovered}
+              />
+            </div>
+            <div className="flex items-center justify-between">
               <Button
-                isDisabled={!title || isSingle}
                 isIconOnly
                 size="sm"
                 variant="light"
                 disableAnimation
-                onPress={prev}
-                className={glassBtn}
-                aria-label="上一首"
+                onPress={togglePlayMode}
+                className={clx(glassBtn, "size-5 min-w-5")}
+                aria-label="播放模式"
               >
-                <RiSkipBackFill size={15} />
+                {playModeIcon}
               </Button>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  isDisabled={!title || isSingle}
+                  isIconOnly
+                  size="sm"
+                  variant="light"
+                  disableAnimation
+                  onPress={prev}
+                  className={glassBtn}
+                  aria-label="上一首"
+                >
+                  <RiSkipBackFill size={13} />
+                </Button>
+                <Button
+                  isDisabled={!title}
+                  isIconOnly
+                  size="sm"
+                  variant="solid"
+                  color="primary"
+                  radius="full"
+                  disableAnimation
+                  onPress={() => {
+                    togglePlay();
+                  }}
+                  className="window-no-drag mini-play size-6 min-w-6 text-white"
+                  aria-label={isPlaying ? "暂停" : "播放"}
+                >
+                  {isPlaying ? <RiPauseFill size={12} /> : <RiPlayFill size={13} />}
+                </Button>
+                <Button
+                  isDisabled={!title || isSingle}
+                  isIconOnly
+                  size="sm"
+                  variant="light"
+                  disableAnimation
+                  onPress={() => {
+                    next();
+                  }}
+                  className={glassBtn}
+                  aria-label="下一首"
+                >
+                  <RiSkipForwardFill size={13} />
+                </Button>
+              </div>
               <Button
-                isDisabled={!title}
-                isIconOnly
-                size="sm"
-                variant="solid"
-                color="primary"
-                radius="full"
-                disableAnimation
-                onPress={() => {
-                  togglePlay();
-                }}
-                className="window-no-drag mini-play size-7 min-w-7 text-white"
-                aria-label={isPlaying ? "暂停" : "播放"}
-              >
-                {isPlaying ? <RiPauseFill size={13} /> : <RiPlayFill size={14} />}
-              </Button>
-              <Button
-                isDisabled={!title || isSingle}
                 isIconOnly
                 size="sm"
                 variant="light"
                 disableAnimation
-                onPress={() => {
-                  next();
-                }}
-                className={glassBtn}
-                aria-label="下一首"
+                onPress={toggleMiniMode}
+                className={clx(glassBtn, "size-5 min-w-5")}
+                aria-label="返回主界面"
               >
-                <RiSkipForwardFill size={15} />
+                <RiExpandDiagonalLine size={12} />
               </Button>
             </div>
-            <Button
-              isIconOnly
-              size="sm"
-              variant="light"
-              disableAnimation
-              onPress={toggleMiniMode}
-              className={clx(glassBtn, "size-6 min-w-6")}
-              aria-label="返回主界面"
-            >
-              <RiExpandDiagonalLine size={14} />
-            </Button>
           </div>
         </div>
       </div>
