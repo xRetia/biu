@@ -26,9 +26,6 @@ importers:
       '@internationalized/date':
         specifier: ^3.10.1
         version: 3.10.1
-      '@jellybrick/glasstron':
-        specifier: ^0.2.1
-        version: 0.2.1(electron@38.6.0)
       '@remixicon/react':
         specifier: ^4.8.0
         version: 4.8.0(react@19.1.1)
@@ -1640,15 +1637,6 @@ packages:
   '@isaacs/fs-minipass@4.0.1':
     resolution: {integrity: sha512-wgm9Ehl2jpeqP3zw/7mo3kRHFp5MEDhqAdwy1fTGkHAwnkGOVsgpvQhL8B5n1qlb01jV3n/bI0ZfZp5lWA1k4w==}
     engines: {node: '>=18.0.0'}
-
-  '@jellybrick/glasstron@0.2.1':
-    resolution: {integrity: sha512-sLVbkIyoXDCncI3nTXjU7Dtf6Xb72fxeR8c4GoaD4zI2z9EIs6p/CzxaJ1IZv3G7MjkPHLeac7ai3tJlcydxkw==}
-    engines: {node: ^14.18.0 || >=16.0.0}
-    peerDependencies:
-      electron: '>=15.0.0'
-    peerDependenciesMeta:
-      electron:
-        optional: true
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -5509,10 +5497,6 @@ packages:
     resolution: {integrity: sha512-5b6Y85tPxZZ7QytO+BQzysW31HJku27cRIlkbAXaNx+BdcVi+LlRFmVXzeF6a7JCwJpyw5c4b+YSVImQIrBpuQ==}
     engines: {node: '>=10'}
 
-  os-homedir@1.0.2:
-    resolution: {integrity: sha512-B5JU3cabzk8c67mRRd3ECmROafjYMXbuzlwtqdM8IbS8ktlTix8aFGb2bAGKrSRIlnfKwovGUUr72JUPyOb6kQ==}
-    engines: {node: '>=0.10.0'}
-
   overlayscrollbars-react@0.5.6:
     resolution: {integrity: sha512-E5To04bL5brn9GVCZ36SnfGanxa2I2MDkWoa4Cjo5wol7l+diAgi4DBc983V7l2nOk/OLJ6Feg4kySspQEGDBw==}
     peerDependencies:
@@ -6774,9 +6758,6 @@ packages:
   wsl-utils@0.1.0:
     resolution: {integrity: sha512-h3Fbisa2nKGPxCpm89Hk33lBLsnaGBvctQopaBSOW/uIs6FTe1ATyAnKFJrzVs9vpGdsTe73WF3V4lIsk4Gacw==}
     engines: {node: '>=18'}
-
-  x11@2.3.0:
-    resolution: {integrity: sha512-Ep4DbqZkVHvZNVht+vvELcfdpGKnfh2kZuKdXqyZdtJx3UdvgUGrMQ9lwPNV33tDs86MF4YagC6+E2fZXikF6A==}
 
   xml-name-validator@5.0.0:
     resolution: {integrity: sha512-EvGK8EJ3DhaHfbRlETOWAS5pO9MZITeauHKJyb8wyajUfQUenkIg2MvLDTZ4T/TgIcm3HU0TFBgWWboAZ30UHg==}
@@ -8738,12 +8719,6 @@ snapshots:
   '@isaacs/fs-minipass@4.0.1':
     dependencies:
       minipass: 7.1.2
-
-  '@jellybrick/glasstron@0.2.1(electron@38.6.0)':
-    dependencies:
-      x11: 2.3.0
-    optionalDependencies:
-      electron: 38.6.0
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
@@ -13346,8 +13321,6 @@ snapshots:
       strip-ansi: 6.0.1
       wcwidth: 1.0.1
 
-  os-homedir@1.0.2: {}
-
   overlayscrollbars-react@0.5.6(overlayscrollbars@2.13.0)(react@19.1.1):
     dependencies:
       overlayscrollbars: 2.13.0
@@ -14637,10 +14610,6 @@ snapshots:
   wsl-utils@0.1.0:
     dependencies:
       is-wsl: 3.1.0
-
-  x11@2.3.0:
-    dependencies:
-      os-homedir: 1.0.2
 
   xml-name-validator@5.0.0: {}
 

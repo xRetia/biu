@@ -253,42 +253,53 @@ button[data-slot="trigger"][aria-haspopup="listbox"]:not([aria-expanded="true"])
 }
 
 /* ============================================================
- * 悬浮窗面板：底板铺满整个窗口，窗口本身就是面板
- *
- * 底板模式由主进程落到窗口上：Win11 用 DWM 亚克力、macOS 用 vibrancy（糊的都是「此刻」
- * 窗口后面的真实画面，天然实时、我们这边零开销），light/dark 把窗口底色设成实色。
- * 系统材质只能按窗口矩形（带系统圆角）整块绘制，所以 CSS 不再往材质里嵌一颗胶囊
- * —— 那等于在矩形上贴了颗药丸。这里只补一层色调，保证歌词压在任何桌面上都可读。
- * 轮廓交给系统窗口阴影：CSS 外投影画不出窗口边界，只会在四角留脏影。
- * Win10 / Linux 没有系统材质，窗口保持透明，整块底板改由 .mini-panel--css 自己画。
+ * 悬浮窗面板：窗口只会比面板大一圈透明边距（留给自绘投影），
+ * 底板、胶囊圆角、1px 浅边框全部由页面绘制 —— Win / macOS / Linux 表现一致，
+ * 也不再依赖任何系统材质（#9：亚克力无法做圆角、失焦会变灰底）。
  * ============================================================ */
 
 .mini-panel {
   position: relative;
   isolation: isolate;
+  overflow: hidden;
   box-sizing: border-box;
   color: hsl(var(--heroui-foreground));
-  background-color: transparent;
-  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 8%);
-  transition: background-color 220ms ease-out;
+  border: 1px solid rgb(0 0 0 / 8%);
+  background-color: rgb(250 250 252 / 90%);
+
+  /* 自绘投影只落在面板下方，上沿不留阴影；力度压淡，只垫出一点悬浮感 */
+  box-shadow:
+    0 8px 16px -6px rgb(0 0 0 / 18%),
+    0 3px 6px -3px rgb(0 0 0 / 10%);
+  transition:
+    background-color 220ms ease-out,
+    box-shadow 220ms ease-out;
 }
 
-/* 系统亚克力：材质已经糊好桌面，CSS 只叠很薄一层色调压住文字对比度 */
+.dark .mini-panel {
+  border-color: rgb(255 255 255 / 12%);
+  background-color: rgb(26 26 30 / 90%);
+  box-shadow:
+    0 8px 16px -6px rgb(0 0 0 / 34%),
+    0 3px 6px -3px rgb(0 0 0 / 20%);
+}
+
+/* 默认（acrylic 项）就是这层半透明底板：不透光的 10% 让桌面只做背景氛围，字始终可读 */
 .mini-panel--acrylic {
-  background-color: rgb(255 255 255 / 20%);
+  background-color: rgb(250 250 252 / 90%);
 }
 
 .dark .mini-panel--acrylic {
-  background-color: rgb(16 16 20 / 46%);
+  background-color: rgb(26 26 30 / 90%);
 }
 
 /* 悬停时底板稍微提亮，提示这颗面板是可以操作的对象 */
 .mini-panel--acrylic:hover {
-  background-color: rgb(255 255 255 / 30%);
+  background-color: rgb(252 252 254 / 94%);
 }
 
 .dark .mini-panel--acrylic:hover {
-  background-color: rgb(16 16 20 / 56%);
+  background-color: rgb(36 36 42 / 92%);
 }
 
 /* 纯色底板：不透明实心，深浅两色各自把 --heroui-foreground 钉死，否则跟全局主题走
@@ -303,50 +314,6 @@ button[data-slot="trigger"][aria-haspopup="listbox"]:not([aria-expanded="true"])
   --heroui-foreground: 240 12% 96%;
 
   background-color: #1a1a1e;
-}
-
-/* 无系统材质（Win10 / Linux）：整块底板由页面画，四角也得自己圆 */
-.mini-panel--css {
-  border-radius: 10px;
-  overflow: hidden;
-}
-
-/* glasstron 自绘框（#9 方案 D）：accent 亚克力 tint 已设为全透明，
-   系统阴影对透明窗口无效，这里只留一圈内描边提示面板边界 */
-.mini-panel--custom {
-  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 8%);
-}
-
-.mini-panel--custom.mini-panel--css {
-  box-shadow:
-    inset 0 0 0 1px rgb(0 0 0 / 10%),
-    inset 0 1px 0 rgb(255 255 255 / 70%);
-}
-
-.dark .mini-panel--custom.mini-panel--css {
-  box-shadow:
-    inset 0 0 0 1px rgb(255 255 255 / 10%),
-    inset 0 1px 0 rgb(255 255 255 / 14%);
-}
-
-/* 亚克力在无材质平台上的替身：接近不透明的磨砂渐变。
-   透明窗口底下没有任何东西可糊，继续用 20% 色调会让桌面直接透上来，字读不清 */
-.mini-panel--css.mini-panel--acrylic {
-  --heroui-foreground: 240 6% 12%;
-
-  background: linear-gradient(160deg, rgb(252 252 254 / 97%), rgb(236 237 242 / 96%));
-  box-shadow:
-    inset 0 0 0 1px rgb(0 0 0 / 10%),
-    inset 0 1px 0 rgb(255 255 255 / 70%);
-}
-
-.dark .mini-panel--css.mini-panel--acrylic {
-  --heroui-foreground: 240 12% 96%;
-
-  background: linear-gradient(160deg, rgb(42 42 48 / 97%), rgb(20 20 24 / 96%));
-  box-shadow:
-    inset 0 0 0 1px rgb(255 255 255 / 10%),
-    inset 0 1px 0 rgb(255 255 255 / 14%);
 }
 
 /* 封面做成一枚小唱片：黑色盘托 + 中间圆形封面 + 不跟着转的高光 */

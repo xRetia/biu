@@ -139,8 +139,6 @@ declare global {
     scanLocalMusic: (dirs: string[]) => Promise<LocalMusicItem[]>;
     /** 删除本地音乐文件 */
     deleteLocalMusicFile: (filePath: string) => Promise<boolean>;
-    /** 悬浮窗底板模式：acrylic 走系统材质，light/dark 用窗口实色底 */
-    setMiniPlayerBackdrop: (mode: MiniPlayerBackdrop) => Promise<void>;
   }
 
   interface Window {

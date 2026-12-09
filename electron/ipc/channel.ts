@@ -98,7 +98,4 @@ export const channel = {
     setHitRect: "desktop-lyrics:set-hit-rect",
     hit: "desktop-lyrics:hit",
   },
-  miniPlayer: {
-    setBackdrop: "mini-player:set-backdrop",
-  },
 };

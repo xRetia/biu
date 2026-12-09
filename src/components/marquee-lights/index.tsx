@@ -31,8 +31,8 @@ interface MarqueeLightsProps {
   radius?: number;
   /** 叠加层级 */
   zIndex?: number;
-  /** 光带内缩（CSS px）：自绘框模式下窗口比面板大一圈透明边距，光带贴面板边而不是窗口边 */
-  inset?: number;
+  /** 光带内缩：自绘投影模式下窗口比面板大一圈（可四边不等），光带贴面板边而不是窗口边 */
+  inset?: number | { top?: number; right?: number; bottom?: number; left?: number };
   /** 播放状态覆盖：迷你窗口用自身 store，主窗口用全局 store */
   isPlaying?: boolean;
   /** 开关覆盖：迷你窗口的设置由主窗口下发，本地那份要等重启才更新，故直接收推送 */
@@ -64,6 +64,10 @@ const MarqueeLights = memo(
     isPlaying: isPlayingProp,
     enabled: enabledProp,
   }: MarqueeLightsProps) => {
+    const insetBox =
+      typeof insetProp === "number"
+        ? { top: insetProp, right: insetProp, bottom: insetProp, left: insetProp }
+        : { top: 0, right: 0, bottom: 0, left: 0, ...insetProp };
     const marqueeEnabledFromSettings = useSettings(s => s.marqueeEnabled);
     const globalRadius = useSettings(s => s.borderRadius);
     const globalPlaying = usePlayList(s => s.isPlaying);
@@ -238,7 +242,7 @@ const MarqueeLights = memo(
       <div
         aria-hidden="true"
         className="pointer-events-none fixed overflow-hidden"
-        style={{ top: insetProp, right: insetProp, bottom: insetProp, left: insetProp, zIndex }}
+        style={{ top: insetBox.top, right: insetBox.right, bottom: insetBox.bottom, left: insetBox.left, zIndex }}
       >
         <canvas ref={canvasRef} className="block h-full w-full" />
       </div>

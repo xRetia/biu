@@ -192,8 +192,6 @@ const api: ElectronAPI = {
     ipcRenderer.on(channel.desktopLyrics.hit, handler);
     return () => ipcRenderer.removeListener(channel.desktopLyrics.hit, handler);
   },
-  // 悬浮窗底板：把模式报给主进程，由窗口材质/窗口底色承担（跟随主窗口设置页）
-  setMiniPlayerBackdrop: (mode: MiniPlayerBackdrop) => ipcRenderer.invoke(channel.miniPlayer.setBackdrop, mode),
   // 最小化窗口
   minimizeWindow: () => ipcRenderer.send(channel.window.minimize),
   // 最大化/还原窗口
