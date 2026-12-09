@@ -17,6 +17,54 @@ import {
 } from "./lyric-match";
 
 const timeTagPattern = /\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+const cjkPattern = /[\u2E80-\u9FFF\uF900-\uFAFF]/g;
+
+export function serializeLrcToText(lines: LyricLine[]) {
+  return lines
+    .map(line => {
+      const totalSeconds = line.time / 1000;
+      const minutes = Math.floor(totalSeconds / 60);
+      const seconds = Math.floor(totalSeconds % 60);
+      const millis = Math.floor(line.time % 1000);
+      const tag = `[${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}]`;
+
+      return `${tag}${line.text}`;
+    })
+    .join("\n");
+}
+
+/**
+ * 歌词原文以汉字为主（中文歌）时跳过机器翻译，避免把歌词“翻译”成没意义的转述
+ */
+function isMostlyChinese(text: string) {
+  const letters = text.replace(/\s/g, "");
+  if (!letters) return false;
+  const cjk = letters.match(cjkPattern)?.length ?? 0;
+
+  return cjk / letters.length > 0.3;
+}
+
+/**
+ * 歌词源没有自带翻译时，用 Bing 机器翻译兜底生成一行对一行的译文；
+ * 失败或结果过少时返回空数组，不影响原歌词展示
+ */
+async function translateLyricLines(lines: LyricLine[]): Promise<LyricLine[]> {
+  if (!lines.length || isMostlyChinese(lines.map(line => line.text).join(""))) return [];
+
+  try {
+    const translated = await window.electron.translateLyrics(lines.map(line => line.text));
+    const result = lines
+      .map((line, index) => ({ time: line.time, text: translated[index]?.trim() || "" }))
+      .filter(line => line.text);
+
+    // 超过一半行没拿到译文视为整体失败，避免展示残缺翻译
+    return result.length >= Math.ceil(lines.length / 2) ? result : [];
+  } catch (error) {
+    console.warn("[lyrics] 机器翻译兜底失败：", error);
+
+    return [];
+  }
+}
 
 /** 音乐占位内容（时长）最多允许占 40%，超过就判定为 AI 生成的空字幕 */
 const BILI_MUSIC_RATIO_LIMIT = 0.4;
@@ -579,6 +627,25 @@ async function cacheLyrics(bvid: string, cid: string, lyrics: string, tLyrics?: 
   }
 }
 
+/**
+ * 统一出口：优先自带译文，没有非中文原文再走机器翻译，并把结果回写缓存
+ */
+async function finalizeLyrics(
+  picked: PickedLyrics | null,
+  cacheKey: { bvid?: string; cid?: string },
+): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
+  if (!picked) return null;
+
+  let tLyrics = parseLrcToLines(picked.lyrics.tLyrics);
+  if (!tLyrics.length) tLyrics = await translateLyricLines(picked.parsed);
+
+  if (cacheKey.bvid && cacheKey.cid) {
+    await cacheLyrics(cacheKey.bvid, cacheKey.cid, picked.lyrics.lyrics, serializeLrcToText(tLyrics));
+  }
+
+  return { lyrics: picked.parsed, tLyrics };
+}
+
 export async function getLyricsByBili(params: WebPlayerParams) {
   const res = await getWebPlayerInfo(params);
   const subTitleUrl =
@@ -711,18 +778,11 @@ export async function getLyricsAuto({
 
   // 1. B 站字幕：有字幕就最优先返回
   const biliResult = await biliPromise;
-  if (biliResult?.length) return { lyrics: biliResult, tLyrics: [] };
+  if (biliResult?.length) return { lyrics: biliResult, tLyrics: await translateLyricLines(biliResult) };
 
   // 2. 阶段顺序回退。第一阶段已经和 B 站字幕并行跑完，这里直接取结果。
   const stage1Pick = await stage1Promise;
-  if (stage1Pick) {
-    if (bvid && cid) await cacheLyrics(bvid, cid, stage1Pick.lyrics.lyrics, stage1Pick.lyrics.tLyrics);
-
-    return {
-      lyrics: stage1Pick.parsed,
-      tLyrics: parseLrcToLines(stage1Pick.lyrics.tLyrics),
-    };
-  }
+  if (stage1Pick) return finalizeLyrics(stage1Pick, { bvid, cid });
 
   // 3. 第 2~4 阶段：按顺序回退。
   for (let stage = 2; stage <= 4; stage += 1) {
@@ -730,14 +790,7 @@ export async function getLyricsAuto({
     if (!stageQueries.length) continue;
 
     const picked = await searchAndPickStage(stageQueries, hints, `阶段${stage}`, false, resolveCache);
-    if (picked) {
-      if (bvid && cid) await cacheLyrics(bvid, cid, picked.lyrics.lyrics, picked.lyrics.tLyrics);
-
-      return {
-        lyrics: picked.parsed,
-        tLyrics: parseLrcToLines(picked.lyrics.tLyrics),
-      };
-    }
+    if (picked) return finalizeLyrics(picked, { bvid, cid });
   }
 
   console.info("[lyrics] 所有歌词源均未命中：", title);
