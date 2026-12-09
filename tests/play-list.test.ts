@@ -307,7 +307,14 @@ describe("play-list store", () => {
     await usePlayList.getState().prev();
     expect(usePlayList.getState().playId).toBe(first.id);
 
-    // 再往前：已经播过的歌不再抽，拿到本轮未播的 fourth
+    // 后退之后再前进：历史里还记着 second / third，必须按原路走回去
+    await usePlayList.getState().next();
+    expect(usePlayList.getState().playId).toBe(second.id);
+
+    await usePlayList.getState().next();
+    expect(usePlayList.getState().playId).toBe(third.id);
+
+    // 走回历史末尾后才继续抽本轮未播的 fourth
     await usePlayList.getState().next();
     expect(usePlayList.getState().playId).toBe(fourth.id);
 
@@ -316,6 +323,30 @@ describe("play-list store", () => {
 
     // 一轮播完，下一首开启新一轮
     await usePlayList.getState().next();
+    expect(usePlayList.getState().playId).toBe(first.id);
+  });
+
+  test("new random previous stops at the beginning of the history", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+
+    await s.playList([
+      { type: "audio", sid: 1, title: "a1" },
+      { type: "audio", sid: 2, title: "a2" },
+      { type: "audio", sid: 3, title: "a3" },
+    ]);
+
+    const [first, second] = usePlayList.getState().list;
+    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true, playId: first.id });
+
+    await usePlayList.getState().next();
+    expect(usePlayList.getState().playId).toBe(second.id);
+
+    await usePlayList.getState().prev();
+    expect(usePlayList.getState().playId).toBe(first.id);
+
+    // 历史到头：保持当前歌，不能凭空抽一首未播的歌插到前面
+    await usePlayList.getState().prev();
     expect(usePlayList.getState().playId).toBe(first.id);
   });
 
@@ -380,9 +411,9 @@ describe("play-list store", () => {
       expect(usePlayList.getState().playId).toBe(list[index].id);
     }
 
-    // 历史前面没有歌了：开启新一轮，抽到 song-0
+    // 历史只保留最近 10 首，退到 song-2 就到头了：保持不动，不重新抽歌
     await usePlayList.getState().prev();
-    expect(usePlayList.getState().playId).toBe(list[0].id);
+    expect(usePlayList.getState().playId).toBe(list[2].id);
   });
 
   test("new random keeps a manually queued next song when the path is full", async () => {

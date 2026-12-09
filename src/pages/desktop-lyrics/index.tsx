@@ -366,12 +366,15 @@ const DesktopLyrics = () => {
     loadedKeyRef.current = key;
     loadingRef.current = true;
 
+    // 切歌瞬间先清空上一首的歌词，避免读缓存/搜索期间继续显示旧歌词
+    lyricsRef.current = [];
+    setLyrics([]);
+
     try {
       const store = await window.electron.getStore(StoreNameMap.LyricsCache);
       const cached = store?.[key];
       const cachedOffset = typeof cached?.offset === "number" ? cached.offset : 0;
       offsetRef.current = cachedOffset;
-      setLyrics([]);
 
       let lines = parseLrcToLines(cached?.lyrics);
       if (!lines.length) {

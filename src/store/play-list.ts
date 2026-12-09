@@ -307,11 +307,24 @@ const noteManualRandomPlay = (currentId: string | undefined, nextId: string) => 
 };
 
 /**
- * 下一首：只从本轮没播过的歌里抽；一轮播完开新一轮。
+ * 下一首：
+ * 1. 历史里当前歌后面还有记录（用户按过上一首后退）→ 沿历史前进，不重新抽
+ * 2. 走到历史末尾 → 只从本轮没播过的歌里抽；一轮播完开新一轮
  * 返回 undefined 表示无歌可播。
  */
 const pickNextRandomId = (list: PlayData[], currentId: string) => {
+  const listIdSet = new Set(list.map(item => item.id));
+  randomPath = randomPath.filter(id => listIdSet.has(id));
+
+  const currentIndexInPath = randomPath.indexOf(currentId);
   randomPlayedIds.add(currentId);
+
+  // 后退过再前进：历史里已经记着下一站，直接走回去，不能重新随机
+  if (currentIndexInPath !== -1 && currentIndexInPath + 1 < randomPath.length) {
+    const nextId = randomPath[currentIndexInPath + 1];
+    randomPlayedIds.add(nextId);
+    return nextId;
+  }
 
   let nextId = pickUnplayedId(list);
   if (!nextId) {
@@ -328,55 +341,30 @@ const pickNextRandomId = (list: PlayData[], currentId: string) => {
 };
 
 /**
- * 上一首：沿播放历史后退；历史到头时从本轮未播的歌里补一首到前面。
+ * 上一首：只在已记录的播放历史里后退，历史到头就停住。
+ *
+ * 这里**不抽新歌**：历史只记录真正播过的歌，往回走不能凭空造出一首
+ * “更早的歌”插进历史，否则连按上一首会把听过的歌重新排一遍。
  * 上一首是用户显式操作，允许回到已经播过的歌。
  */
 const stepRandomPathBackward = (list: PlayData[], currentId: string) => {
   const listIdSet = new Set(list.map(item => item.id));
   randomPath = randomPath.filter(id => listIdSet.has(id));
 
-  let currentIndexInPath = randomPath.indexOf(currentId);
+  const currentIndexInPath = randomPath.indexOf(currentId);
   if (currentIndexInPath === -1) {
-    // 当前歌不在历史里（手动选歌/列表变化）：以它为起点重新记录
+    // 当前歌不在历史里（手动选歌/列表变化）：以它为起点重新记录，没有更早的歌可退
     randomPath = [currentId];
-    currentIndexInPath = 0;
+    return undefined;
   }
-
-  randomPlayedIds.add(currentId);
 
   const targetIndex = currentIndexInPath - 1;
-  // 历史上已经有上一站：直接走，不重新抽
-  if (targetIndex >= 0) {
-    return randomPath[targetIndex];
+  if (targetIndex < 0) {
+    // 历史到头：保持当前歌，不重新随机
+    return undefined;
   }
 
-  // 历史前面没有歌：先从本轮未播且不在历史里的歌抽
-  let prevId = pickUnplayedId(list, new Set(randomPath));
-  if (!prevId) {
-    // 材料用完了：开启新一轮。优先选历史之外的歌接上，保持历史连续；
-    // 只有历史已经覆盖整个歌单时才重开一条历史。
-    startNewRandomRound();
-    randomPlayedIds.add(currentId);
-
-    const pathIdSet = new Set(randomPath);
-    let rest = list.filter(item => item.id !== currentId && !pathIdSet.has(item.id)).map(item => item.id);
-
-    if (!rest.length) {
-      randomPath = [currentId];
-      rest = list.filter(item => item.id !== currentId).map(item => item.id);
-    }
-
-    prevId = shuffle(rest)[0];
-    if (!prevId) {
-      return undefined;
-    }
-    randomPlayedIds.add(prevId);
-  }
-
-  randomPath.unshift(prevId);
-  // 向后走丢最远的一端，保留刚补上的历史
-  trimRandomPath([currentId, prevId], "back");
-  return prevId;
+  return randomPath[targetIndex];
 };
 
 // Stall 检测：独立于 timeupdate 事件的定时器兜底

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
-import { getLyricsAuto, parseLrcToLines } from "@/components/lyrics/get-lyrics";
+import { getBiliMusicRatio, getLyricsAuto, getLyricsByBili, parseLrcToLines } from "@/components/lyrics/get-lyrics";
 import {
   buildSearchQueries,
   dedupeCandidates,
@@ -9,6 +9,7 @@ import {
   type LyricsCandidate,
   orderCandidates,
   rankCandidates,
+  stageOfQuery,
 } from "@/components/lyrics/lyric-match";
 import { getWebPlayerInfo } from "@/service/web-player";
 
@@ -53,6 +54,205 @@ beforeEach(() => {
   electronMock.translateLyrics.mockResolvedValue([]);
 });
 
+describe("B 站字幕音乐占位过滤", () => {
+  test("按占位文本判定音乐段（按时间占比）", () => {
+    const ratio = getBiliMusicRatio([
+      { content: "音乐", from: 0, to: 60 },
+      { content: "歌词一句", from: 60, to: 90 },
+    ]);
+
+    // 音乐 60s / 总 90s
+    expect(ratio).toBeCloseTo(60 / 90, 5);
+  });
+
+  test("正常歌词的 music 置信度再高也不算音乐", () => {
+    // 关键回归：body[].music 是置信度，正常歌词也接近 1，不能当音乐概率用
+    const ratio = getBiliMusicRatio([
+      { content: "歌姬失格", from: 0, to: 100, music: 0.9999999 } as any,
+      { content: "作词 : ピノキオピー", from: 100, to: 200, music: 0.9999999 } as any,
+    ]);
+
+    expect(ratio).toBe(0);
+  });
+
+  test("没有括号和标点时也能识别占位文本", () => {
+    const ratio = getBiliMusicRatio([
+      { content: "♪♪♪", from: 0, to: 30 },
+      { content: "（音乐）", from: 30, to: 50 },
+      { content: "[BGM]", from: 50, to: 60 },
+      { content: "歌姬失格", from: 60, to: 100 },
+    ]);
+
+    expect(ratio).toBeCloseTo(60 / 100, 5);
+  });
+
+  test("缺时间戳的音乐行不会被漏判", () => {
+    // 整段都是音乐但没有 from/to：按行数判断，比例应为 1
+    const ratio = getBiliMusicRatio([{ content: "音乐" }, { content: "纯音乐" }]);
+
+    expect(ratio).toBe(1);
+  });
+
+  test("缺时间戳的行按平均行时长参与比例", () => {
+    const ratio = getBiliMusicRatio([
+      { content: "歌词", from: 0, to: 20 },
+      { content: "音乐" }, // 无时间戳，按 20s 折算
+    ]);
+
+    expect(ratio).toBeCloseTo(20 / 40, 5);
+  });
+
+  test("多语言占位词都能识别", () => {
+    const placeholders = [
+      "音乐",
+      "純音樂",
+      "音楽",
+      "음악",
+      "Music",
+      "Background Music",
+      "Instrumental",
+      "Musique",
+      "Musik",
+      "Música",
+      "Muziek",
+      "Музыка",
+      "Nhạc",
+      "เพลง",
+      "Soundtrack",
+      "（音乐）",
+      "[Music]",
+      "♪♪♪",
+    ];
+
+    for (const content of placeholders) {
+      expect(getBiliMusicRatio([{ content, from: 0, to: 10 }])).toBe(1);
+    }
+  });
+
+  test("含音乐词根的正常歌词不被误判", () => {
+    const lyrics = ["音乐响起的瞬间", "I love this music", "Musical chairs", "音楽を聴く", "뮤지컬 배우"];
+
+    for (const content of lyrics) {
+      expect(getBiliMusicRatio([{ content, from: 0, to: 10 }])).toBe(0);
+    }
+  });
+
+  test("各种音乐符号都算占位", () => {
+    const symbols = ["♫", "♫♫♫", "♫ ♫", "（♫）", "[♫]", "♪", "♪♪♪", "♬", "♩", "🎵", "🎶", "🎼", "♭", "♯", "𝄞"];
+
+    for (const content of symbols) {
+      expect(getBiliMusicRatio([{ content, from: 0, to: 10 }])).toBe(1);
+    }
+
+    // 符号夹着占位词也算
+    expect(getBiliMusicRatio([{ content: "♫ 音乐 ♫", from: 0, to: 10 }])).toBe(1);
+    expect(getBiliMusicRatio([{ content: "♫BGM♫", from: 0, to: 10 }])).toBe(1);
+  });
+
+  test("整段都是音乐时比例为 1", () => {
+    const ratio = getBiliMusicRatio([
+      { content: "音乐", from: 0, to: 30 },
+      { content: "纯音乐", from: 30, to: 70 },
+    ]);
+
+    expect(ratio).toBe(1);
+  });
+
+  test("正常歌词夹一句音乐时低于 40%", () => {
+    const ratio = getBiliMusicRatio([
+      { content: "音乐", from: 0, to: 10 },
+      { content: "歌姬失格", from: 10, to: 30 },
+      { content: "作词 : ピノキオピー", from: 30, to: 50 },
+      { content: "突然ですが", from: 50, to: 70 },
+    ]);
+
+    expect(ratio).toBeLessThan(0.4);
+  });
+
+  test("含「音乐」字样的正常歌词不算占位", () => {
+    const ratio = getBiliMusicRatio([
+      { content: "音乐响起的瞬间", from: 0, to: 30 },
+      { content: "音乐是我的全部", from: 30, to: 60 },
+    ]);
+
+    expect(ratio).toBe(0);
+  });
+
+  test("整句纯音乐说明也判定为占位", () => {
+    // B 站 AI 字幕整首没词时常写整句说明，而不是只写「音乐」
+    const statements = [
+      "此歌曲为没有填词的纯音乐，请您欣赏",
+      "此歌曲为没有填词的纯音乐,请您欣赏",
+      "本歌曲为纯音乐，请欣赏",
+      "纯音乐，请欣赏",
+      "该歌曲为纯音乐",
+      "以下为纯音乐",
+      "纯音乐，无歌词",
+      "暂无歌词",
+      "无歌词",
+    ];
+
+    for (const content of statements) {
+      expect(getBiliMusicRatio([{ content, from: 0, to: 10 }])).toBe(1);
+    }
+  });
+
+  test("占位词拼接与中英混写也能识别", () => {
+    const mixed = ["音乐 Music", "Music 音乐", "BGM：音乐", "Instrumental Music", "♪ 音乐 ♪ 纯音乐"];
+
+    for (const content of mixed) {
+      expect(getBiliMusicRatio([{ content, from: 0, to: 10 }])).toBe(1);
+    }
+  });
+
+  test("正常歌词里的音乐词与系动词不误判", () => {
+    const lyrics = ["音乐响起的瞬间", "纯音乐的夜晚", "I love this music", "音乐是我的全部"];
+
+    for (const content of lyrics) {
+      expect(getBiliMusicRatio([{ content, from: 0, to: 10 }])).toBe(0);
+    }
+  });
+
+  test("音乐占比超过 40% 时 getLyricsByBili 返回 null", async () => {
+    vi.mocked(getWebPlayerInfo).mockResolvedValue({
+      data: { subtitle: { subtitles: [{ subtitle_url: "//subtitle.test/a.json" }] } },
+    } as any);
+
+    const { getLyric } = await import("@/service/ai-lyrics");
+    vi.mocked(getLyric).mockResolvedValue({
+      body: [
+        { content: "音乐", from: 0, to: 40 },
+        { content: "音乐", from: 40, to: 80 },
+        { content: "歌姬失格", from: 80, to: 90 },
+      ],
+    } as any);
+
+    await expect(getLyricsByBili({ cid: 1 })).resolves.toBeNull();
+  });
+
+  test("正常歌词字幕仍然采用，音乐段不作为歌词行", async () => {
+    vi.mocked(getWebPlayerInfo).mockResolvedValue({
+      data: { subtitle: { subtitles: [{ subtitle_url: "//subtitle.test/a.json" }] } },
+    } as any);
+
+    const { getLyric } = await import("@/service/ai-lyrics");
+    vi.mocked(getLyric).mockResolvedValue({
+      body: [
+        { content: "音乐", from: 0, to: 5 },
+        { content: "歌姬失格", from: 5, to: 10 },
+        { content: "作词 : ピノキオピー", from: 10, to: 30 },
+      ],
+    } as any);
+
+    const result = await getLyricsByBili({ cid: 1 });
+
+    expect(result).toEqual([
+      { time: 5000, text: "歌姬失格" },
+      { time: 10000, text: "作词 : ピノキオピー" },
+    ]);
+  });
+});
+
 describe("parseLrcToLines", () => {
   test("兼容网易云冒号分隔的毫秒时间戳", () => {
     const lines = parseLrcToLines("[00:00.00] 作词 : ピノキオピー\n[00:05:32]みなさん\n[00:07:03]突然ですが");
@@ -79,6 +279,176 @@ describe("parseLrcToLines", () => {
 });
 
 describe("查询词生成", () => {
+  test("查询词按四阶段归属：完整标题 / 括号内 / 去括号正文 / 分隔符两边", () => {
+    expect(stageOfQuery("original")).toBe(1);
+    expect(stageOfQuery("bracket")).toBe(2);
+    expect(stageOfQuery("main")).toBe(3);
+    expect(stageOfQuery("unbracketed")).toBe(3);
+    expect(stageOfQuery("mainArtist")).toBe(3);
+    expect(stageOfQuery("slashSplit")).toBe(4);
+  });
+
+  test("“/” 分隔符两边生成第四阶段查询词", () => {
+    // 歌手已知时，分隔符另一边是歌手名就跳过，避免搜出歌手全部作品
+    const withArtist = buildSearchQueries("オーソドキシー / 無來【本家投稿】", "無來");
+    expect(withArtist).toContainEqual({ query: "オーソドキシー", type: "slashSplit" });
+    expect(withArtist.some(query => query.type === "slashSplit" && query.query === "無來")).toBe(false);
+
+    // 歌手未知时两边都搜
+    const withoutArtist = buildSearchQueries("オーソドキシー / 無來【本家投稿】");
+    expect(withoutArtist).toContainEqual({ query: "オーソドキシー", type: "slashSplit" });
+    expect(withoutArtist).toContainEqual({ query: "無來", type: "slashSplit" });
+  });
+
+  test("全角 ／ 也能拆分", () => {
+    const queries = buildSearchQueries("歌名Ａ／歌名Ｂ");
+
+    expect(queries).toContainEqual({ query: "歌名Ａ", type: "slashSplit" });
+    expect(queries).toContainEqual({ query: "歌名Ｂ", type: "slashSplit" });
+  });
+
+  test("没有空格的半角 / 不拆，避免拆坏 AC/DC 这类名字", () => {
+    const queries = buildSearchQueries("AC/DC Thunderstruck");
+
+    expect(queries.some(query => query.type === "slashSplit")).toBe(false);
+  });
+
+  test("分隔符两边是标签或版本词时不单独搜索", () => {
+    const queries = buildSearchQueries("歌名 / 伴奏", "歌手");
+
+    expect(queries.some(query => query.type === "slashSplit" && query.query === "伴奏")).toBe(false);
+  });
+
+  test("拆分片段必须出现在候选歌名开头，避免搜歌姬名命中别人的歌", () => {
+    const candidate = (name: string, query: string): LyricsCandidate => ({
+      artists: [],
+      duration: 200,
+      id: name.length,
+      name,
+      query,
+      queryType: "slashSplit",
+      source: "netease",
+    });
+
+    // 真实误判：`0好感度 / 重音テト` 用歌姬名搜到了同歌姬的另一首歌
+    const wrong = rankCandidates([candidate("スプリットダンス / 初音ミク・重音テト", "重音テト")], {
+      artist: "sasaki__official",
+      duration: 136,
+      title: "【官方投稿】0好感度〈Full ver.〉/重音テト",
+    });
+    expect(wrong).toHaveLength(0);
+
+    // 歌名在开头的拆分片段正常通过
+    const right = rankCandidates([candidate("オーソドキシー", "オーソドキシー")], {
+      artist: "mopi_official",
+      duration: 194,
+      title: "オーソドキシー / 無來【本家投稿】",
+    });
+    expect(right).toHaveLength(1);
+  });
+
+  test("〖〗〔〕括号按标签处理，不污染主标题", () => {
+    const queries = buildSearchQueries("〖本家投稿〗MOONSTRAY - クワガタP feat. 重音テト", "クワガタP");
+    const mainQueries = queries.filter(query => query.type === "main").map(query => query.query);
+
+    expect(mainQueries).toContain("MOONSTRAY");
+    expect(queries.some(query => query.type !== "original" && query.query.includes("本家投稿"))).toBe(false);
+  });
+
+  test("参与标注无空格 / 全角空格也能剥离", () => {
+    const noSpace = buildSearchQueries("［官方投稿］求＆影　ft.重音テト").map(query => query.query);
+    expect(noSpace).toContain("求＆影");
+
+    const featuring = buildSearchQueries("歌名 featuring 某人").map(query => query.query);
+    expect(featuring).toContain("歌名");
+  });
+
+  test("分隔段各自剥离参与标注后才参与相似度比较", () => {
+    const ranked = rankCandidates(
+      [{ artists: [], duration: 179.4, id: 1, name: "ゆめ", query: "x", queryType: "main", source: "netease" }],
+      { duration: 180, title: "【纸绘MV】d0tc0mmie - ゆめ feat 重音テト, 重音テトSV" },
+    );
+
+    expect(ranked).toHaveLength(1);
+    expect(ranked[0].nameSimilarity).toBe(1);
+  });
+
+  test("单字 CJK 标题生成查询，单字符拉丁不生成", () => {
+    const cjk = buildSearchQueries("心", "歌手A");
+    expect(cjk[0]).toEqual({ query: "心", type: "original" });
+    expect(cjk).toContainEqual({ query: "心 歌手A", type: "mainArtist" });
+
+    const latin = buildSearchQueries("A");
+    expect(latin).toHaveLength(0);
+  });
+
+  test("括号查询命中的候选，用查询词参与相似度判定", () => {
+    // 真实案例：歌名在【】里，主标题是「第一季片头曲完整版」这类描述
+    const ranked = rankCandidates(
+      [
+        {
+          artists: ["白鲨JAWS"],
+          duration: 174.4,
+          id: 1,
+          name: "Dive Back In Time",
+          query: "Dive Back In Time",
+          queryType: "bracket",
+          source: "netease",
+        },
+      ],
+      { duration: 172, title: "《时光代理人》第一季片头曲完整版【Dive Back In Time】-白鲨JAWS【Hi-Res无损】" },
+    );
+
+    expect(ranked).toHaveLength(1);
+    expect(ranked[0].nameSimilarity).toBe(1);
+  });
+
+  test("括号查询词只是描述词时不算命中（不在候选名开头）", () => {
+    const ranked = rankCandidates(
+      [
+        {
+          artists: [],
+          duration: 194,
+          id: 2,
+          name: "叛",
+          query: "原创曲",
+          queryType: "bracket",
+          source: "netease",
+        },
+      ],
+      { duration: 194, title: "【原创曲】某首歌" },
+    );
+
+    expect(ranked).toHaveLength(0);
+  });
+
+  test("目标不是伴奏版时排除纯伴奏候选", () => {
+    const instrumental: LyricsCandidate = {
+      artists: [],
+      duration: 181,
+      id: 3,
+      name: "OverThink (伴奏)",
+      query: "OverThink",
+      queryType: "bracket",
+      source: "netease",
+    };
+    const normal: LyricsCandidate = { ...instrumental, id: 4, name: "OverThink" };
+
+    const ranked = rankCandidates([instrumental, normal], { duration: 182, title: "【OverThink】-饭卡" });
+
+    expect(ranked.map(item => item.candidate.id)).toEqual([4]);
+
+    // 目标本身要伴奏版时不排除
+    const wantsInstrumental = rankCandidates([instrumental], { duration: 182, title: "【OverThink】伴奏" });
+    expect(wantsInstrumental).toHaveLength(1);
+  });
+
+  test("「原创」作为投稿描述词被过滤", () => {
+    const queries = buildSearchQueries("【洛天依原创】回避症候群");
+    expect(queries.some(query => query.type === "bracket" && query.query.includes("原创"))).toBe(false);
+    expect(queries.map(query => query.query)).toContain("回避症候群");
+  });
+
   test("原始完整歌名永远是 q0，标签只影响兜底 query", () => {
     const title = "歌姬失格【Hi-res】在百万豪装录音棚大声听 4k画质 【本家投稿】[MV]";
     const queries = buildSearchQueries(title, "ピノキオピー");
@@ -213,17 +583,18 @@ describe("候选排序与时长选择", () => {
     expect(ordered[0].candidate.id).toBe(2);
   });
 
-  test("全部已知时长都相差过大时先尝试无时长候选", () => {
+  test("时长全部超限时只保留时长未知的候选", () => {
     const catalog = [
       candidate({ id: 1, name: "歌姬失格", duration: 500 }),
       candidate({ id: 2, name: "歌姬失格", duration: 100 }),
       candidate({ id: 3, name: "歌姬失格", duration: undefined }),
     ];
     const scored = rankCandidates(catalog, { duration: 301, title: "歌姬失格" });
-    expect(orderCandidates(scored, 301).map(item => item.candidate.id)).toEqual([3, 1, 2]);
+    // 超限的候选不参与选择，只留「时长未知」的，交给下一阶段
+    expect(orderCandidates(scored, 301).map(item => item.candidate.id)).toEqual([3]);
   });
 
-  test("无时长候选优先于时长差过大的候选", () => {
+  test("无时长候选优先于时长差超过上限的候选", () => {
     const catalog = [
       candidate({ id: 1, name: "歌姬失格", duration: undefined }),
       candidate({ id: 2, name: "歌姬失格", duration: 500 }),
@@ -231,7 +602,29 @@ describe("候选排序与时长选择", () => {
     const scored = rankCandidates(catalog, { duration: 301, title: "歌姬失格" });
     const ordered = orderCandidates(scored, 301);
 
-    expect(ordered[0].candidate.id).toBe(1);
+    expect(ordered.map(item => item.candidate.id)).toEqual([1]);
+  });
+
+  test("时长超限不兜底，交给下一阶段", () => {
+    // 时长对不上时不放宽，避免选错版本；由阶段回退交给别的阶段处理
+    const scored = rankCandidates(
+      [candidate({ id: 1, name: "回る空うさぎ - Arrange ver. -", artists: ["まふまふ"], duration: 175 })],
+      { artist: "まふまふ", duration: 260, title: "回る空うさぎ - Arrange ver. - ／まふまふ【歌ってみた】" },
+    );
+    const ordered = orderCandidates(scored, 260);
+
+    expect(ordered.map(item => item.candidate.id)).toEqual([]);
+  });
+
+  test("歌名勉强过线时不因时长兜底而放宽", () => {
+    // Happy 只有 0.843 相似度，时长差 94 秒，必须继续拒绝
+    const scored = rankCandidates([candidate({ id: 1, name: "Happy", duration: 75.6 })], {
+      artist: "ゆーり(Yuri)",
+      duration: 170,
+      title: "【官方MV】ゆーり(Yuri) - ウレシイ差分（HAPPY SABUN）",
+    });
+
+    expect(scored).toHaveLength(0);
   });
 
   test("LrcLib 缺少 id 时按歌名/歌手/时长去重，不误合并", () => {
@@ -267,6 +660,23 @@ describe("候选排序与时长选择", () => {
     expect(dedupeCandidates([first, another, duplicate, differentDuration])).toHaveLength(3);
   });
 
+  test("重复候选累计命中次数，命中多的候选排序更靠前", () => {
+    const hitOnce = candidate({ duration: 301, id: 1, name: "歌姬失格" });
+    const hitTwice = candidate({ duration: 301, id: 2, name: "歌姬失格" });
+    const deduped = dedupeCandidates([hitOnce, hitTwice, { ...hitTwice }]);
+
+    expect(deduped.map(item => [item.id, item.hitCount])).toEqual([
+      [1, 1],
+      [2, 2],
+    ]);
+
+    // 两个候选歌名/时长完全相同，唯一差别是命中次数 → 命中多的必须排前面
+    const scored = rankCandidates(deduped, { duration: 301, title: "歌姬失格" });
+    const ordered = orderCandidates(scored, 301);
+
+    expect(ordered.map(item => item.candidate.id)).toEqual([2, 1]);
+  });
+
   test("有时长且有效的候选优先于无时长候选", () => {
     const catalog = [
       candidate({ id: 1, name: "歌姬失格", duration: undefined }),
@@ -278,15 +688,27 @@ describe("候选排序与时长选择", () => {
     expect(ordered.map(item => item.candidate.id)).toEqual([2, 1]);
   });
 
-  test("时长差超过 30 秒的候选基本排除", () => {
+  test("时长差超过 15 秒的候选被排除", () => {
     const catalog = [
       candidate({ id: 1, name: "歌姬失格", duration: 100 }),
       candidate({ id: 2, name: "歌姬失格", duration: 280 }),
+      candidate({ id: 3, name: "歌姬失格", duration: 310 }),
     ];
     const scored = rankCandidates(catalog, { duration: 301, title: "歌姬失格" });
     const ordered = orderCandidates(scored, 301);
 
-    expect(ordered[0].candidate.id).toBe(2);
+    expect(ordered.map(item => item.candidate.id)).toEqual([3]);
+  });
+
+  test("15 秒以内的候选保留，按最接近时长优先", () => {
+    const catalog = [
+      candidate({ id: 1, name: "歌姬失格", duration: 288 }),
+      candidate({ id: 2, name: "歌姬失格", duration: 301 }),
+    ];
+    const scored = rankCandidates(catalog, { duration: 301, title: "歌姬失格" });
+    const ordered = orderCandidates(scored, 301);
+
+    expect(ordered.map(item => item.candidate.id)).toEqual([2, 1]);
   });
 
   test("标签名候选不能因为命中标签就被当作歌名命中", () => {
@@ -337,6 +759,30 @@ describe("候选排序与时长选择", () => {
     expect(scored[0].candidate.id).toBe(1);
   });
 
+  test("短歌名 + feat. 长标注仍能命中", () => {
+    // 千本桜(3 字) 对 千本桜feat初音ミク(10 字) 时，占比不足 1/3，
+    // 需要先剥离 feat. 标注再比较，否则会被相似度门槛挡掉
+    const scored = rankCandidates([candidate({ id: 1, name: "千本桜", duration: 252.5 })], {
+      artist: "黒うさP",
+      duration: 252.5,
+      title: "【本家投稿】千本桜 feat. 初音ミク",
+    });
+
+    expect(scored).toHaveLength(1);
+    expect(scored[0].candidate.id).toBe(1);
+  });
+
+  test("剥离 feat. 标注不会放过短英文词", () => {
+    // 反向确认：提取歌名写法不能把 HAPPY SABUN 变成 Happy 的命中依据
+    const scored = rankCandidates([candidate({ id: 1, name: "Happy", duration: 75.6 })], {
+      artist: "ゆーり(Yuri)",
+      duration: 170,
+      title: "【官方MV】ゆーり(Yuri) - ウレシイ差分（HAPPY SABUN）",
+    });
+
+    expect(scored).toHaveLength(0);
+  });
+
   test("连字符歌名生成纯主歌名兜底查询", () => {
     expect(buildSearchQueries("力量 - 王力宏", "")).toContainEqual({ query: "力量", type: "main" });
     expect(buildSearchQueries("戏子浪花（抖音版）- 李章辉", "")).toContainEqual({ query: "戏子浪花", type: "main" });
@@ -357,6 +803,98 @@ describe("候选排序与时长选择", () => {
     const ordered = orderCandidates(scored, 189);
 
     expect(ordered[0].candidate.id).toBe(1);
+  });
+
+  test("比较歌名时忽略方括号演唱者与圆括号译名", () => {
+    // 【GUMI】是演唱者、（便携化妆镜）是中文译名，都不该稀释歌名本体
+    const scored = rankCandidates(
+      [candidate({ id: 1, name: "コンパクトミラー", artists: ["kiwano"], duration: 201 })],
+      { artist: "GUMI", duration: 200, title: "【GUMI】コンパクトミラ（便携化妆镜）" },
+    );
+
+    expect(scored).toHaveLength(1);
+    expect(scored[0].nameSimilarity).toBeGreaterThan(0.9);
+  });
+
+  test("「歌手 - 歌名」里的歌名部分单独参与比较", () => {
+    const scored = rankCandidates(
+      [candidate({ id: 1, name: "ウレシイ差分", artists: ["ゆーり(Yuri)"], duration: 169.5 })],
+      {
+        artist: "ゆーり(Yuri)",
+        duration: 170,
+        title: "【官方MV】ゆーり(Yuri) - ウレシイ差分（HAPPY SABUN）",
+      },
+    );
+
+    expect(scored).toHaveLength(1);
+    expect(scored[0].artistMatch).toBe(true);
+  });
+
+  test("短英文词不能靠长标题里的子串拿到命中分", () => {
+    const scored = rankCandidates([candidate({ id: 1, name: "Happy", duration: 75.6 })], {
+      artist: "ゆーり(Yuri)",
+      duration: 170,
+      title: "【官方MV】ゆーり(Yuri) - ウレシイ差分（HAPPY SABUN）",
+    });
+
+    expect(scored).toHaveLength(0);
+  });
+
+  test("单字歌名不能被长度过滤掉", () => {
+    for (const title of ["【MV】Ado - 唱", "【MV】唱", "唱"]) {
+      const scored = rankCandidates([candidate({ id: 1, name: "唱", artists: ["Ado"] })], {
+        artist: "Ado",
+        duration: 200,
+        title,
+      });
+
+      expect(scored, title).toHaveLength(1);
+    }
+  });
+
+  test("歌手名本身不能当成歌名参与比较", () => {
+    const scored = rankCandidates(
+      [candidate({ id: 1, name: "唱", artists: ["Ado"] }), candidate({ id: 2, name: "Ado", artists: ["某人"] })],
+      { artist: "Ado", duration: 200, title: "【MV】Ado - 唱" },
+    );
+
+    expect(scored[0].candidate.name).toBe("唱");
+  });
+
+  test("圆括号里的英文原名可作为别名，但需要歌手对得上", () => {
+    const title = "【原创】晴天 (Sunny Day)";
+
+    const withArtist = rankCandidates([candidate({ id: 1, name: "Sunny Day", artists: ["某人"] })], {
+      artist: "某人",
+      duration: 200,
+      title,
+    });
+    expect(withArtist).toHaveLength(1);
+
+    // 歌手对不上时，不能靠括号里的译名/原名拿满分（避免 AI 翻唱版抢走原曲）
+    const withoutArtist = rankCandidates([candidate({ id: 1, name: "【AI爱莉】便携化妆镜" })], {
+      artist: "GUMI",
+      duration: 200,
+      title: "【GUMI】コンパクトミラ（便携化妆镜）",
+    });
+    expect(withoutArtist).toHaveLength(0);
+  });
+
+  test("拉丁标签按整词匹配，单词歌名不会被 feat/prod/live/cover 子串误判", () => {
+    for (const title of ["【本家投稿】Feather", "【本家投稿】Producer", "【本家投稿】Prodigy"]) {
+      expect(buildSearchQueries(title, "UP主").filter(query => query.type !== "original")).not.toHaveLength(0);
+    }
+
+    expect(getMatchedTags("【本家投稿】Alive")).not.toContain("live");
+    expect(getMatchedTags("【本家投稿】Recover")).not.toContain("cover");
+    expect(getMatchedTags("【本家投稿】Demons")).not.toContain("demo");
+    expect(getMatchedTags("【本家投稿】Undercover")).not.toContain("cover");
+  });
+
+  test("拉丁标签仍能命中真正的独立标签", () => {
+    expect(getMatchedTags("歌姬失格【Hi-res】[MV]")).toEqual(expect.arrayContaining(["hi-res", "mv"]));
+    expect(getMatchedTags("歌姬失格 4K 高清")).toEqual(expect.arrayContaining(["4k", "高清"]));
+    expect(buildSearchQueries("歌姬失格（Live版）", "歌手").some(query => query.type === "unbracketed")).toBe(true);
   });
 });
 
@@ -494,6 +1032,34 @@ describe("getLyricsAuto 搜索流程", () => {
       duration: 301,
     });
 
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+
+  test("前面阶段都无结果时，第四阶段用 “/” 分隔符左边单独搜索", async () => {
+    const title = "オーソドキシー / 無來【本家投稿】";
+
+    electronMock.searchNeteaseSongs.mockImplementation(async ({ s }: { s: string }) =>
+      s === "オーソドキシー"
+        ? { result: { songs: [{ id: 21, name: "オーソドキシー", duration: 240_000 }] } }
+        : { result: { songs: [] } },
+    );
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: title,
+      bvid: "BV1",
+      cid: "1",
+      duration: 240,
+      artist: "無來",
+    });
+
+    expect(electronMock.searchNeteaseSongs).toHaveBeenCalledWith({
+      s: "オーソドキシー",
+      type: 1,
+      limit: 20,
+      offset: 0,
+    });
+    expect(electronMock.getNeteaseLyrics).toHaveBeenCalledWith({ id: 21 });
     expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
   });
 
