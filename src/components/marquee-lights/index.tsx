@@ -31,6 +31,8 @@ interface MarqueeLightsProps {
   radius?: number;
   /** 叠加层级 */
   zIndex?: number;
+  /** 光带内缩（CSS px）：自绘框模式下窗口比面板大一圈透明边距，光带贴面板边而不是窗口边 */
+  inset?: number;
   /** 播放状态覆盖：迷你窗口用自身 store，主窗口用全局 store */
   isPlaying?: boolean;
   /** 开关覆盖：迷你窗口的设置由主窗口下发，本地那份要等重启才更新，故直接收推送 */
@@ -58,6 +60,7 @@ const MarqueeLights = memo(
     trailRatio = mode === "broadcast" ? 0.2 : 0.34,
     radius: radiusProp,
     zIndex = 9998,
+    inset: insetProp = 0,
     isPlaying: isPlayingProp,
     enabled: enabledProp,
   }: MarqueeLightsProps) => {
@@ -232,7 +235,11 @@ const MarqueeLights = memo(
     if (!marqueeEnabled) return null;
 
     return (
-      <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden" style={{ zIndex }}>
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed overflow-hidden"
+        style={{ top: insetProp, right: insetProp, bottom: insetProp, left: insetProp, zIndex }}
+      >
         <canvas ref={canvasRef} className="block h-full w-full" />
       </div>
     );

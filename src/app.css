@@ -311,6 +311,31 @@ button[data-slot="trigger"][aria-haspopup="listbox"]:not([aria-expanded="true"])
   overflow: hidden;
 }
 
+/* glasstron 自绘框（#9 方案 D）：窗口逐像素透明、系统阴影关闭，
+   面板圆角由页面内联样式给出，这里补一层比系统投影轻的自绘阴影 */
+.mini-panel--custom {
+  box-shadow:
+    inset 0 0 0 1px rgb(0 0 0 / 8%),
+    0 6px 20px rgb(0 0 0 / 14%),
+    0 2px 8px rgb(0 0 0 / 10%);
+}
+
+.mini-panel--custom.mini-panel--css {
+  box-shadow:
+    inset 0 0 0 1px rgb(0 0 0 / 10%),
+    inset 0 1px 0 rgb(255 255 255 / 70%),
+    0 6px 20px rgb(0 0 0 / 14%),
+    0 2px 8px rgb(0 0 0 / 10%);
+}
+
+.dark .mini-panel--custom.mini-panel--css {
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 10%),
+    inset 0 1px 0 rgb(255 255 255 / 14%),
+    0 6px 20px rgb(0 0 0 / 28%),
+    0 2px 8px rgb(0 0 0 / 20%);
+}
+
 /* 亚克力在无材质平台上的替身：接近不透明的磨砂渐变。
    透明窗口底下没有任何东西可糊，继续用 20% 色调会让桌面直接透上来，字读不清 */
 .mini-panel--css.mini-panel--acrylic {

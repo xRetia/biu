@@ -45,6 +45,7 @@
     "@heroui/react": "^2.8.7",
     "@hookform/resolvers": "^5.2.2",
     "@internationalized/date": "^3.10.1",
+    "@jellybrick/glasstron": "^0.2.1",
     "@remixicon/react": "^4.8.0",
     "@tanstack/react-virtual": "^3.13.18",
     "ahooks": "^3.9.5",

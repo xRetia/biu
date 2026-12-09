@@ -11,9 +11,18 @@ const __dirname = path.dirname(__filename);
 
 let miniPlayer: BrowserWindow | null = null;
 
+/** 当前窗口用的模糊引擎：glasstron accent 路径 / 原生 backgroundMaterial / 页面自绘 */
+let blurEngine: "css" | "glasstron" | "native" = "css";
+
 /** 悬浮窗面板尺寸：窗口 = 面板，材质/底色直接铺满，不再内嵌一层 CSS 胶囊 */
 const PANEL_WIDTH = 340;
 const PANEL_HEIGHT = 88;
+
+/**
+ * glasstron 自绘阴影模式的窗口外边距（DIP）：窗口比面板大一圈，
+ * 阴影画在透明的边距里；页面按查询参数拿同一个值
+ */
+const PANEL_MARGIN = 20;
 
 /** 纯色底板对应的窗口底色（深色不是纯黑，压住屏幕边缘更舒服） */
 const SOLID_BACKGROUND: Record<"light" | "dark", string> = {
@@ -25,18 +34,52 @@ const SOLID_BACKGROUND: Record<"light" | "dark", string> = {
 const desktopMaterial = getDesktopMaterial();
 
 /**
+ * glasstron（@jellybrick fork）带预编译的 dwm 原生插件，走
+ * SetWindowCompositionAttribute 的 accent 亚克力路径，不经过 Electron 的
+ * backgroundMaterial。加载失败时回退原生路径，功能不缺席只是表现退回平台行为。
+ */
+async function loadGlasstron() {
+  try {
+    const mod = await import("@jellybrick/glasstron");
+    return mod.BrowserWindow as typeof BrowserWindow;
+  } catch (error) {
+    console.warn("[mini-player] glasstron 加载失败，回退系统材质：", error);
+    return null;
+  }
+}
+
+/** 挂在 BrowserWindow 上的 glasstron 扩展（运行时由 glasstron 注入） */
+interface GlasstronWindow extends BrowserWindow {
+  blurType?: string;
+  setBlur?: (blur: boolean) => Promise<void>;
+}
+
+/**
  * 切换悬浮窗底板。
  *
- * 亚克力由 DWM 合成，它糊的是「此刻窗口后面的真实画面」，所以是实时的，且我们这边零开销；
- * 代价是材质只能按窗口矩形（带系统圆角）整块画 —— 于是面板就是窗口本身，
- * 不再往里嵌一层胶囊，否则就是「矩形材质里贴了一颗药丸」。
- * 材质必须 `transparent: false` 才拿得到，纯色模式则关掉材质、用窗口实色底。
+ * 原生路径：亚克力由 DWM 合成，实时糊「此刻窗口后面的画面」，零开销；
+ * 代价是 Win11 在窗口失焦时会禁用材质只留灰底（系统设计，Electron 无受支持 API 绕开），
+ * 且投影只有开/关。这就是 #9 引入 glasstron 路径的原因。
+ *
+ * glasstron 路径（方案 D）：窗口逐像素透明，模糊走 accent 亚克力；
+ * 阴影改由页面在透明边距里自绘，强度可调。
  *
  * Win10 / Linux 没有任何系统材质，窗口保持透明，底板由页面画（见 .mini-panel--css）：
  * 一层接近不透明的磨砂渐变，否则桌面会直接透过 20% 的亚克力色调，字根本读不清。
  */
 export function applyMiniPlayerBackdrop(mode: MiniPlayerBackdrop) {
   if (!miniPlayer || miniPlayer.isDestroyed()) return;
+
+  if (blurEngine === "glasstron") {
+    const glass = miniPlayer as GlasstronWindow;
+    if (mode === "acrylic") {
+      glass.blurType = "acrylic";
+      void glass.setBlur?.(true);
+    } else {
+      void glass.setBlur?.(false);
+    }
+    return;
+  }
 
   if (mode === "acrylic" && desktopMaterial === "acrylic") {
     miniPlayer.setBackgroundMaterial("acrylic");
@@ -66,41 +109,78 @@ function persistedBackdrop(): MiniPlayerBackdrop {
   return value === "light" || value === "dark" ? value : "acrylic";
 }
 
-const createMiniPlayer = () => {
+const createMiniPlayer = async () => {
   const backdrop = persistedBackdrop();
+  const glassWindow = process.platform === "win32" && desktopMaterial === "acrylic" ? await loadGlasstron() : null;
 
-  miniPlayer = new BrowserWindow({
-    title: "Biu Mini Player",
-    show: true,
-    // 阴影交给系统：材质窗口自带投影，且按窗口形状（含圆角）裁切，不会在面板里留脏边
-    hasShadow: true,
-    width: PANEL_WIDTH,
-    height: PANEL_HEIGHT,
-    resizable: false,
-    // 保留 Win11 默认圆角：材质只能沿窗口矩形（带系统圆角）整块绘制，这正是我们要的形状
-    roundedCorners: true,
-    center: true,
-    // 隐藏窗口标题栏和窗口按钮
-    frame: false,
-    // 系统材质（Win11 亚克力 / macOS vibrancy）必须 opaque 才拿得到；
-    // 没有材质的平台保持逐像素透明，由页面自己把底板画出来
-    transparent: desktopMaterial === "none",
-    backgroundColor: desktopMaterial === "none" || backdrop === "acrylic" ? "#00000000" : SOLID_BACKGROUND[backdrop],
-    backgroundMaterial: desktopMaterial === "acrylic" && backdrop === "acrylic" ? "acrylic" : "none",
-    vibrancy: desktopMaterial === "vibrancy" && backdrop === "acrylic" ? "under-window" : undefined,
-    visualEffectState: desktopMaterial === "vibrancy" && backdrop === "acrylic" ? "active" : undefined,
-    titleBarOverlay: false,
-    alwaysOnTop: true,
-    skipTaskbar: true,
-    webPreferences: {
-      preload: path.join(__dirname, "preload.cjs"),
-      webSecurity: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      devTools: isDev,
-      spellcheck: false,
-    },
-  });
+  if (glassWindow && backdrop === "acrylic") {
+    blurEngine = "glasstron";
+    miniPlayer = new glassWindow({
+      title: "Biu Mini Player",
+      show: true,
+      // 系统阴影画不了透明窗口；阴影由页面在边距里自绘
+      hasShadow: false,
+      width: PANEL_WIDTH + PANEL_MARGIN * 2,
+      height: PANEL_HEIGHT + PANEL_MARGIN * 2,
+      resizable: false,
+      center: true,
+      frame: false,
+      transparent: true,
+      backgroundColor: "#00000000",
+      titleBarOverlay: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      webPreferences: {
+        preload: path.join(__dirname, "preload.cjs"),
+        webSecurity: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        devTools: isDev,
+        spellcheck: false,
+      },
+    });
+    const glass = miniPlayer as GlasstronWindow;
+    try {
+      glass.blurType = "acrylic";
+      await glass.setBlur?.(true);
+    } catch (error) {
+      console.warn("[mini-player] glasstron 亚克力设置失败：", error);
+    }
+  } else {
+    blurEngine = desktopMaterial === "none" ? "css" : "native";
+    miniPlayer = new BrowserWindow({
+      title: "Biu Mini Player",
+      show: true,
+      // 阴影交给系统：材质窗口自带投影，且按窗口形状（含圆角）裁切，不会在面板里留脏边
+      hasShadow: true,
+      width: PANEL_WIDTH,
+      height: PANEL_HEIGHT,
+      resizable: false,
+      // 保留 Win11 默认圆角：材质只能沿窗口矩形（带系统圆角）整块绘制，这正是我们要的形状
+      roundedCorners: true,
+      center: true,
+      // 隐藏窗口标题栏和窗口按钮
+      frame: false,
+      // 系统材质（Win11 亚克力 / macOS vibrancy）必须 opaque 才拿得到；
+      // 没有材质的平台保持逐像素透明，由页面自己把底板画出来
+      transparent: desktopMaterial === "none",
+      backgroundColor: desktopMaterial === "none" || backdrop === "acrylic" ? "#00000000" : SOLID_BACKGROUND[backdrop],
+      backgroundMaterial: desktopMaterial === "acrylic" && backdrop === "acrylic" ? "acrylic" : "none",
+      vibrancy: desktopMaterial === "vibrancy" && backdrop === "acrylic" ? "under-window" : undefined,
+      visualEffectState: desktopMaterial === "vibrancy" && backdrop === "acrylic" ? "active" : undefined,
+      titleBarOverlay: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      webPreferences: {
+        preload: path.join(__dirname, "preload.cjs"),
+        webSecurity: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        devTools: isDev,
+        spellcheck: false,
+      },
+    });
+  }
 
   miniPlayer.webContents.setWindowOpenHandler(() => {
     return { action: "deny" };
@@ -128,10 +208,13 @@ const createMiniPlayer = () => {
   }
 
   const indexPath = path.resolve(__dirname, "../dist/web/index.html");
-  // 把「这块窗口有没有系统材质」告诉页面：有就只叠薄薄一层色调，没有才画整块底板
+  // 告诉页面底板怎么画：system=窗口有系统材质只叠色调；custom=glasstron 自绘框（面板内缩 + 自绘阴影）；
+  // none=整块底板由页面画
+  const materialParam = blurEngine === "glasstron" ? "custom" : desktopMaterial === "none" ? "none" : "system";
+  const extraQuery: Record<string, string> = materialParam === "custom" ? { margin: String(PANEL_MARGIN) } : {};
   miniPlayer.loadFile(indexPath, {
     hash: "mini-player",
-    query: { material: desktopMaterial === "none" ? "none" : "system" },
+    query: { material: materialParam, ...extraQuery },
   });
 };
 
