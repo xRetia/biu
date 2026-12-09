@@ -15,6 +15,7 @@ import { appSettingsStore } from "../../store";
 import { sanitizeFilename } from "../../utils";
 import { getAudioWebStreamUrl } from "../api/audio-stream-url";
 import { getDashurl } from "../api/dash-url";
+import { parseContentRangeTotal } from "./content-range";
 import { convert } from "./ffmpeg-processor";
 import { ensureDir, getStreamAudioBandwidth, isUrlValid, removeDirOrFile, sortAudio } from "./utils";
 
@@ -314,29 +315,53 @@ export class DownloadCore extends EventEmitter {
       signal: this.abortSignal,
     };
 
+    // 部分 B 站 CDN 节点（如 TencentEdgeOne）会对 HEAD 和不带 Range 的 GET 直接返回 567，
+    // 只放行带 Range 的请求，所以优先用 Range: bytes=0-0 探测，从 Content-Range 中读取总大小
+    const rangeSize = await this.probeContentLength(url, {
+      ...options,
+      headers: { ...options.headers, Range: "bytes=0-0" },
+    });
+    if (rangeSize) return rangeSize;
+
     try {
       const response = await got.head(url, options);
       const len = response.headers["content-length"];
       return len ? parseInt(len, 10) : 0;
     } catch {
-      return await new Promise<number>(resolve => {
-        const stream = got.stream(url, {
-          ...options,
-          method: "GET",
-          signal: this.abortSignal,
-        });
-
-        stream.on("response", response => {
-          const len = response.headers["content-length"];
-          stream.destroy();
-          resolve(len ? parseInt(len, 10) : 0);
-        });
-
-        stream.on("error", () => {
-          resolve(0);
-        });
-      });
+      return await this.probeContentLength(url, options);
     }
+  }
+
+  /**
+   * 发起 GET 请求，拿到响应头后立即断开，不下载响应体
+   * 206 响应读取 Content-Range 中的总大小，200 响应（服务器忽略了 Range）读取 Content-Length
+   */
+  private probeContentLength(
+    url: string,
+    options: {
+      headers: Record<string, string>;
+      timeout: { request: number };
+      retry: { limit: number };
+      signal?: AbortSignal;
+    },
+  ) {
+    return new Promise<number>(resolve => {
+      const stream = got.stream(url, { ...options, method: "GET" });
+
+      stream.on("response", response => {
+        stream.destroy();
+        if (response.statusCode === 206) {
+          resolve(parseContentRangeTotal(response.headers["content-range"]));
+          return;
+        }
+        const len = response.headers["content-length"];
+        resolve(len ? parseInt(len, 10) : 0);
+      });
+
+      stream.on("error", () => {
+        resolve(0);
+      });
+    });
   }
 
   private getHeaders() {
