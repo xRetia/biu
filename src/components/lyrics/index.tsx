@@ -146,6 +146,10 @@ const Lyrics = ({
 
   useEffect(() => {
     let canceled = false;
+    // 切歌瞬间先清空上一首的歌词：歌词抓取要 100ms~2s（缓存命中除外），
+    // 这段空窗期如果继续渲染旧歌词，会按新歌的进度高亮，看起来像"前几秒还是上一首的歌词"。
+    setLyrics([]);
+    setTranslatedLyrics([]);
     setOffset(DEFAULT_OFFSET);
     setFontSize(DEFAULT_FONT_SIZE);
     // 切歌时清空注音缓存

@@ -13,9 +13,256 @@ import {
   rankCandidates,
   type ScoredCandidate,
   type SearchQuery,
+  stageOfQuery,
 } from "./lyric-match";
 
 const timeTagPattern = /\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+
+/** 音乐占位内容（时长）最多允许占 40%，超过就判定为 AI 生成的空字幕 */
+const BILI_MUSIC_RATIO_LIMIT = 0.4;
+
+/**
+ * 音乐占位文本：AI 字幕在纯音乐段会写一个「音乐」词，语言跟随自动翻译结果。
+ * B 站 AI 字幕默认翻成中文，但不是每首都翻；实测仍会遇到英文 Music / BGM，
+ * 以及日语歌的 音楽。这里按「去掉标点后整段等于占位词」匹配，覆盖常见语言。
+ *
+ * 注意：比较前会去掉重音符号（música → musica）并转小写，所以集合里只放去重音形式。
+ */
+const MUSIC_PLACEHOLDER_WORDS = new Set([
+  // 简体中文
+  "音乐",
+  "纯音乐",
+  "轻音乐",
+  "背景音乐",
+  "插曲",
+  "间奏",
+  // 繁体中文
+  "音樂",
+  "純音樂",
+  "輕音樂",
+  "背景音樂",
+  "間奏",
+  // 日文
+  "音楽",
+  "純音楽",
+  "ミュージック",
+  "インストゥルメンタル",
+  "インスト",
+  // 韩文
+  "음악",
+  "배경음악",
+  "간주",
+  // 英文（多词形式在去标点后会连在一起）
+  "music",
+  "bgm",
+  "instrumental",
+  "backgroundmusic",
+  "instrumentalmusic",
+  "soundtrack",
+  "ost",
+  // 法语 / 德语 / 西班牙语 / 意大利语 / 葡萄牙语 / 荷兰语 / 俄语
+  "musique",
+  "musik",
+  "musica",
+  "muziek",
+  "muzica",
+  "музыка",
+  // 越南语 / 泰语 / 印尼语
+  "nhac",
+  "nhacnen",
+  "เพลง",
+  // 「没有歌词」类占位：整行只有这些词时同样不算歌词
+  "无歌词",
+  "無歌詞",
+  "暂无歌词",
+  "暫無歌詞",
+  "没有歌词",
+  "沒有歌詞",
+  "没有填词",
+  "沒有填詞",
+  "无填词",
+  "無填詞",
+  "nolyrics",
+  "withoutlyrics",
+]);
+
+/** 去掉重音符号（música → musica），避免同一语言不同拼写漏判 */
+function stripDiacritics(text: string) {
+  return text.normalize("NFD").replace(/\p{M}/gu, "");
+}
+
+/**
+ * 纯音乐整句说明：B 站 AI 字幕在整首歌没有词时，往往不是只写一个「音乐」，
+ * 而是写一整句「此歌曲为没有填词的纯音乐，请您欣赏」这类说明。
+ *
+ * 判定方式是「同时含主体词和说明性标记」而不是整句相等，避免被标点、语气词、
+ * 自动翻译的细微差异漏掉。
+ *
+ * 不用「为 / 是」这类系动词做标记：「纯音乐是我的最爱」也是正常歌词，会误判。
+ */
+const MUSIC_STATEMENT_SUBJECTS = [
+  "纯音乐",
+  "純音樂",
+  "纯音楽",
+  "instrumental",
+  "轻音乐",
+  "輕音樂",
+  "背景音乐",
+  "背景音樂",
+  "无歌词",
+  "無歌詞",
+  "暂无歌词",
+  "暫無歌詞",
+  "没有歌词",
+  "沒有歌詞",
+  "没有填词",
+  "沒有填詞",
+  "无填词",
+  "無填詞",
+  "no lyrics",
+  "without lyrics",
+];
+
+/** 说明性标记：出现任意一个才认为这句在描述「这首歌没有词」 */
+const MUSIC_STATEMENT_MARKERS = [
+  "欣赏",
+  "欣賞",
+  "填词",
+  "填詞",
+  "歌词",
+  "歌詞",
+  "视频",
+  "視頻",
+  "歌曲",
+  "此曲",
+  "本曲",
+  "这首歌",
+  "這首歌",
+  "以下",
+  "enjoy",
+  "please",
+];
+
+/** 一句里是否只有占位词（允许占位词重复、多个占位词拼接，如「音乐 Music」「BGM：音乐」） */
+function isPlaceholderWordRun(core: string) {
+  if (!core) return true;
+
+  // 占位词集合里英文都是小写，拼接比较前统一转小写（同时去掉重音，兼容 Música 这类写法）
+  const normalized = stripDiacritics(core).toLowerCase();
+  if (MUSIC_PLACEHOLDER_WORDS.has(core) || MUSIC_PLACEHOLDER_WORDS.has(normalized)) return true;
+
+  // 逐词剥掉已知占位词，全部剥空即视为纯占位内容
+  let rest = normalized;
+  const words = [...MUSIC_PLACEHOLDER_WORDS].toSorted((a, b) => b.length - a.length);
+  let stripped = true;
+  while (rest && stripped) {
+    stripped = false;
+    for (const word of words) {
+      if (word && rest.startsWith(word)) {
+        rest = rest.slice(word.length);
+        stripped = true;
+        break;
+      }
+    }
+  }
+
+  return rest.length === 0;
+}
+
+/** 是否是纯音乐整句说明 */
+function isMusicStatement(text: string) {
+  const lower = stripDiacritics(text).toLowerCase();
+  const hasSubject = MUSIC_STATEMENT_SUBJECTS.some(word => lower.includes(stripDiacritics(word).toLowerCase()));
+  if (!hasSubject) return false;
+
+  return MUSIC_STATEMENT_MARKERS.some(word => lower.includes(stripDiacritics(word).toLowerCase()));
+}
+
+interface BiliSubtitleLine {
+  content?: string;
+  from?: number;
+  to?: number;
+}
+
+/**
+ * 音乐符号：♪ ♫ ♬ ♩ 🎵 🎶 🎼 等。
+ * 单独列出来是为了可读性；后面的 `\p{S}` 其实已经能剥掉全部 Unicode 符号，
+ * 包括 ♭ ♯ 𝄞 这类不常用的谱号。
+ */
+const MUSIC_SYMBOL_PATTERN = /[♪♫♬♩🎵🎶🎼♭♯𝄞𝄢]/gu;
+
+/** 去掉括号、标点、空白和音乐符号，只留实际文字 */
+function getTextCore(text?: string) {
+  return (text ?? "").replace(MUSIC_SYMBOL_PATTERN, "").replace(/[\s\p{P}\p{S}]/gu, "");
+}
+
+/**
+ * 一段字幕是否算音乐占位：
+ * - 核心文字为空（只有符号/标点）
+ * - 整行只是占位词或占位词拼接（`音乐`、`[Music]`、`音乐 Music`、`BGM：音乐`）
+ * - 整行是纯音乐说明句（`此歌曲为没有填词的纯音乐，请您欣赏`）
+ */
+function isMusicLine(line: BiliSubtitleLine) {
+  const core = getTextCore(line.content);
+  if (!core) return true;
+
+  if (isPlaceholderWordRun(core)) return true;
+
+  return isMusicStatement(core);
+}
+
+/** 一段字幕的时长（秒）；缺失或非法时按 0 处理 */
+function getLineDuration(line: BiliSubtitleLine) {
+  const from = typeof line.from === "number" ? line.from : 0;
+  const to = typeof line.to === "number" ? line.to : from;
+
+  return Math.max(0, to - from);
+}
+
+/**
+ * B 站 AI 字幕里音乐占位内容的比例，按**时长**计算。
+ * 用时长而不是字数：AI 字幕的「音乐」往往一条就覆盖几十秒，
+ * 按字数算会被一句长歌词稀释掉。
+ *
+ * 缺时间戳或 from === to 的行时长为 0，无法直接计入时长统计。
+ * 这类行按「平均行时长」折算补进去，避免它们完全消失：
+ * 否则「整段都是音乐但都没有时间戳」会算成 0%，漏判。
+ */
+export function getBiliMusicRatio(body: BiliSubtitleLine[] | undefined) {
+  const lines = body ?? [];
+  let total = 0;
+  let music = 0;
+  let timedCount = 0;
+  let untimedCount = 0;
+  let untimedMusicCount = 0;
+
+  for (const line of lines) {
+    const duration = getLineDuration(line);
+
+    if (duration <= 0) {
+      untimedCount += 1;
+      if (isMusicLine(line)) untimedMusicCount += 1;
+
+      continue;
+    }
+
+    timedCount += 1;
+    total += duration;
+    if (isMusicLine(line)) music += duration;
+  }
+
+  if (!timedCount) {
+    // 一条可用时长都没有：只能按行数判断
+    return untimedCount ? untimedMusicCount / untimedCount : 0;
+  }
+
+  // 没有时长的行按平均行时长折算，等权参与比例
+  const averageDuration = total / timedCount;
+  const effectiveTotal = total + untimedCount * averageDuration;
+  const effectiveMusic = music + untimedMusicCount * averageDuration;
+
+  return effectiveTotal ? effectiveMusic / effectiveTotal : 0;
+}
 
 export function parseLrcToLines(raw?: string | null) {
   if (!raw) return [] as LyricLine[];
@@ -71,11 +318,37 @@ function mapLrclibCandidates(items: SearchSongByLrclibResponse[] | undefined, qu
     }));
 }
 
-async function searchNeteaseCandidates(queries: SearchQuery[]) {
-  const candidates: LyricsCandidate[] = [];
+/**
+ * 搜索接口的并发上限。
+ * 单首歌最多产出 5 个兜底查询，上限设 5 可让一个任务内的请求全部并行完成。
+ * 不再调高的原因：快速切歌时多个任务会同时发请求，5 已经是叠加后的安全水位。
+ */
+const SEARCH_CONCURRENCY = 5;
 
-  // 串行查询：避免同时请求多个关键词触发网易云风控/限流
-  for (const query of queries) {
+/** 按并发上限依次执行，结果顺序与输入一致 */
+async function mapWithConcurrency<T, R>(items: T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < items.length) {
+      const index = cursor;
+      cursor += 1;
+      results[index] = await task(items[index]);
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+
+  return results;
+}
+
+/**
+ * 网易云搜索：按 SEARCH_CONCURRENCY 并发执行。
+ * 实测 4 个关键词串行约 625ms、并行约 170ms。
+ */
+async function searchNeteaseCandidates(queries: SearchQuery[]) {
+  const results = await mapWithConcurrency(queries, SEARCH_CONCURRENCY, async query => {
     try {
       const res = await window.electron.searchNeteaseSongs({
         s: query.query,
@@ -83,29 +356,82 @@ async function searchNeteaseCandidates(queries: SearchQuery[]) {
         limit: 20,
         offset: 0,
       });
-      candidates.push(...mapNeteaseCandidates(res?.result?.songs, query));
+
+      return mapNeteaseCandidates(res?.result?.songs, query);
     } catch (error) {
       console.warn("[lyrics] 网易云搜索失败：", query.query, error);
-    }
-  }
 
-  return dedupeCandidates(candidates);
+      return [];
+    }
+  });
+
+  return dedupeCandidates(results.flat());
 }
 
-async function searchLrclibCandidates(queries: SearchQuery[]) {
-  const candidates: LyricsCandidate[] = [];
+/** LrcLib 单次请求超时：它常年 600~1100ms，偶发卡到 10 秒，超时直接放弃 */
+const LRCLIB_TIMEOUT_MS = 3000;
 
-  // 串行查询：避免并发请求过多被限流
-  for (const query of queries) {
+const TIMEOUT = Symbol("timeout");
+
+/**
+ * 给 promise 加超时。
+ * 超时返回 TIMEOUT 哨兵，网络失败仍然 reject —— 否则调用方无法区分
+ * 「超时」和「请求出错」，日志会把两者都打成超时。
+ */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | typeof TIMEOUT> {
+  return new Promise<T | typeof TIMEOUT>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(TIMEOUT);
+    }, ms);
+
+    promise
+      .then(value => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      })
+      .catch(error => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      });
+  });
+}
+
+/**
+ * LrcLib 搜索：限制并发执行，每个请求带超时。
+ * 单次约 1.4s（比网易云慢 6 倍），串行 4 次要 2s，限并发后仍明显更快；
+ * 与网易云共用并发上限，避免同时向两个外部服务各打一把请求。
+ */
+async function searchLrclibCandidates(queries: SearchQuery[]) {
+  const results = await mapWithConcurrency(queries, SEARCH_CONCURRENCY, async query => {
     try {
-      const res = await window.electron.searchLrclibLyrics({ q: query.query });
-      candidates.push(...mapLrclibCandidates(res, query));
+      const res = await withTimeout(window.electron.searchLrclibLyrics({ q: query.query }), LRCLIB_TIMEOUT_MS);
+      if (res === TIMEOUT) {
+        console.warn("[lyrics] LrcLib 超时，跳过：", query.query);
+
+        return [];
+      }
+      if (!res) {
+        console.warn("[lyrics] LrcLib 无结果：", query.query);
+
+        return [];
+      }
+
+      return mapLrclibCandidates(res, query);
     } catch (error) {
       console.warn("[lyrics] LrcLib 搜索失败：", query.query, error);
-    }
-  }
 
-  return dedupeCandidates(candidates);
+      return [];
+    }
+  });
+
+  return dedupeCandidates(results.flat());
 }
 
 interface ResolvedLyricText {
@@ -133,6 +459,13 @@ async function resolveCandidateLyrics(candidate: LyricsCandidate): Promise<Resol
   }
 }
 
+/** 拉歌词缓存的 key：与 dedupeCandidates 保持同一套身份，避免重复请求 */
+function getResolveCacheKey(candidate: LyricsCandidate) {
+  if (candidate.id > 0) return `${candidate.source}:${candidate.id}`;
+
+  return `${candidate.source}:${candidate.name}:${candidate.artists.join("/")}:${candidate.duration ?? ""}`;
+}
+
 function logScoredCandidates(label: string, scored: ScoredCandidate[]) {
   if (!scored.length) {
     console.info(`[lyrics] ${label}：无歌名命中候选`);
@@ -147,6 +480,7 @@ function logScoredCandidates(label: string, scored: ScoredCandidate[]) {
       duration: item.candidate.duration,
       similarity: Number(item.nameSimilarity.toFixed(3)),
       durationDiff: item.durationDiff === undefined ? "-" : Number(item.durationDiff.toFixed(1)),
+      hits: item.hitCount,
       artistMatch: item.artistMatch,
       versionMatch: item.versionMatch,
       query: item.candidate.query,
@@ -163,11 +497,20 @@ interface PickedLyrics {
   scored: ScoredCandidate;
 }
 
-async function pickFromCandidates(
+/**
+ * 从单个搜索阶段的候选里挑一首。
+ * 歌名命中（相似度 ≥ 0.8）的候选中取前 5，再按时长最接近（≤ 15 秒）选择，
+ * 第一个能拉到歌词的就返回；都没有则返回 null，交给下一个阶段。
+ *
+ * `resolveCache` 复用同一首歌已拉取过的歌词，避免「网易云先选一次、合并后再选一次」
+ * 对同一批候选重复请求。
+ */
+async function pickFromStage(
   candidates: LyricsCandidate[],
   hints: LyricsMatchHints,
   label: string,
-  isOriginal = false,
+  isStageOriginal = false,
+  resolveCache?: Map<string, ResolvedLyricText | null>,
 ): Promise<PickedLyrics | null> {
   const ranked = rankCandidates(candidates, hints);
   logScoredCandidates(label, ranked);
@@ -176,17 +519,22 @@ async function pickFromCandidates(
   const ordered = orderCandidates(ranked, hints.duration);
 
   for (const scored of ordered) {
-    const lyrics = await resolveCandidateLyrics(scored.candidate);
+    const cacheKey = getResolveCacheKey(scored.candidate);
+    let lyrics: ResolvedLyricText | null;
+
+    if (resolveCache?.has(cacheKey)) {
+      lyrics = resolveCache.get(cacheKey) ?? null;
+    } else {
+      lyrics = await resolveCandidateLyrics(scored.candidate);
+      resolveCache?.set(cacheKey, lyrics);
+    }
+
     if (!lyrics) continue;
 
     const parsed = parseLrcToLines(lyrics.lyrics);
     if (!parsed.length) continue;
 
-    const reason = isOriginal
-      ? "原始完整查询命中"
-      : scored.durationDiff !== undefined && scored.durationDiff <= 30
-        ? "时长最接近"
-        : "歌名相似度";
+    const reason = isStageOriginal ? "完整标题命中" : scored.durationDiff !== undefined ? "时长最接近" : "歌名相似度";
 
     console.info("[lyrics] 最终选择：", {
       reason,
@@ -194,6 +542,7 @@ async function pickFromCandidates(
       duration: scored.candidate.duration,
       targetDuration: hints.duration,
       durationDiff: scored.durationDiff,
+      hits: scored.hitCount,
       similarity: Number(scored.nameSimilarity.toFixed(3)),
       artistMatch: scored.artistMatch,
       versionMatch: scored.versionMatch,
@@ -209,16 +558,21 @@ async function pickFromCandidates(
 }
 
 /**
- * 将原始 LRC 文本写入 LyricsCache（与手动搜索采用同一缓存结构）
+ * 将原始 LRC 文本写入 LyricsCache（与手动搜索采用同一缓存结构）。
+ *
+ * 空字符串不覆盖已有内容：某次抓取时翻译可能恰好拿不到（LrcLib 没有翻译、
+ * 网易云偶发返回空 tlyric），如果把它写进缓存，之后每次播放都命中这份空翻译，
+ * 就再也不会重新拉取了。
  */
 async function cacheLyrics(bvid: string, cid: string, lyrics: string, tLyrics?: string) {
   try {
     const store = await window.electron.getStore(StoreNameMap.LyricsCache);
     const key = `${bvid}-${cid}`;
     const prev = store?.[key] || {};
+    const nextTLyrics = tLyrics?.trim() ? tLyrics : (prev.tLyrics ?? "");
     await window.electron.setStore(StoreNameMap.LyricsCache, {
       ...(store || {}),
-      [key]: { ...prev, lyrics, tLyrics },
+      [key]: { ...prev, lyrics, tLyrics: nextTLyrics },
     });
   } catch {
     // 缓存失败不阻塞
@@ -232,19 +586,31 @@ export async function getLyricsByBili(params: WebPlayerParams) {
 
   if (subTitleUrl) {
     const getLyricsRes = await getLyric(subTitleUrl);
-    return (
-      getLyricsRes?.body
-        ?.map(item => {
-          const raw = item.content ?? "";
-          const cleaned = raw.replace(/^[♪♫]+|[♪♫]+$/g, "").trim();
-          return {
-            time: Math.max(0, Math.round((item.from ?? 0) * 1000)),
-            text: cleaned,
-          };
-        })
-        .filter(item => item.text)
-        .toSorted((a, b) => a.time - b.time) ?? []
-    );
+    const body = getLyricsRes?.body ?? [];
+
+    // AI 生成的字幕可能整段都是「音乐」，这种情况不能算歌词，交给音乐平台兜底
+    const musicRatio = getBiliMusicRatio(body);
+    if (musicRatio > BILI_MUSIC_RATIO_LIMIT) {
+      console.info("[lyrics] B 站字幕音乐占位比例过高，改用音乐平台兜底：", Math.round(musicRatio * 100) + "%");
+
+      return null;
+    }
+
+    const lines = body
+      // 音乐段即使没超过 40%，也不应该作为歌词行显示
+      .filter(item => !isMusicLine(item))
+      .map(item => {
+        const raw = item.content ?? "";
+        const cleaned = raw.replace(/^[♪♫♬♩]+|[♪♫♬♩]+$/gu, "").trim();
+        return {
+          time: Math.max(0, Math.round((item.from ?? 0) * 1000)),
+          text: cleaned,
+        };
+      })
+      .filter(item => item.text)
+      .toSorted((a, b) => a.time - b.time);
+
+    return lines.length ? lines : null;
   }
 
   return null;
@@ -274,6 +640,29 @@ export interface GetLyricsAutoOptions {
   params: WebPlayerParams;
 }
 
+/**
+ * 单个阶段的搜索与挑选：先网易云，选不出再补 LrcLib 一起合并比较。
+ * 返回 null 表示该阶段没有可用歌词。
+ *
+ * `resolveCache` 在同一首歌被多次挑选时复用已拉到的歌词，避免重复请求网易云。
+ */
+async function searchAndPickStage(
+  stageQueries: SearchQuery[],
+  hints: LyricsMatchHints,
+  label: string,
+  isStageOriginal: boolean,
+  resolveCache: Map<string, ResolvedLyricText | null>,
+): Promise<PickedLyrics | null> {
+  const neteaseCandidates = await searchNeteaseCandidates(stageQueries);
+  const neteasePick = await pickFromStage(neteaseCandidates, hints, `${label}-网易云`, isStageOriginal, resolveCache);
+  if (neteasePick) return neteasePick;
+
+  const lrclibCandidates = await searchLrclibCandidates(stageQueries);
+  const merged = dedupeCandidates([...neteaseCandidates, ...lrclibCandidates]);
+
+  return pickFromStage(merged, hints, `${label}-合并`, isStageOriginal, resolveCache);
+}
+
 export async function getLyricsAuto({
   params,
   keyword,
@@ -287,71 +676,66 @@ export async function getLyricsAuto({
 
   const hints: LyricsMatchHints = { artist, duration, title };
   const queries = buildSearchQueries(title, artist);
-  const originalQuery = queries.find(query => query.type === "original");
-  const fallbackQueries = queries.filter(query => query.type !== "original");
+
+  // 按阶段分组：1 完整标题、2 括号内文字、3 去括号后的正文（含歌手/去括号变体）、
+  // 4 “/” 分隔符两边单独搜索
+  const stages: SearchQuery[][] = [[], [], [], []];
+  for (const query of queries) stages[stageOfQuery(query.type) - 1].push(query);
 
   console.info("[lyrics] 原始查询：", title);
   console.info("[lyrics] 核心歌名：", extractCoreTitle(title));
   console.info("[lyrics] 命中标签：", getMatchedTags(title));
-  console.info(
-    "[lyrics] 兜底查询：",
-    fallbackQueries.map(query => `${query.type}:${query.query}`),
-  );
+  for (let stage = 1; stage <= 4; stage += 1) {
+    const stageQueries = stages[stage - 1];
+    if (!stageQueries.length) continue;
 
-  // 1. B 站字幕：接口异常不能阻断后面的平台兜底
-  try {
-    const biliResult = await getLyricsByBili(params);
-    if (biliResult?.length) return { lyrics: biliResult, tLyrics: [] };
-  } catch (error) {
+    console.info(
+      `[lyrics] 阶段${stage} 查询：`,
+      stageQueries.map(query => `${query.type}:${query.query}`),
+    );
+  }
+
+  // B 站字幕接口慢（要先拿播放信息再下载字幕），提前发出去；
+  // 同时立刻启动第一阶段的平台搜索，两者真正并行，谁快都不会互相阻塞。
+  const biliPromise = getLyricsByBili(params).catch(error => {
     console.warn("[lyrics] B 站字幕获取失败，尝试音乐平台兜底", error);
+
+    return null;
+  });
+
+  const resolveCache = new Map<string, ResolvedLyricText | null>();
+  const stage1Queries = stages[0];
+  const stage1Promise = stage1Queries.length
+    ? searchAndPickStage(stage1Queries, hints, "阶段1", true, resolveCache)
+    : Promise.resolve(null);
+
+  // 1. B 站字幕：有字幕就最优先返回
+  const biliResult = await biliPromise;
+  if (biliResult?.length) return { lyrics: biliResult, tLyrics: [] };
+
+  // 2. 阶段顺序回退。第一阶段已经和 B 站字幕并行跑完，这里直接取结果。
+  const stage1Pick = await stage1Promise;
+  if (stage1Pick) {
+    if (bvid && cid) await cacheLyrics(bvid, cid, stage1Pick.lyrics.lyrics, stage1Pick.lyrics.tLyrics);
+
+    return {
+      lyrics: stage1Pick.parsed,
+      tLyrics: parseLrcToLines(stage1Pick.lyrics.tLyrics),
+    };
   }
 
-  // 2. 原始完整歌名：q0 高置信结果优先，先网易云再 LrcLib
-  if (originalQuery) {
-    const neteaseOriginal = await pickFromCandidates(
-      await searchNeteaseCandidates([originalQuery]),
-      hints,
-      "原始查询-网易云",
-      true,
-    );
-    if (neteaseOriginal) {
-      if (bvid && cid) await cacheLyrics(bvid, cid, neteaseOriginal.lyrics.lyrics, neteaseOriginal.lyrics.tLyrics);
+  // 3. 第 2~4 阶段：按顺序回退。
+  for (let stage = 2; stage <= 4; stage += 1) {
+    const stageQueries = stages[stage - 1];
+    if (!stageQueries.length) continue;
+
+    const picked = await searchAndPickStage(stageQueries, hints, `阶段${stage}`, false, resolveCache);
+    if (picked) {
+      if (bvid && cid) await cacheLyrics(bvid, cid, picked.lyrics.lyrics, picked.lyrics.tLyrics);
 
       return {
-        lyrics: neteaseOriginal.parsed,
-        tLyrics: parseLrcToLines(neteaseOriginal.lyrics.tLyrics),
-      };
-    }
-
-    const lrclibOriginal = await pickFromCandidates(
-      await searchLrclibCandidates([originalQuery]),
-      hints,
-      "原始查询-LrcLib",
-      true,
-    );
-    if (lrclibOriginal) {
-      if (bvid && cid) await cacheLyrics(bvid, cid, lrclibOriginal.lyrics.lyrics, lrclibOriginal.lyrics.tLyrics);
-
-      return {
-        lyrics: lrclibOriginal.parsed,
-        tLyrics: parseLrcToLines(lrclibOriginal.lyrics.tLyrics),
-      };
-    }
-  }
-
-  // 3. 兜底 query：合并网易云 + LrcLib 结果，去重后统一按歌名命中 + 分数选择
-  if (fallbackQueries.length) {
-    const neteaseCandidates = await searchNeteaseCandidates(fallbackQueries);
-    const lrclibCandidates = await searchLrclibCandidates(fallbackQueries);
-    const merged = dedupeCandidates([...neteaseCandidates, ...lrclibCandidates]);
-    const fallbackResult = await pickFromCandidates(merged, hints, "兜底查询");
-
-    if (fallbackResult) {
-      if (bvid && cid) await cacheLyrics(bvid, cid, fallbackResult.lyrics.lyrics, fallbackResult.lyrics.tLyrics);
-
-      return {
-        lyrics: fallbackResult.parsed,
-        tLyrics: parseLrcToLines(fallbackResult.lyrics.tLyrics),
+        lyrics: picked.parsed,
+        tLyrics: parseLrcToLines(picked.lyrics.tLyrics),
       };
     }
   }

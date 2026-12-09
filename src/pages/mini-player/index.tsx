@@ -262,6 +262,9 @@ const MiniPlayer = () => {
     loadedLyricsKeyRef.current = key;
     lyricsLoadingRef.current = true;
 
+    // 切歌瞬间先清空上一首的歌词，避免抓取期间继续显示旧歌词
+    usePlayState.getState().update({ ...usePlayState.getState(), lyrics: [] });
+
     try {
       const store = await window.electron.getStore(StoreNameMap.LyricsCache);
       const cached = store?.[key];
