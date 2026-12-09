@@ -30,8 +30,9 @@ export async function buildElectron() {
       win: {
         target: [
           { target: "nsis", arch: ["x64", "arm64"] },
-          { target: "portable", arch: ["x64", "arm64"] },
+          { target: "zip", arch: ["x64", "arm64"] },
         ],
+        artifactName: "${productName}-${version}-win-portable-${arch}.${ext}",
         icon: `${ELECTRON_ICON_BASE_PATH}/logo.ico`,
         extraResources: [{ from: "electron/ffmpeg/ffmpeg.exe", to: "electron/ffmpeg/ffmpeg.exe" }],
       },
@@ -43,9 +44,6 @@ export async function buildElectron() {
         allowToChangeInstallationDirectory: true,
         buildUniversalInstaller: false,
         artifactName: "${productName}-${version}-win-setup-${arch}.${ext}",
-      },
-      portable: {
-        artifactName: "${productName}-${version}-win-portable-${arch}.${ext}",
       },
       mac: {
         target: [
