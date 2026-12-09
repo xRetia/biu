@@ -22,6 +22,11 @@ function getRelativeLuminance({ r, g, b }: Rgb) {
   return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
 }
 
+/** 感知亮度（gamma 空间加权平均，0~1）：与封面采样循环里的口径一致，只用来判断「封面亮不亮」 */
+function perceivedLuminance({ r, g, b }: Rgb) {
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+}
+
 function mix(a: number, b: number, t: number) {
   return Math.round(a + (b - a) * clamp01(t));
 }
@@ -58,7 +63,7 @@ function hexToRgb(hex: string): Rgb | null {
   return null;
 }
 
-async function extractDominantColorFromImage(src: string): Promise<Rgb> {
+async function extractDominantColorFromImage(src: string): Promise<{ rgb: Rgb; luminance: number }> {
   return await new Promise((resolve, reject) => {
     const img = new window.Image();
     img.crossOrigin = "anonymous";
@@ -81,6 +86,7 @@ async function extractDominantColorFromImage(src: string): Promise<Rgb> {
       let g = 0;
       let b = 0;
       let count = 0;
+      let luminanceSum = 0;
 
       for (let i = 0; i < data.length; i += 4) {
         const a = data[i + 3];
@@ -89,13 +95,15 @@ async function extractDominantColorFromImage(src: string): Promise<Rgb> {
         const gg = data[i + 1];
         const bb = data[i + 2];
 
-        const lum = (0.2126 * rr + 0.7152 * gg + 0.0722 * bb) / 255;
+        const lum = perceivedLuminance({ r: rr, g: gg, b: bb });
+        luminanceSum += lum;
+        count += 1;
+        // 主色跳过纯黑纯白像素，亮度统计不跳 —— 白底封面全靠这部分算出「很亮」
         if (lum < 0.06 || lum > 0.96) continue;
 
         r += rr;
         g += gg;
         b += bb;
-        count += 1;
       }
 
       if (count === 0) {
@@ -105,6 +113,7 @@ async function extractDominantColorFromImage(src: string): Promise<Rgb> {
           r += data[i];
           g += data[i + 1];
           b += data[i + 2];
+          luminanceSum += perceivedLuminance({ r: data[i], g: data[i + 1], b: data[i + 2] });
           count += 1;
         }
       }
@@ -114,7 +123,10 @@ async function extractDominantColorFromImage(src: string): Promise<Rgb> {
         return;
       }
 
-      resolve({ r: Math.round(r / count), g: Math.round(g / count), b: Math.round(b / count) });
+      resolve({
+        rgb: { r: Math.round(r / count), g: Math.round(g / count), b: Math.round(b / count) },
+        luminance: luminanceSum / count,
+      });
     };
     img.onerror = () => reject(new Error("Image load failed"));
     img.src = src;
@@ -220,13 +232,18 @@ function getEffectsProfile(): GlassEffectsProfile {
  *
  * 不用 radial-gradient —— 它从中心渐隐到边缘，四角就比中间暗一块，正是「暗角」。
  * 现在糊图自己承担画面，这里只负责把对比度压下来让字读得清，整幅是平的。
+ *
+ * background 简写里纯色只能出现在最后一层：写成 `rgb(...), rgb(0 0 0 / α)` 整条声明非法，
+ * 浏览器会整条丢弃（Chromium 实测 computed backgroundImage 为 none），压色层从来没画出来过。
+ * 所以主色偏用两层等色 linear-gradient 承载，黑色压暗层落在 background-color 的位置。
  */
 function buildGradientBackground(glowRgb: Rgb, overlayAlpha: number) {
-  return `rgb(${glowRgb.r} ${glowRgb.g} ${glowRgb.b} / 0.18), rgb(0 0 0 / ${overlayAlpha})`;
+  const tint = `rgb(${glowRgb.r} ${glowRgb.g} ${glowRgb.b} / 0.18)`;
+  return `linear-gradient(${tint}, ${tint}) rgb(0 0 0 / ${overlayAlpha})`;
 }
 
 export function useGlassmorphism(coverSrc: string | undefined, fallbackHex: string, enabled: boolean = true) {
-  const [dominantRgb, setDominantRgb] = useState<Rgb | null>(null);
+  const [coverSample, setCoverSample] = useState<{ rgb: Rgb; luminance: number } | null>(null);
 
   useEffect(() => {
     if (!enabled) return;
@@ -235,7 +252,7 @@ export function useGlassmorphism(coverSrc: string | undefined, fallbackHex: stri
 
     const fallback = () => {
       const rgb = hexToRgb(fallbackHex) || { r: 30, g: 215, b: 96 };
-      if (!cancelled) setDominantRgb(normalizeGlowColor(rgb));
+      if (!cancelled) setCoverSample({ rgb: normalizeGlowColor(rgb), luminance: perceivedLuminance(rgb) });
     };
 
     if (!coverSrc) {
@@ -246,8 +263,8 @@ export function useGlassmorphism(coverSrc: string | undefined, fallbackHex: stri
     }
 
     extractDominantColorFromImage(coverSrc)
-      .then(rgb => {
-        if (!cancelled) setDominantRgb(normalizeGlowColor(rgb));
+      .then(sample => {
+        if (!cancelled) setCoverSample({ rgb: normalizeGlowColor(sample.rgb), luminance: sample.luminance });
       })
       .catch(() => {
         fallback();
@@ -275,14 +292,19 @@ export function useGlassmorphism(coverSrc: string | undefined, fallbackHex: stri
 
   const glowRgb = useMemo(() => {
     return (
-      dominantRgb || (hexToRgb(fallbackHex) ? normalizeGlowColor(hexToRgb(fallbackHex)!) : { r: 30, g: 215, b: 96 })
+      coverSample?.rgb ||
+      (hexToRgb(fallbackHex) ? normalizeGlowColor(hexToRgb(fallbackHex)!) : { r: 30, g: 215, b: 96 })
     );
-  }, [dominantRgb, fallbackHex]);
+  }, [coverSample, fallbackHex]);
 
   const glowL = useMemo(() => getRelativeLuminance(glowRgb), [glowRgb]);
   const glassAlpha = glowL > 0.65 ? 0.24 : 0.34;
-  // 压暗只到「字读得清」为止：再深就把糊图压成一块纯色，看不出构图了
-  const overlayAlpha = glowL > 0.7 ? 0.5 : 0.6;
+  // 黑色压暗层的透明度由封面亮度决定：糊图越亮压得越重，白字才读得清；
+  // 暗封面少压保住构图，亮封面压到白字对比约 3.5:1 以上（大字号歌词的可读线）
+  const overlayAlpha = useMemo(() => {
+    const luminance = coverSample?.luminance ?? 0.45;
+    return 0.5 + clamp01((luminance - 0.3) / 0.55) * 0.24;
+  }, [coverSample]);
 
   const gradientBackground = useMemo(() => buildGradientBackground(glowRgb, overlayAlpha), [glowRgb, overlayAlpha]);
 
