@@ -251,6 +251,61 @@ describe("B 站字幕音乐占位过滤", () => {
       { time: 10000, text: "作词 : ピノキオピー" },
     ]);
   });
+
+  test("有 UP 主上传字幕时优先采用，不取排在前面的 AI 字幕", async () => {
+    vi.mocked(getWebPlayerInfo).mockResolvedValue({
+      data: {
+        subtitle: {
+          subtitles: [
+            { lan: "ai-zh", type: 1, ai_type: 0, subtitle_url: "//subtitle.test/ai-zh.json" },
+            { lan: "zh-CN", type: 0, subtitle_url: "//subtitle.test/manual.json" },
+          ],
+        },
+      },
+    } as any);
+
+    const { getLyric } = await import("@/service/ai-lyrics");
+    vi.mocked(getLyric).mockResolvedValue({ body: [{ content: "歌姬失格", from: 1, to: 3 }] } as any);
+
+    await getLyricsByBili({ cid: 1 });
+
+    expect(getLyric).toHaveBeenCalledWith("//subtitle.test/manual.json");
+  });
+
+  test("只有 AI 字幕时取识别原文，不取 AI 机翻", async () => {
+    vi.mocked(getWebPlayerInfo).mockResolvedValue({
+      data: {
+        subtitle: {
+          subtitles: [
+            { lan: "ai-en", type: 1, ai_type: 1, subtitle_url: "//subtitle.test/ai-en.json" },
+            { lan: "ai-zh", type: 1, ai_type: 0, subtitle_url: "", subtitle_url_v2: "//subtitle.test/ai-zh.json" },
+          ],
+        },
+      },
+    } as any);
+
+    const { getLyric } = await import("@/service/ai-lyrics");
+    vi.mocked(getLyric).mockResolvedValue({ body: [{ content: "歌姬失格", from: 1, to: 3 }] } as any);
+
+    await getLyricsByBili({ cid: 1 });
+
+    expect(getLyric).toHaveBeenCalledWith("//subtitle.test/ai-zh.json");
+  });
+
+  test("只剩 AI 机翻字幕时不采用，交给音乐平台", async () => {
+    vi.mocked(getWebPlayerInfo).mockResolvedValue({
+      data: {
+        subtitle: {
+          subtitles: [{ lan: "ai-en", type: 1, ai_type: 1, subtitle_url: "//subtitle.test/ai-en.json" }],
+        },
+      },
+    } as any);
+
+    const { getLyric } = await import("@/service/ai-lyrics");
+
+    await expect(getLyricsByBili({ cid: 1 })).resolves.toBeNull();
+    expect(getLyric).not.toHaveBeenCalled();
+  });
 });
 
 describe("parseLrcToLines", () => {
