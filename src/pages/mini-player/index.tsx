@@ -386,11 +386,12 @@ const MiniPlayer = () => {
           isPlaying={isPlaying}
           enabled={marqueeEnabled}
         />
-        {/* 底板铺满整个窗口：材质/实色由主进程设在窗口上，这里只叠色调（见 app.css .mini-panel*） */}
+        {/* 底板铺满整个窗口：材质/实色由主进程设在窗口上，这里只叠色调（见 app.css .mini-panel*）。
+            自绘框的亚克力不叠色调：accent 亚克力自带色调，再叠 46% 深色会蒙成深棕色（#9 反馈） */}
         <div
           className={clx(
             "mini-panel flex h-full w-full items-center gap-3.5 px-3.5",
-            BACKDROP_CLASSES[backdrop],
+            (!CUSTOM_FRAME || backdrop !== "acrylic") && BACKDROP_CLASSES[backdrop],
             needsCssBackdrop && "mini-panel--css",
             CUSTOM_FRAME && "mini-panel--custom",
           )}
