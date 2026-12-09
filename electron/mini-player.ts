@@ -18,11 +18,8 @@ let blurEngine: "css" | "glasstron" | "native" = "css";
 const PANEL_WIDTH = 340;
 const PANEL_HEIGHT = 88;
 
-/**
- * glasstron 自绘阴影模式的窗口外边距（DIP）：窗口比面板大一圈，
- * 阴影画在透明的边距里；页面按查询参数拿同一个值
- */
-const PANEL_MARGIN = 20;
+// Accent 材质覆盖整个窗口，不能留出会显示矩形底色的边距。
+const PANEL_MARGIN = 0;
 
 /** 纯色底板对应的窗口底色（深色不是纯黑，压住屏幕边缘更舒服） */
 const SOLID_BACKGROUND: Record<"light" | "dark", string> = {
@@ -52,6 +49,32 @@ async function loadGlasstron() {
 interface GlasstronWindow extends BrowserWindow {
   blurType?: string;
   setBlur?: (blur: boolean) => Promise<void>;
+  getDWM?: () => {
+    setAcrylic: (tint: number) => void;
+    setWindowCompositionAttribute: (mode: number, tint: number) => void;
+  };
+}
+
+/**
+ * accent 亚克力的色调（COLORREF = 0x00BBGGRR）。
+ * glasstron 的 setAcrylic() 默认用 0x404040 —— alpha 0x40 的深灰，
+ * 糊完桌面后再压一层深灰蒙版，面板看着发暗（#9 真机反馈）。
+ * 改成 alpha=0：只保留模糊，不叠任何色调。
+ */
+const ACRYLIC_TINT = 0x00ffffff;
+
+/**
+ * 直接调 DWM 句柄设 accent 亚克力，绕开 glasstron setBlur() 里的默认深灰 tint。
+ */
+function applyAcrylic(win: GlasstronWindow) {
+  win.blurType = "acrylic";
+  const dwm = win.getDWM?.();
+  if (!dwm) {
+    void win.setBlur?.(true);
+    return false;
+  }
+  dwm.setAcrylic(ACRYLIC_TINT);
+  return true;
 }
 
 /**
@@ -73,8 +96,12 @@ export function applyMiniPlayerBackdrop(mode: MiniPlayerBackdrop) {
   if (blurEngine === "glasstron") {
     const glass = miniPlayer as GlasstronWindow;
     if (mode === "acrylic") {
-      glass.blurType = "acrylic";
-      void glass.setBlur?.(true);
+      try {
+        applyAcrylic(glass);
+      } catch (error) {
+        console.warn("[mini-player] accent 亚克力切换失败，回退 setBlur：", error);
+        void glass.setBlur?.(true);
+      }
     } else {
       void glass.setBlur?.(false);
     }
@@ -123,6 +150,8 @@ const createMiniPlayer = async () => {
       width: PANEL_WIDTH + PANEL_MARGIN * 2,
       height: PANEL_HEIGHT + PANEL_MARGIN * 2,
       resizable: false,
+      // Win11 给透明窗口也保留系统圆角，材质按圆角矩形裁切
+      roundedCorners: true,
       center: true,
       frame: false,
       transparent: true,
@@ -141,10 +170,10 @@ const createMiniPlayer = async () => {
     });
     const glass = miniPlayer as GlasstronWindow;
     try {
-      glass.blurType = "acrylic";
-      await glass.setBlur?.(true);
+      applyAcrylic(glass);
     } catch (error) {
-      console.warn("[mini-player] glasstron 亚克力设置失败：", error);
+      console.warn("[mini-player] accent 亚克力设置失败，回退 setBlur：", error);
+      void glass.setBlur?.(true);
     }
   } else {
     blurEngine = desktopMaterial === "none" ? "css" : "native";
