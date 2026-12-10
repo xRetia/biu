@@ -284,36 +284,15 @@ button[data-slot="trigger"][aria-haspopup="listbox"]:not([aria-expanded="true"])
     0 3px 6px -3px rgb(0 0 0 / 20%);
 }
 
-/* 默认（acrylic 项）就是这层半透明底板：不透光的 10% 让桌面只做背景氛围，字始终可读 */
-.mini-panel--acrylic {
-  background-color: rgb(250 250 252 / 90%);
-}
-
-.dark .mini-panel--acrylic {
-  background-color: rgb(26 26 30 / 90%);
-}
+/* 默认就是这层半透明底板：不透光的 10% 让桌面只做背景氛围，字始终可读 */
 
 /* 悬停时底板稍微提亮，提示这颗面板是可以操作的对象 */
-.mini-panel--acrylic:hover {
+.mini-panel:hover {
   background-color: rgb(252 252 254 / 94%);
 }
 
-.dark .mini-panel--acrylic:hover {
+.dark .mini-panel:hover {
   background-color: rgb(36 36 42 / 92%);
-}
-
-/* 纯色底板：不透明实心，深浅两色各自把 --heroui-foreground 钉死，否则跟全局主题走
-   会出现「深底配深字 / 浅底配浅字」（这条链上必须有人消费这个变量，见 .mini-panel 的 color） */
-.mini-panel--light {
-  --heroui-foreground: 240 6% 12%;
-
-  background-color: #fafafc;
-}
-
-.mini-panel--dark {
-  --heroui-foreground: 240 12% 96%;
-
-  background-color: #1a1a1e;
 }
 
 /* 封面做成一枚小唱片：黑色盘托 + 中间圆形封面 + 不跟着转的高光 */

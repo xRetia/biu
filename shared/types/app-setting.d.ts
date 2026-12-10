@@ -4,9 +4,6 @@ type PageTransition = "none" | "fade" | "slide" | "scale" | "slideUp";
 
 type ProxyType = "none" | "http" | "socks4" | "socks5";
 
-/** 悬浮窗底板样式，顺序即设置页 Tab 顺序 */
-type MiniPlayerBackdrop = "acrylic" | "light" | "dark";
-
 interface ProxySettings {
   type: ProxyType;
   host?: string;
@@ -69,6 +66,4 @@ interface AppSettings {
   desktopLyricsLineMode: "single" | "double";
   /** 桌面歌词一行最多占多少屏幕宽度（百分比）。超出即起跑马灯，不写死成整屏宽 */
   desktopLyricsWidth: number;
-  /** 悬浮窗底板：acrylic=系统亚克力（DWM 实时糊桌面），light/dark=纯色实心面板 */
-  miniPlayerBackdrop: MiniPlayerBackdrop;
 }

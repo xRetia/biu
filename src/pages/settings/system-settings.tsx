@@ -27,7 +27,6 @@ import {
 } from "@remixicon/react";
 
 import { ANIMATION_FPS_OPTIONS } from "@/common/audio/frame-rate";
-import { MINI_PLAYER_BACKDROPS } from "@/common/utils/mini-player";
 import FontSelect from "@/components/font-select";
 import UpdateCheckButton from "@/components/update-check-button";
 
@@ -36,7 +35,6 @@ import ImportExport from "./export-import";
 
 type SystemSettingsTabProps = {
   appVersion: string;
-  audioQuality: AudioQuality;
   control: Control<AppSettings>;
   isUpdateAvailable: boolean;
   latestVersion?: string;
@@ -45,7 +43,6 @@ type SystemSettingsTabProps = {
 
 export const SystemSettingsTab = ({
   appVersion,
-  audioQuality,
   control,
   isUpdateAvailable,
   latestVersion,
@@ -271,96 +268,6 @@ export const SystemSettingsTab = ({
             )}
           />
         </div>
-      </div>
-      <Divider />
-      <h2>播放</h2>
-      {/* 音质选择 */}
-      <div className="flex w-full items-center justify-between">
-        <div className="mr-6 space-y-1">
-          <div className="text-medium font-medium">音质偏好</div>
-          <div className="text-sm text-zinc-500">
-            {audioQuality === "auto" && "自动选择最高音质"}
-            {audioQuality === "lossless" && "FLAC / Hi-Res"}
-            {audioQuality === "high" && "180-320 kbps"}
-            {audioQuality === "medium" && "100-140 kbps"}
-            {audioQuality === "low" && "60-80 kbps"}
-          </div>
-        </div>
-        <div className="w-[180px]">
-          <Controller
-            control={control}
-            name="audioQuality"
-            render={({ field }) => (
-              <Select
-                disallowEmptySelection
-                aria-label="音质偏好"
-                selectedKeys={field.value ? new Set([field.value]) : new Set()}
-                onSelectionChange={keys => {
-                  const value = Array.from(keys)[0] as AudioQuality;
-                  field.onChange(value);
-                }}
-              >
-                <SelectItem key="auto">自动</SelectItem>
-                <SelectItem key="lossless">无损</SelectItem>
-                <SelectItem key="high">高品质</SelectItem>
-                <SelectItem key="medium">中等</SelectItem>
-                <SelectItem key="low">低品质</SelectItem>
-              </Select>
-            )}
-          />
-        </div>
-      </div>
-      {/* 播放记录上报 */}
-      <div className="flex w-full items-center justify-between">
-        <div className="mr-6 space-y-1">
-          <div className="text-medium font-medium">上报本机播放记录</div>
-          <div className="text-sm text-zinc-500">将播放进度同步到Bilibili服务器</div>
-        </div>
-        <Controller
-          control={control}
-          name="reportPlayHistory"
-          render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
-        />
-      </div>
-      {/* 窗口七彩跑马灯 */}
-      <div className="flex w-full items-center justify-between">
-        <div className="mr-6 space-y-1">
-          <div className="text-medium font-medium">七彩跑马灯</div>
-          <div className="text-sm text-zinc-500">播放时窗口边框显示随音乐律动的彩色光带</div>
-        </div>
-        <Controller
-          control={control}
-          name="marqueeEnabled"
-          render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
-        />
-      </div>
-      {/* 悬浮窗底板 */}
-      <div className="flex w-full items-center justify-between">
-        <div className="mr-6 space-y-1">
-          <div className="text-medium font-medium">悬浮窗底板</div>
-          <div className="text-sm text-zinc-500">
-            系统亚克力由 Windows 实时模糊窗口后的桌面，想彻底遮住背后内容可选纯色底板
-          </div>
-        </div>
-        <Controller
-          control={control}
-          name="miniPlayerBackdrop"
-          render={({ field }) => (
-            <Tabs
-              aria-label="悬浮窗底板"
-              classNames={{
-                cursor: "rounded-medium",
-                tabList: "bg-default-200/80 dark:bg-default-100/10",
-              }}
-              selectedKey={field.value}
-              onSelectionChange={key => field.onChange(key)}
-            >
-              {MINI_PLAYER_BACKDROPS.map(item => (
-                <Tab key={item.value} title={item.label} />
-              ))}
-            </Tabs>
-          )}
-        />
       </div>
       <Divider />
       <h2>下载</h2>

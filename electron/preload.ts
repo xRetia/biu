@@ -47,6 +47,7 @@ const api: ElectronAPI = {
 
     return platform;
   },
+  getSystemVersion: () => process.getSystemVersion(),
   // 上报当前播放状态（播放/暂停）给主进程，用于更新任务栏缩略按钮
   updatePlaybackState: isPlaying => {
     try {

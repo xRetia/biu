@@ -59,6 +59,8 @@ declare global {
     translateLyrics: (texts: string[]) => Promise<string[]>;
     /** 获取当前应用平台：macos | windows | linux */
     getPlatform: () => AppPlatForm;
+    /** 获取当前操作系统版本 */
+    getSystemVersion: () => string;
     /** 更新网络代理设置 */
     setProxySettings: (proxySettings: ProxySettings) => Promise<void>;
     /** 上报当前播放状态到主进程（用于任务栏按钮切换） */
