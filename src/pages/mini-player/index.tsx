@@ -9,12 +9,7 @@ import type { WebPlayerParams } from "@/service/web-player";
 
 import { ReactComponent as LogoIcon } from "@/assets/icons/logo.svg";
 import { getPlayModeList } from "@/common/constants/audio";
-import {
-  createBroadcastChannel,
-  normalizeMiniPlayerBackdrop,
-  toggleMiniMode,
-  type MiniPlayerViewSettings,
-} from "@/common/utils/mini-player";
+import { createBroadcastChannel, toggleMiniMode, type MiniPlayerViewSettings } from "@/common/utils/mini-player";
 import Image from "@/components/image";
 import { getLyricsAuto, parseLrcToLines } from "@/components/lyrics/get-lyrics";
 import MarqueeLights from "@/components/marquee-lights";
@@ -34,13 +29,6 @@ const [GUTTER_TOP, GUTTER_X, GUTTER_BOTTOM] = (new URLSearchParams(window.locati
 
 /** 胶囊圆角：两端全圆、中间直边（半径取面板高度的一半），光带跟着贴着胶囊轮廓走 */
 const PANEL_RADIUS = Math.round((window.innerHeight - GUTTER_TOP - GUTTER_BOTTOM) / 2);
-
-/** 底板模式 -> 底板色调样式（材质本身由主进程设在窗口上，见 app.css .mini-panel--*） */
-const BACKDROP_CLASSES: Record<MiniPlayerBackdrop, string> = {
-  acrylic: "mini-panel--acrylic",
-  light: "mini-panel--light",
-  dark: "mini-panel--dark",
-};
 
 /** 玻璃上的圆形按钮：常态无底色，hover 时才浮出一层薄片 */
 const glassBtn =
@@ -222,12 +210,9 @@ const MiniPlayer = () => {
   const updatePlayState = usePlayState(state => state.update);
   const bcRef = useRef<BroadcastChannel>(null);
 
-  // 底板/光带开关：设置由主窗口唯一写入，本窗口只读 + 收推送；
-  // 底板材质要落在窗口上，只有主进程能设，所以模式一变就报过去
-  const backdropFromSettings = useSettings(s => s.miniPlayerBackdrop);
+  // 光带开关：设置由主窗口唯一写入，本窗口只读 + 收推送
   const marqueeFromSettings = useSettings(s => s.marqueeEnabled);
   const [viewOverride, setViewOverride] = useState<MiniPlayerViewSettings | null>(null);
-  const backdrop = normalizeMiniPlayerBackdrop(viewOverride?.backdrop ?? backdropFromSettings);
   const marqueeEnabled = viewOverride?.marquee ?? marqueeFromSettings;
 
   // 歌词加载去重：同一 bvid+cid 只拉一次
@@ -379,7 +364,7 @@ const MiniPlayer = () => {
         />
         {/* 底板整块由页面画：半透明胶囊 + 1px 浅边框 + 自绘投影（#9） */}
         <div
-          className={clx("mini-panel flex h-full w-full items-center gap-2.5 px-3", BACKDROP_CLASSES[backdrop])}
+          className={clx("mini-panel flex h-full w-full items-center gap-2.5 px-3")}
           style={{ borderRadius: PANEL_RADIUS }}
           onMouseEnter={() => setIsHovered(true)}
           onMouseLeave={() => setIsHovered(false)}

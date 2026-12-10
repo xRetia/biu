@@ -46,7 +46,6 @@ const useSystemSettingsForm = () => {
     desktopLyricsActiveColor,
     desktopLyricsLineMode,
     desktopLyricsWidth,
-    miniPlayerBackdrop,
   } = useSettings(
     useShallow(s => ({
       fontFamily: s.fontFamily,
@@ -76,7 +75,6 @@ const useSystemSettingsForm = () => {
       desktopLyricsActiveColor: s.desktopLyricsActiveColor,
       desktopLyricsLineMode: s.desktopLyricsLineMode,
       desktopLyricsWidth: s.desktopLyricsWidth,
-      miniPlayerBackdrop: s.miniPlayerBackdrop,
     })),
   );
   const updateSettings = useSettings(s => s.update);
@@ -122,7 +120,6 @@ const useSystemSettingsForm = () => {
       desktopLyricsActiveColor,
       desktopLyricsLineMode,
       desktopLyricsWidth,
-      miniPlayerBackdrop,
     },
   });
 

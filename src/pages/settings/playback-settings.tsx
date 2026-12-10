@@ -2,9 +2,8 @@ import React from "react";
 import { Controller } from "react-hook-form";
 import type { Control } from "react-hook-form";
 
-import { Button, Form, Select, SelectItem, Switch, Tab, Tabs, addToast } from "@heroui/react";
-
-import { MINI_PLAYER_BACKDROPS } from "@/common/utils/mini-player";
+import { Button, Form, Select, SelectItem, Switch, addToast } from "@heroui/react";
+import { RiExternalLinkLine } from "@remixicon/react";
 
 type PlaybackSettingsTabProps = {
   audioQuality: AudioQuality;
@@ -28,6 +27,7 @@ export const PlaybackSettingsTab = ({ audioQuality, control }: PlaybackSettingsT
           </div>
           <Button
             variant="flat"
+            startContent={<RiExternalLinkLine size={16} />}
             onPress={async () => {
               if (!(await window.electron.openExternal("ms-settings:apps-volume"))) {
                 addToast({ title: "无法打开 Windows 音量合成器", color: "danger" });
@@ -96,34 +96,6 @@ export const PlaybackSettingsTab = ({ audioQuality, control }: PlaybackSettingsT
           control={control}
           name="marqueeEnabled"
           render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
-        />
-      </div>
-      {/* 悬浮窗底板 */}
-      <div className="flex w-full items-center justify-between">
-        <div className="mr-6 space-y-1">
-          <div className="text-medium font-medium">悬浮窗底板</div>
-          <div className="text-sm text-zinc-500">
-            系统亚克力由 Windows 实时模糊窗口后的桌面，想彻底遮住背后内容可选纯色底板
-          </div>
-        </div>
-        <Controller
-          control={control}
-          name="miniPlayerBackdrop"
-          render={({ field }) => (
-            <Tabs
-              aria-label="悬浮窗底板"
-              classNames={{
-                cursor: "rounded-medium",
-                tabList: "bg-default-200/80 dark:bg-default-100/10",
-              }}
-              selectedKey={field.value}
-              onSelectionChange={key => field.onChange(key)}
-            >
-              {MINI_PLAYER_BACKDROPS.map(item => (
-                <Tab key={item.value} title={item.label} />
-              ))}
-            </Tabs>
-          )}
         />
       </div>
     </Form>
