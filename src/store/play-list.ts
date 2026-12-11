@@ -194,18 +194,33 @@ const handlePlayError = (error: any) => {
 const PLAY_DATA_RETRY_DELAY_MS = 1000;
 /** 自动跳过前的停顿，让用户看得到提示 */
 const SKIP_UNPLAYABLE_DELAY_MS = 1500;
-/** 连续这么多首都播不了（多半是断网或登录失效）就停下，避免把整张歌单一路跳完 */
-const MAX_CONSECUTIVE_PLAY_FAILURES = 3;
+/**
+ * 连续这么多首都播不了就停下，避免把整张歌单一路跳完。
+ * 收藏夹里常有连着几个已失效的视频，取 5 而不是 3，减少误停
+ */
+const MAX_CONSECUTIVE_PLAY_FAILURES = 5;
 
-/** 连续播放失败次数：真正开始出声（playing 事件）后清零 */
+/** 连续播放失败次数：真正开始出声（playing 事件）、清空或替换播放列表时清零 */
 let consecutivePlayFailures = 0;
+/** 已经安排了自动跳过的歌曲 id：同一首可能从多条失败路径进来，只算一次 */
+let pendingSkipId: string | undefined;
+
+const resetPlaybackFailureState = () => {
+  consecutivePlayFailures = 0;
+  pendingSkipId = undefined;
+};
 
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /**
- * 取播放数据：结果不可用（为空或抛错）时隔 1 秒再试一次，两次都不行返回 undefined
+ * 取播放数据：结果不可用（为空或抛错）时隔 1 秒再试一次，两次都不行返回 undefined。
+ * 等待期间用户已经切歌（isCancelled 返回 true）就不再发第二次请求
  */
-async function fetchWithRetry<T>(task: () => Promise<T>, isUsable: (result: T) => boolean) {
+async function fetchWithRetry<T>(
+  task: () => Promise<T>,
+  isUsable: (result: T) => boolean,
+  isCancelled: () => boolean = () => false,
+) {
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
       const result = await task();
@@ -213,7 +228,10 @@ async function fetchWithRetry<T>(task: () => Promise<T>, isUsable: (result: T) =
     } catch (error) {
       log.warn(`[play] 获取播放数据失败（第 ${attempt} 次）`, error);
     }
-    if (attempt === 1) await wait(PLAY_DATA_RETRY_DELAY_MS);
+    if (attempt === 1) {
+      await wait(PLAY_DATA_RETRY_DELAY_MS);
+      if (isCancelled()) return undefined;
+    }
   }
 
   return undefined;
@@ -227,6 +245,8 @@ async function fetchWithRetry<T>(task: () => Promise<T>, isUsable: (result: T) =
 const skipUnplayable = (playItem: PlayData | undefined) => {
   const { playId, list, playMode, next } = usePlayList.getState();
   if (!playItem || playId !== playItem.id) return;
+  // 这首已经安排过跳过（另一条失败路径先到了），不重复计数和提示
+  if (pendingSkipId === playItem.id) return;
 
   const title = playItem.pageTitle || playItem.title || "当前歌曲";
   consecutivePlayFailures += 1;
@@ -241,12 +261,14 @@ const skipUnplayable = (playItem: PlayData | undefined) => {
 
   if (consecutivePlayFailures >= MAX_CONSECUTIVE_PLAY_FAILURES) {
     consecutivePlayFailures = 0;
-    toastError(`连续 ${MAX_CONSECUTIVE_PLAY_FAILURES} 首无法播放，已停止，请检查网络或登录状态`);
+    toastError(`连续 ${MAX_CONSECUTIVE_PLAY_FAILURES} 首无法播放，已停止。可能是网络或登录问题，也可能这些视频已失效`);
     return;
   }
 
   toastError(`《${title}》无法播放，已跳到下一首`);
+  pendingSkipId = playItem.id;
   setTimeout(() => {
+    if (pendingSkipId === playItem.id) pendingSkipId = undefined;
     // 等待期间用户可能已经手动切歌
     if (usePlayList.getState().playId === playItem.id) {
       void next();
@@ -468,9 +490,17 @@ const updatePlaybackState = () => {
   }
 };
 
-const playAudioSafely = async () => {
+/**
+ * 播放当前音频。加载失败（NotSupportedError）时先刷新链接重试。
+ * skipOnFailure 只在切歌后自动播放时为 true：刷新也失败就跳到下一首；
+ * 用户手动点播放、stall 恢复等场景保持原样，不自动换歌
+ */
+const playAudioSafely = async ({ skipOnFailure = false }: { skipOnFailure?: boolean } = {}) => {
   // 先记下是哪一首：刷新链接是异步的，期间用户可能切歌，失败时不能把别的歌跳过
   const playItem = usePlayList.getState().getPlayItem?.();
+  const onUnplayable = () => {
+    if (skipOnFailure) skipUnplayable(playItem);
+  };
   try {
     await audio.play();
   } catch (error) {
@@ -482,15 +512,15 @@ const playAudioSafely = async () => {
           return;
         } catch (retryError) {
           if ((retryError as DOMException)?.name === "NotSupportedError") {
-            skipUnplayable(playItem);
+            onUnplayable();
             return;
           }
           handlePlayError(retryError);
           return;
         }
       }
-      // 音频加载失败且刷新链接也拿不到：跳到下一首，不能静默停在这里
-      skipUnplayable(playItem);
+      // 音频加载失败且刷新链接也拿不到：自动切歌时跳到下一首，不能静默停在这里
+      onUnplayable();
       return;
     }
     handlePlayError(error);
@@ -1108,6 +1138,7 @@ export const usePlayList = create<State & Action>()(
           const newList = dedupePlayData(mappedList).kept;
 
           resetRandomPlaybackState();
+          resetPlaybackFailureState();
           set(state => {
             state.list = newList;
             state.playId = newList[0].id;
@@ -1452,6 +1483,7 @@ export const usePlayList = create<State & Action>()(
         },
         clear: () => {
           resetRandomPlaybackState();
+          resetPlaybackFailureState();
           const currentPlayItem = get().getPlayItem?.();
           if (shouldReportPlayRecord(currentPlayItem)) {
             endPlayReport();
@@ -1550,11 +1582,12 @@ async function refreshCurrentAudioSource(): Promise<boolean> {
   return false;
 }
 
+/** 切歌后加载新链接并播放；这里的播放失败会自动跳到下一首 */
 function resetAudioAndPlay(url: string) {
   audio.src = url;
   audio.currentTime = 0;
   audio.load();
-  void playAudioSafely();
+  void playAudioSafely({ skipOnFailure: true });
 }
 
 // 切换歌曲时，更新当前播放的歌曲信息
@@ -1619,6 +1652,7 @@ async function loadAndPlay(playItem: PlayData | undefined) {
     const mvPlayData = await fetchWithRetry(
       () => getDashUrl(bvid, cid),
       data => Boolean(data?.audioUrl),
+      isStale,
     );
     if (isStale()) return;
     if (!mvPlayData?.audioUrl) {
@@ -1651,6 +1685,7 @@ async function loadAndPlay(playItem: PlayData | undefined) {
     const mvData = await fetchWithRetry(
       () => getMVData(bvid),
       data => Boolean(data?.[0]?.cid),
+      isStale,
     );
     if (isStale()) return;
     const [firstMV, ...restMV] = mvData ?? [];
@@ -1664,6 +1699,7 @@ async function loadAndPlay(playItem: PlayData | undefined) {
     const mvPlayData = await fetchWithRetry(
       () => getDashUrl(bvid, firstCid),
       data => Boolean(data?.audioUrl),
+      isStale,
     );
     if (isStale()) return;
     if (!mvPlayData?.audioUrl) {
@@ -1704,6 +1740,7 @@ async function loadAndPlay(playItem: PlayData | undefined) {
     const musicPlayData = await fetchWithRetry(
       () => getAudioUrl(sid),
       data => Boolean(data?.audioUrl),
+      isStale,
     );
     if (isStale()) return;
     if (!musicPlayData?.audioUrl) {

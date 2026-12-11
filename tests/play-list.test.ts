@@ -682,15 +682,32 @@ describe("切歌时拿不到播放链接", () => {
     expect(usePlayList.getState().playId).toBe("b");
   });
 
-  test("连续 3 首都播不了就停下，不会把整张歌单跳完", async () => {
+  test("连续 5 首都播不了就停下，不会把整张歌单跳完", async () => {
     const { getDashUrl } = await import("@/common/utils/audio");
     vi.mocked(getDashUrl).mockResolvedValue({ isLossless: false } as any);
 
-    switchTo([mvItem("a"), mvItem("b"), mvItem("c"), mvItem("d"), mvItem("e")], "a");
-    await vi.advanceTimersByTimeAsync(20000);
+    switchTo(
+      ["a", "b", "c", "d", "e", "f", "g"].map(id => mvItem(id)),
+      "a",
+    );
+    await vi.advanceTimersByTimeAsync(30000);
 
+    expect(usePlayList.getState().playId).toBe("e");
+    expect(await toastTitles()).toContain("连续 5 首无法播放，已停止。可能是网络或登录问题，也可能这些视频已失效");
+  });
+
+  test("等待重试期间用户切了歌，就不再发第二次请求", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    vi.mocked(getDashUrl).mockResolvedValueOnce({ isLossless: false } as any);
+
+    switchTo([mvItem("a"), mvItem("b"), mvItem("c")], "a");
+    await vi.advanceTimersByTimeAsync(10);
+    usePlayList.setState({ playId: "c" });
+    await vi.advanceTimersByTimeAsync(3000);
+
+    // a 第一次失败 + c 成功 = 2 次；不应再为 a 发第二次请求
+    expect(vi.mocked(getDashUrl).mock.calls.map(call => call[0])).toEqual(["BV_a", "BV_c"]);
     expect(usePlayList.getState().playId).toBe("c");
-    expect(await toastTitles()).toContain("连续 3 首无法播放，已停止，请检查网络或登录状态");
   });
 
   test("顺序播放的最后一首播不了：只提示，不绕回第一首", async () => {
