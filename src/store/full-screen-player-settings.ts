@@ -6,6 +6,8 @@ export interface FullScreenPlayerSettingsState {
   showSpectrum: boolean;
   showCover: boolean;
   showBlurredBackground: boolean;
+  /** 背景压暗 0~100，未设置表示按封面亮度自动决定 */
+  backgroundDim?: number;
   backgroundColor?: string;
   spectrumColor?: string;
   lyricsColor?: string;
@@ -41,6 +43,7 @@ export const useFullScreenPlayerSettings = create<FullScreenPlayerSettingsState 
         showSpectrum: state.showSpectrum,
         showCover: state.showCover,
         showBlurredBackground: state.showBlurredBackground,
+        backgroundDim: state.backgroundDim,
         backgroundColor: state.backgroundColor,
         spectrumColor: state.spectrumColor,
         lyricsColor: state.lyricsColor,

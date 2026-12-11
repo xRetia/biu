@@ -42,18 +42,27 @@ const FullScreenPlayer = () => {
   );
   const primaryColor = useSettings(s => s.primaryColor);
   const themeMode = useSettings(s => s.themeMode);
-  const { showLyrics, showSpectrum, showCover, showBlurredBackground, backgroundColor, spectrumColor, lyricsColor } =
-    useFullScreenPlayerSettings(
-      useShallow(s => ({
-        showLyrics: s.showLyrics,
-        showSpectrum: s.showSpectrum,
-        showCover: s.showCover,
-        showBlurredBackground: s.showBlurredBackground,
-        backgroundColor: s.backgroundColor,
-        spectrumColor: s.spectrumColor,
-        lyricsColor: s.lyricsColor,
-      })),
-    );
+  const {
+    showLyrics,
+    showSpectrum,
+    showCover,
+    showBlurredBackground,
+    backgroundDim,
+    backgroundColor,
+    spectrumColor,
+    lyricsColor,
+  } = useFullScreenPlayerSettings(
+    useShallow(s => ({
+      showLyrics: s.showLyrics,
+      showSpectrum: s.showSpectrum,
+      showCover: s.showCover,
+      showBlurredBackground: s.showBlurredBackground,
+      backgroundDim: s.backgroundDim,
+      backgroundColor: s.backgroundColor,
+      spectrumColor: s.spectrumColor,
+      lyricsColor: s.lyricsColor,
+    })),
+  );
   const playItem = list.find(item => item.id === playId);
   const isLocal = playItem?.source === "local";
 
@@ -197,10 +206,12 @@ const FullScreenPlayer = () => {
   };
 
   const coverSrc = playItem?.pageCover || playItem?.cover;
-  const { effectsProfile, bgLayerA, bgLayerB, activeBgLayer, cssVars, blurredCover } = useGlassmorphism(
+  const { effectsProfile, bgLayerA, bgLayerB, activeBgLayer, cssVars, blurredCover, overlayAlpha } = useGlassmorphism(
     coverSrc,
     primaryColor,
     isOpen,
+    // 没手动调过压暗值就传 undefined，由 glassmorphism 按封面亮度自适应
+    backgroundDim === undefined ? undefined : backgroundDim / 100,
   );
   /** 换歌交叉淡入时两层各自对应一张预先糊好的小图，渲染路径里没有 filter: blur */
   const blurredA = blurredCover(bgLayerA.coverSrc);
@@ -585,7 +596,7 @@ const FullScreenPlayer = () => {
                     </IconButton>
                   </ModalHeader>
                   <ModalBody>
-                    <FullScreenPlayerSettingsPanel />
+                    <FullScreenPlayerSettingsPanel autoDim={overlayAlpha} />
                   </ModalBody>
                 </ModalContent>
               </Modal>
