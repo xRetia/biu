@@ -242,7 +242,16 @@ function buildGradientBackground(glowRgb: Rgb, overlayAlpha: number) {
   return `linear-gradient(${tint}, ${tint}) rgb(0 0 0 / ${overlayAlpha})`;
 }
 
-export function useGlassmorphism(coverSrc: string | undefined, fallbackHex: string, enabled: boolean = true) {
+/**
+ * 背景压暗比例：用户在设置里手动调过时用手动值，没调过则按封面亮度自适应。
+ * 传入 0~1 之外的值会被 clamp，避免滑杆拖出界外把背景至于全黑。
+ */
+export function useGlassmorphism(
+  coverSrc: string | undefined,
+  fallbackHex: string,
+  enabled: boolean = true,
+  manualDim?: number | null,
+) {
   const [coverSample, setCoverSample] = useState<{ rgb: Rgb; luminance: number } | null>(null);
 
   useEffect(() => {
@@ -299,12 +308,15 @@ export function useGlassmorphism(coverSrc: string | undefined, fallbackHex: stri
 
   const glowL = useMemo(() => getRelativeLuminance(glowRgb), [glowRgb]);
   const glassAlpha = glowL > 0.65 ? 0.24 : 0.34;
-  // 黑色压暗层的透明度由封面亮度决定：糊图越亮压得越重，白字才读得清；
-  // 暗封面少压保住构图，亮封面压到白字对比约 3.5:1 以上（大字号歌词的可读线）
+  // 默认按封面亮度自适应：糊图越亮压得越重，白字才读得清（暗封面少压保住构图）；
+  // 用户在设置里拿滑杆定死之后，就不再跟着封面跑。
   const overlayAlpha = useMemo(() => {
+    if (manualDim !== undefined && manualDim !== null && Number.isFinite(manualDim)) {
+      return clamp01(manualDim);
+    }
     const luminance = coverSample?.luminance ?? 0.45;
     return 0.5 + clamp01((luminance - 0.3) / 0.55) * 0.24;
-  }, [coverSample]);
+  }, [coverSample, manualDim]);
 
   const gradientBackground = useMemo(() => buildGradientBackground(glowRgb, overlayAlpha), [glowRgb, overlayAlpha]);
 

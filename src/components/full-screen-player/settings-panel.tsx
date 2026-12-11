@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 
-import { Switch } from "@heroui/react";
+import { Slider, Switch } from "@heroui/react";
 import { useShallow } from "zustand/shallow";
 
 import { isHex } from "@/common/utils/color";
@@ -9,7 +9,12 @@ import ColorPicker from "@/components/color-picker";
 import { useFullScreenPlayerSettings } from "@/store/full-screen-player-settings";
 import { usePlayList } from "@/store/play-list";
 
-const FullScreenPlayerSettingsPanel = () => {
+interface FullScreenPlayerSettingsPanelProps {
+  /** 封面亮度算出的自动压暗值（0~1）：「自动」模式下展示滑杆位置 */
+  autoDim?: number;
+}
+
+const FullScreenPlayerSettingsPanel = ({ autoDim = 0.6 }: FullScreenPlayerSettingsPanelProps) => {
   const { playId, list } = usePlayList(
     useShallow(state => ({
       playId: state.playId,
@@ -23,6 +28,7 @@ const FullScreenPlayerSettingsPanel = () => {
     showSpectrum,
     showCover,
     showBlurredBackground,
+    backgroundDim,
     backgroundColor,
     spectrumColor,
     lyricsColor,
@@ -33,6 +39,7 @@ const FullScreenPlayerSettingsPanel = () => {
       showSpectrum: s.showSpectrum,
       showCover: s.showCover,
       showBlurredBackground: s.showBlurredBackground,
+      backgroundDim: s.backgroundDim,
       backgroundColor: s.backgroundColor,
       spectrumColor: s.spectrumColor,
       lyricsColor: s.lyricsColor,
@@ -46,6 +53,7 @@ const FullScreenPlayerSettingsPanel = () => {
       showSpectrum,
       showCover,
       showBlurredBackground,
+      backgroundDim,
       backgroundColor,
       spectrumColor,
       lyricsColor,
@@ -62,6 +70,7 @@ const FullScreenPlayerSettingsPanel = () => {
     setValue("showSpectrum", showSpectrum);
     setValue("showCover", showCover);
     setValue("showBlurredBackground", showBlurredBackground);
+    setValue("backgroundDim", backgroundDim);
     setValue("backgroundColor", backgroundColor);
     setValue("spectrumColor", spectrumColor);
     setValue("lyricsColor", lyricsColor);
@@ -71,6 +80,7 @@ const FullScreenPlayerSettingsPanel = () => {
     showSpectrum,
     showCover,
     showBlurredBackground,
+    backgroundDim,
     backgroundColor,
     spectrumColor,
     lyricsColor,
@@ -85,9 +95,17 @@ const FullScreenPlayerSettingsPanel = () => {
       showSpectrum: values.showSpectrum,
       showCover: values.showCover,
       showBlurredBackground: values.showBlurredBackground,
+      backgroundDim: values.backgroundDim,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [values?.showLyrics, values?.showSpectrum, values?.showCover, values?.showBlurredBackground, update]);
+  }, [
+    values?.showLyrics,
+    values?.showSpectrum,
+    values?.showCover,
+    values?.showBlurredBackground,
+    values?.backgroundDim,
+    update,
+  ]);
 
   useEffect(() => {
     if (!values || typeof values !== "object") return;
@@ -231,6 +249,44 @@ const FullScreenPlayerSettingsPanel = () => {
             />
           )}
         </div>
+        {values?.showBlurredBackground && (
+          <div className="col-span-2 mt-1.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-medium text-white/90 select-none">背景压暗</span>
+              <span className="text-small text-white/55 tabular-nums">
+                {values.backgroundDim === undefined
+                  ? `自动 ${Math.round(autoDim * 100)}%`
+                  : `${Math.round(values.backgroundDim)}%`}
+              </span>
+            </div>
+            <Controller
+              control={control}
+              name="backgroundDim"
+              render={({ field }) => (
+                <Slider
+                  showTooltip={false}
+                  size="sm"
+                  minValue={0}
+                  maxValue={100}
+                  step={1}
+                  value={field.value ?? Math.round(autoDim * 100)}
+                  onChange={value => field.onChange(value ?? 0)}
+                  aria-label="背景压暗"
+                  classNames={{ thumb: "after:hidden" }}
+                />
+              )}
+            />
+            {values?.backgroundDim !== undefined && (
+              <button
+                type="button"
+                className="text-small w-fit text-white/55 transition-colors hover:text-white/80"
+                onClick={() => setValue("backgroundDim", undefined)}
+              >
+                跟随封面亮度
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
