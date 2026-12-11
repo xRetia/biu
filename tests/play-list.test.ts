@@ -1,4 +1,4 @@
-import { describe, expect, test, beforeEach, vi } from "vitest";
+import { afterEach, describe, expect, test, beforeEach, vi } from "vitest";
 
 import { PlayMode } from "@/common/constants/audio";
 import { usePlayList } from "@/store/play-list";
@@ -153,8 +153,11 @@ describe("play-list store", () => {
     const id = usePlayList.getState().playId as string;
     expect(typeof id).toBe("string");
     const audio = s.getAudio();
-    expect(audio.src).toContain("audio.test");
-    expect(navigator.mediaSession.playbackState).toBe("playing");
+    // 播放链接是切歌后异步获取的，等它就绪再断言，不依赖具体经过几次微任务
+    await vi.waitFor(() => {
+      expect(audio.src).toContain("audio.test");
+      expect(navigator.mediaSession.playbackState).toBe("playing");
+    });
   });
 
   test("playList sets list and next/prev in sequence", async () => {
@@ -614,5 +617,105 @@ describe("play-list store", () => {
 
     await s.addToNext({ type: "mv", bvid: "BV_fail", title: "fail" });
     expect(usePlayList.getState().list.length).toBe(1);
+  });
+});
+
+describe("切歌时拿不到播放链接", () => {
+  const mvItem = (id: string, extra: Record<string, unknown> = {}) =>
+    ({ id, type: "mv", bvid: `BV_${id}`, cid: `cid_${id}`, title: id, ...extra }) as any;
+
+  const toastTitles = async () => {
+    const { addToast } = await import("@heroui/react");
+    return vi.mocked(addToast).mock.calls.map(call => (call[0] as { title?: string }).title);
+  };
+
+  /** 先把 playId 设成列表外的值，再切到 target，触发一次真正的切歌 */
+  const switchTo = (list: any[], target: string, playMode = PlayMode.Loop) => {
+    usePlayList.setState({ list, playId: undefined, nextId: undefined, playMode });
+    usePlayList.setState({ playId: target });
+  };
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    await usePlayList.getState().init();
+    usePlayList.getState().getAudio().pause();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("第一次失败后重试成功就正常播放，不跳歌", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    vi.mocked(getDashUrl).mockResolvedValueOnce({ isLossless: false } as any);
+
+    switchTo([mvItem("a"), mvItem("b")], "a");
+    await vi.advanceTimersByTimeAsync(1100);
+
+    expect(getDashUrl).toHaveBeenCalledTimes(2);
+    expect(usePlayList.getState().playId).toBe("a");
+    expect(usePlayList.getState().getAudio().src).toContain("video.test");
+  });
+
+  test("重试后仍拿不到链接：提示并自动跳到下一首", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    vi.mocked(getDashUrl)
+      .mockResolvedValueOnce({ isLossless: false } as any)
+      .mockResolvedValueOnce({ isLossless: false } as any);
+
+    switchTo([mvItem("a"), mvItem("b")], "a");
+    await vi.advanceTimersByTimeAsync(1100 + 1600);
+
+    expect(usePlayList.getState().playId).toBe("b");
+    expect(await toastTitles()).toContain("《a》无法播放，已跳到下一首");
+  });
+
+  test("获取分集信息抛错（网络中断）也会跳过，不会静默停住", async () => {
+    const { getWebInterfaceView } = await import("@/service/web-interface-view");
+    vi.mocked(getWebInterfaceView)
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockRejectedValueOnce(new Error("network down"));
+
+    switchTo([{ id: "bare", type: "mv", bvid: "BV_bare", title: "bare" } as any, mvItem("b")], "bare");
+    await vi.advanceTimersByTimeAsync(1100 + 1600);
+
+    expect(usePlayList.getState().playId).toBe("b");
+  });
+
+  test("连续 3 首都播不了就停下，不会把整张歌单跳完", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    vi.mocked(getDashUrl).mockResolvedValue({ isLossless: false } as any);
+
+    switchTo([mvItem("a"), mvItem("b"), mvItem("c"), mvItem("d"), mvItem("e")], "a");
+    await vi.advanceTimersByTimeAsync(20000);
+
+    expect(usePlayList.getState().playId).toBe("c");
+    expect(await toastTitles()).toContain("连续 3 首无法播放，已停止，请检查网络或登录状态");
+  });
+
+  test("顺序播放的最后一首播不了：只提示，不绕回第一首", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    vi.mocked(getDashUrl).mockResolvedValue({ isLossless: false } as any);
+
+    switchTo([mvItem("a"), mvItem("b")], "b", PlayMode.Sequence);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(usePlayList.getState().playId).toBe("b");
+    expect(await toastTitles()).toContain("《b》无法播放");
+  });
+
+  test("等待跳过期间用户手动切了歌，就不再跳", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    vi.mocked(getDashUrl)
+      .mockResolvedValueOnce({ isLossless: false } as any)
+      .mockResolvedValueOnce({ isLossless: false } as any);
+
+    switchTo([mvItem("a"), mvItem("b"), mvItem("c")], "a");
+    await vi.advanceTimersByTimeAsync(1100);
+    // 「已跳到下一首」提示出来后、真正跳之前，用户点了 c
+    usePlayList.setState({ playId: "c" });
+    await vi.advanceTimersByTimeAsync(3000);
+
+    expect(usePlayList.getState().playId).toBe("c");
   });
 });
