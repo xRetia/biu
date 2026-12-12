@@ -36,7 +36,6 @@ export interface MiniPlayerMessageFromMini {
 
 /** 悬浮窗渲染需要的设置（主窗口是唯一写入方，小窗只读 + 收推送） */
 export interface MiniPlayerViewSettings {
-  backdrop: MiniPlayerBackdrop;
   marquee: boolean;
 }
 
@@ -50,22 +49,6 @@ export interface MiniPlayerMessageFromMain {
 
 export interface MiniPlayerMainSyncState {
   isBroadcasting: boolean;
-}
-
-/** 悬浮窗底板：数组顺序即设置页 Tab 顺序；模式只由主窗口设置页决定，小窗跟随 */
-export const MINI_PLAYER_BACKDROPS: { value: MiniPlayerBackdrop; label: string }[] = [
-  { value: "acrylic", label: "系统亚克力" },
-  { value: "light", label: "纯色浅" },
-  { value: "dark", label: "纯色深" },
-];
-
-/**
- * 兼容旧值：底板一度是「自己抓桌面做假模糊」的 blur，
- * 现在模糊由 DWM 材质承担，持久化的 blur 一律按 acrylic 处理，否则查不到对应样式。
- */
-export function normalizeMiniPlayerBackdrop(value: unknown): MiniPlayerBackdrop {
-  if (value === "blur") return "acrylic";
-  return MINI_PLAYER_BACKDROPS.some(item => item.value === value) ? (value as MiniPlayerBackdrop) : "acrylic";
 }
 
 let bc: BroadcastChannel | null = null;
@@ -110,7 +93,7 @@ function postMainState(channel: BroadcastChannel) {
 }
 
 function pickMiniPlayerView(state: AppSettings): MiniPlayerViewSettings {
-  return { backdrop: normalizeMiniPlayerBackdrop(state.miniPlayerBackdrop), marquee: state.marqueeEnabled };
+  return { marquee: state.marqueeEnabled };
 }
 
 function postViewSettings(channel: BroadcastChannel) {

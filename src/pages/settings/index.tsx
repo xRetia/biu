@@ -11,6 +11,7 @@ import { useSettings } from "@/store/settings";
 
 import { DesktopLyricsSettingsTab } from "./desktop-lyrics-settings";
 import MenuSettings from "./menu-settings";
+import { PlaybackSettingsTab } from "./playback-settings";
 import ProxySettings from "./proxy-settings";
 import ShortcutSettingsPage from "./shortcut-settings";
 import { SystemSettingsTab } from "./system-settings";
@@ -45,7 +46,6 @@ const useSystemSettingsForm = () => {
     desktopLyricsActiveColor,
     desktopLyricsLineMode,
     desktopLyricsWidth,
-    miniPlayerBackdrop,
   } = useSettings(
     useShallow(s => ({
       fontFamily: s.fontFamily,
@@ -75,7 +75,6 @@ const useSystemSettingsForm = () => {
       desktopLyricsActiveColor: s.desktopLyricsActiveColor,
       desktopLyricsLineMode: s.desktopLyricsLineMode,
       desktopLyricsWidth: s.desktopLyricsWidth,
-      miniPlayerBackdrop: s.miniPlayerBackdrop,
     })),
   );
   const updateSettings = useSettings(s => s.update);
@@ -121,7 +120,6 @@ const useSystemSettingsForm = () => {
       desktopLyricsActiveColor,
       desktopLyricsLineMode,
       desktopLyricsWidth,
-      miniPlayerBackdrop,
     },
   });
 
@@ -169,6 +167,9 @@ const SettingsPage = () => {
           >
             <Tab key="system" title="常规设置">
               <SystemSettingsTab {...system} />
+            </Tab>
+            <Tab key="playback" title="播放">
+              <PlaybackSettingsTab audioQuality={system.audioQuality} control={system.control} />
             </Tab>
             <Tab key="desktopLyrics" title="桌面歌词">
               <DesktopLyricsSettingsTab control={system.control} />

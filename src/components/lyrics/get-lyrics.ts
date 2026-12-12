@@ -15,6 +15,7 @@ import {
   type SearchQuery,
   stageOfQuery,
 } from "./lyric-match";
+import { getSubtitleTrackUrl, pickAutoSubtitleTrack } from "./subtitle-tracks";
 
 const timeTagPattern = /\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
 const cjkPattern = /[\u2E80-\u9FFF\uF900-\uFAFF]/g;
@@ -226,7 +227,7 @@ function isMusicStatement(text: string) {
   return MUSIC_STATEMENT_MARKERS.some(word => lower.includes(stripDiacritics(word).toLowerCase()));
 }
 
-interface BiliSubtitleLine {
+export interface BiliSubtitleLine {
   content?: string;
   from?: number;
   to?: number;
@@ -646,10 +647,33 @@ async function finalizeLyrics(
   return { lyrics: picked.parsed, tLyrics };
 }
 
+/**
+ * B 站字幕 body 转歌词行：去掉音乐占位行和首尾的音乐符号，按时间排序
+ */
+export function biliSubtitleBodyToLines(body: BiliSubtitleLine[] | undefined): LyricLine[] {
+  return (
+    (body ?? [])
+      // 音乐段即使没超过 40%，也不应该作为歌词行显示
+      .filter(item => !isMusicLine(item))
+      .map(item => {
+        const raw = item.content ?? "";
+        const cleaned = raw.replace(/^[♪♫♬♩]+|[♪♫♬♩]+$/gu, "").trim();
+        return {
+          time: Math.max(0, Math.round((item.from ?? 0) * 1000)),
+          text: cleaned,
+        };
+      })
+      .filter(item => item.text)
+      .toSorted((a, b) => a.time - b.time)
+  );
+}
+
 export async function getLyricsByBili(params: WebPlayerParams) {
   const res = await getWebPlayerInfo(params);
-  const subTitleUrl =
-    res?.data?.subtitle?.subtitles?.[0]?.subtitle_url || res?.data?.subtitle?.subtitles?.[0]?.subtitle_url_v2;
+  // 不能直接取第一条：同一稿件常有多条 AI 字幕（识别原文 + 各语言机翻），
+  // 优先 UP 主上传的字幕，其次 AI 识别原文，不用 AI 机翻
+  const track = pickAutoSubtitleTrack(res?.data?.subtitle?.subtitles);
+  const subTitleUrl = track ? getSubtitleTrackUrl(track) : "";
 
   if (subTitleUrl) {
     const getLyricsRes = await getLyric(subTitleUrl);
@@ -663,19 +687,7 @@ export async function getLyricsByBili(params: WebPlayerParams) {
       return null;
     }
 
-    const lines = body
-      // 音乐段即使没超过 40%，也不应该作为歌词行显示
-      .filter(item => !isMusicLine(item))
-      .map(item => {
-        const raw = item.content ?? "";
-        const cleaned = raw.replace(/^[♪♫♬♩]+|[♪♫♬♩]+$/gu, "").trim();
-        return {
-          time: Math.max(0, Math.round((item.from ?? 0) * 1000)),
-          text: cleaned,
-        };
-      })
-      .filter(item => item.text)
-      .toSorted((a, b) => a.time - b.time);
+    const lines = biliSubtitleBodyToLines(body);
 
     return lines.length ? lines : null;
   }

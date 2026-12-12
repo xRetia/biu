@@ -1,7 +1,15 @@
+import type { ChangeEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button, Input, Modal, ModalBody, ModalContent, ModalHeader, Tab, Tabs, addToast } from "@heroui/react";
 
+import { serializeLrcToText } from "@/components/lyrics/get-lyrics";
+import {
+  LYRIC_FILE_ACCEPT,
+  MAX_LYRIC_FILE_BYTES,
+  decodeLyricFile,
+  parseLyricFile,
+} from "@/components/lyrics/lyric-file";
 import { usePlayList } from "@/store/play-list";
 import { StoreNameMap } from "@shared/store";
 
@@ -9,9 +17,12 @@ import type { AdoptLyricsHandler } from "./netease-tab";
 
 import LrclibTab from "./lrclib-tab";
 import NeteaseTab from "./netease-tab";
+import SubtitleTab from "./subtitle-tab";
 
 const NETEASE_TYPE_SONG = 1;
 const DEFAULT_LIMIT = 20;
+
+type LyricsSearchTab = "netease" | "lrclib" | "subtitle";
 
 interface Props {
   isOpen: boolean;
@@ -23,12 +34,13 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
   const playId = usePlayList(state => state.playId);
   const getPlayItem = usePlayList(state => state.getPlayItem);
   const [keyword, setKeyword] = useState("");
-  const [activeTab, setActiveTab] = useState<"netease" | "lrclib">("netease");
+  const [activeTab, setActiveTab] = useState<LyricsSearchTab>("netease");
   const [neteaseSongs, setNeteaseSongs] = useState<NeteaseSong[]>([]);
   const [lrclibSongs, setLrclibSongs] = useState<SearchSongByLrclibResponse[]>([]);
   const [neteaseLoading, setNeteaseLoading] = useState(false);
   const [lrclibLoading, setLrclibLoading] = useState(false);
   const keywordRef = useRef("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const resetState = useCallback(() => {
     setKeyword("");
@@ -54,7 +66,10 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
   }, [keyword]);
 
   const handleSubmit = useCallback(
-    async (tab: "netease" | "lrclib" = activeTab) => {
+    async (tab: LyricsSearchTab = activeTab) => {
+      // 视频字幕标签页按当前稿件自动加载，不走关键词搜索
+      if (tab === "subtitle") return;
+
       const query = keywordRef.current.trim();
       if (query === "") return;
 
@@ -132,6 +147,42 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
     [getPlayItem, onLyricsAdopted],
   );
 
+  const handleImportFile = useCallback(
+    async (event: ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      // 清空选择，同一个文件改完后还能再次导入
+      event.target.value = "";
+      if (!file) return;
+
+      if (file.size > MAX_LYRIC_FILE_BYTES) {
+        addToast({ title: "文件过大，请选择 LRC 或 SRT 歌词文件", color: "warning" });
+        return;
+      }
+
+      // 记下选文件时的歌曲，读文件期间切了歌就不导入，避免写到下一首的缓存里
+      const targetId = getPlayItem()?.id;
+
+      try {
+        const lines = parseLyricFile(file.name, decodeLyricFile(await file.arrayBuffer()));
+        if (!lines.length) {
+          addToast({ title: "没有解析到带时间的歌词行", description: "支持 LRC、SRT、VTT 格式", color: "warning" });
+          return;
+        }
+
+        if (getPlayItem()?.id !== targetId) {
+          addToast({ title: "歌曲已切换，未导入歌词", color: "warning" });
+          return;
+        }
+
+        const ok = await handleAdoptLyrics(serializeLrcToText(lines));
+        if (ok) addToast({ title: `已导入 ${lines.length} 行歌词`, color: "success" });
+      } catch {
+        addToast({ title: "读取歌词文件失败", color: "danger" });
+      }
+    },
+    [getPlayItem, handleAdoptLyrics],
+  );
+
   const handleOpenChange = useCallback(
     (open: boolean) => {
       onOpenChange(open);
@@ -147,23 +198,38 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
       <ModalContent>
         <ModalHeader className="flex flex-col gap-1">搜索歌词</ModalHeader>
         <ModalBody className="pb-6">
-          <div className="flex gap-2">
-            <Input
-              value={keyword}
-              onValueChange={setKeyword}
-              placeholder="请输入歌曲或歌手名称"
-              onKeyDown={e => {
-                if (e.key === "Enter") handleSubmit(activeTab);
-              }}
-            />
-            <Button color="primary" onPress={() => handleSubmit(activeTab)}>
-              搜索
+          <div className="flex justify-end gap-2">
+            {/* 视频字幕按当前稿件自动列出，不需要关键词搜索 */}
+            {activeTab !== "subtitle" && (
+              <>
+                <Input
+                  value={keyword}
+                  onValueChange={setKeyword}
+                  placeholder="请输入歌曲或歌手名称"
+                  onKeyDown={e => {
+                    if (e.key === "Enter") handleSubmit(activeTab);
+                  }}
+                />
+                <Button color="primary" onPress={() => handleSubmit(activeTab)}>
+                  搜索
+                </Button>
+              </>
+            )}
+            <Button variant="flat" onPress={() => fileInputRef.current?.click()}>
+              导入文件
             </Button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={LYRIC_FILE_ACCEPT}
+              className="hidden"
+              onChange={handleImportFile}
+            />
           </div>
           <Tabs
             selectedKey={activeTab}
             onSelectionChange={key => {
-              const nextTab = key as "netease" | "lrclib";
+              const nextTab = key as LyricsSearchTab;
               setActiveTab(nextTab);
               setNeteaseLoading(false);
               setLrclibLoading(false);
@@ -176,12 +242,15 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
           >
             <Tab key="netease" title="网易云" />
             <Tab key="lrclib" title="LrcLib" />
+            <Tab key="subtitle" title="视频字幕" />
           </Tabs>
-          {activeTab === "netease" ? (
+          {activeTab === "netease" && (
             <NeteaseTab songs={neteaseSongs} loading={neteaseLoading} onAdoptLyrics={handleAdoptLyrics} />
-          ) : (
+          )}
+          {activeTab === "lrclib" && (
             <LrclibTab songs={lrclibSongs} loading={lrclibLoading} onAdoptLyrics={handleAdoptLyrics} />
           )}
+          {activeTab === "subtitle" && <SubtitleTab onAdoptLyrics={handleAdoptLyrics} />}
         </ModalBody>
       </ModalContent>
     </Modal>
