@@ -15,6 +15,7 @@ vi.mock("@/common/utils/audio", () => ({
     videoUrl: "https://video.test/v.mp4",
     isLossless: false,
   })),
+  isAudioSourceSupported: vi.fn(item => !item.isDolby),
   isUrlValid: vi.fn(url => typeof url === "string" && url.length > 0),
 }));
 
@@ -193,7 +194,7 @@ describe("play-list store", () => {
     const s = usePlayList.getState();
     usePlayList.setState({
       list: [
-        { id: "a", type: "audio", sid: 1, title: "a1" },
+        { id: "a", type: "audio", sid: 1, title: "a1", audioUrl: "https://audio.test/a.mp3" },
         { id: "b", type: "audio", sid: 2, title: "a2" },
         { id: "c", type: "audio", sid: 1, title: "a1 duplicate" },
       ],
@@ -201,8 +202,10 @@ describe("play-list store", () => {
       nextId: "c",
     });
 
+    const play = vi.spyOn(s.getAudio(), "play");
     await s.init();
 
+    expect(play).not.toHaveBeenCalled();
     expect(usePlayList.getState().list).toHaveLength(2);
     expect(usePlayList.getState().playId).toBe("a");
     expect(usePlayList.getState().nextId).toBeUndefined();
@@ -642,7 +645,208 @@ describe("切歌时拿不到播放链接", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  const sources = {
+    audioUrl: "https://main.test/lossless",
+    isLossless: true,
+    fallbackSources: [
+      { audioUrl: "https://backup.test/lossless", isLossless: true },
+      { audioUrl: "https://main.test/aac", isLossless: false },
+    ],
+  };
+
+  test("缓存中的杜比音轨不受支持时，直接重新取同一首的兼容源", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    switchTo([mvItem("a", { isDolby: true, audioUrl: "https://bad.test/ec3" }), mvItem("b")], "a");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getDashUrl).toHaveBeenCalledTimes(1);
+    expect(usePlayList.getState().getAudio().src).toContain("video.test");
+    expect(usePlayList.getState().getPlayItem()?.isDolby).toBeFalsy();
+  });
+
+  test("实际解码失败先试备用 CDN，再换 AAC，成功后只缓存可播源", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    vi.mocked(getDashUrl).mockResolvedValueOnce(sources);
+    const player = usePlayList.getState().getAudio();
+    const tried: string[] = [];
+    const fail = async () => {
+      tried.push(player.src);
+      throw new DOMException("unsupported", "NotSupportedError");
+    };
+    vi.spyOn(player, "play").mockImplementationOnce(fail).mockImplementationOnce(fail);
+    switchTo([mvItem("a"), mvItem("b")], "a");
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(tried).toEqual([sources.audioUrl, sources.fallbackSources[0].audioUrl]);
+    expect(player.src).toBe(sources.fallbackSources[1].audioUrl);
+    expect(getDashUrl).toHaveBeenCalledTimes(1);
+    expect(usePlayList.getState().getPlayItem()).toMatchObject({ id: "a", audioUrl: player.src, isLossless: false });
+    expect(await toastTitles()).toEqual([]);
+  });
+
+  test("高码率 AAC 主备均失败后，尝试同一首的低码率 AAC", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    vi.mocked(getDashUrl).mockResolvedValueOnce({
+      audioUrl: "https://main.test/high",
+      isLossless: false,
+      fallbackSources: [
+        { audioUrl: "https://backup.test/high", isLossless: false },
+        { audioUrl: "https://main.test/low", isLossless: false },
+      ],
+    });
+    const player = usePlayList.getState().getAudio();
+    const fail = new DOMException("HTTP 403", "NotSupportedError");
+    vi.spyOn(player, "play").mockRejectedValueOnce(fail).mockRejectedValueOnce(fail);
+    switchTo([mvItem("a"), mvItem("b")], "a");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(player.src).toBe("https://main.test/low");
+    expect(usePlayList.getState().playId).toBe("a");
+    expect(await toastTitles()).toEqual([]);
+  });
+
+  test.each([NaN, 123])("0:00 起播无响应，时长为 %s 时也能切换备用地址", async duration => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    vi.mocked(getDashUrl).mockResolvedValueOnce(sources);
+    const player = usePlayList.getState().getAudio();
+    vi.spyOn(player, "play").mockImplementationOnce(() => {
+      Object.assign(player, { paused: false, duration });
+      return new Promise(() => {});
+    });
+    switchTo([mvItem("a"), mvItem("b")], "a");
+    await vi.advanceTimersByTimeAsync(8100);
+    expect(player.src).toBe(sources.fallbackSources[0].audioUrl);
+    expect(getDashUrl).toHaveBeenCalledTimes(1);
+    expect(usePlayList.getState().playId).toBe("a");
+  });
+
+  test("暂停取消起播超时，不换源、不切歌", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    vi.mocked(getDashUrl).mockResolvedValueOnce(sources);
+    const player = usePlayList.getState().getAudio();
+    const play = vi.spyOn(player, "play").mockImplementationOnce(() => {
+      Object.assign(player, { paused: false });
+      return new Promise(() => {});
+    });
+    switchTo([mvItem("a"), mvItem("b")], "a");
+    await vi.advanceTimersByTimeAsync(20);
+    await usePlayList.getState().togglePlay();
+    await vi.advanceTimersByTimeAsync(12000);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(player.paused).toBe(true);
+    expect(usePlayList.getState().playId).toBe("a");
+  });
+
+  test("旧播放请求在 A → B → A 之后返回，不能覆盖新请求", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    const slow = Promise.withResolvers<typeof sources>();
+    vi.mocked(getDashUrl).mockReturnValueOnce(slow.promise);
+    switchTo([mvItem("a"), mvItem("b")], "a");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getDashUrl).toHaveBeenCalledTimes(1);
+    usePlayList.setState({ playId: "b" });
+    usePlayList.setState({ playId: "a" });
+    await vi.advanceTimersByTimeAsync(10);
+    slow.resolve(sources);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(usePlayList.getState().getAudio().src).toContain("video.test");
+    expect(usePlayList.getState().getPlayItem()?.audioUrl).toContain("video.test");
+  });
+
+  test("分集展开和手动选已有歌曲分别只起播一次", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    const play = vi.spyOn(usePlayList.getState().getAudio(), "play");
+    switchTo([mvItem("a", { cid: undefined }), mvItem("b")], "a");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(usePlayList.getState().list.map(item => item.cid)).toEqual(["11", "12", "cid_b"]);
+    expect(play).toHaveBeenCalledTimes(1);
+    await usePlayList.getState().play({ type: "mv", bvid: "BV_b", title: "b" });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(getDashUrl).toHaveBeenCalledTimes(2);
+    expect(play).toHaveBeenCalledTimes(2);
+  });
+
+  test.each(["toggle", "list"])("用户在跳过前成功重试同一首时，取消延迟切歌（%s）", async trigger => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    vi.mocked(getDashUrl).mockResolvedValueOnce({ isLossless: false }).mockResolvedValueOnce({ isLossless: false });
+    switchTo([mvItem("a"), mvItem("b")], "a");
+    await vi.advanceTimersByTimeAsync(1200);
+    if (trigger === "toggle") await usePlayList.getState().togglePlay();
+    else await usePlayList.getState().playListItem("a");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(usePlayList.getState().playId).toBe("a");
+    expect(usePlayList.getState().getAudio().paused).toBe(false);
+  });
+
+  test("等候跳歌时队列缩短，顺序播放不能绕回开头", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    vi.mocked(getDashUrl).mockResolvedValue({ isLossless: false });
+    switchTo([mvItem("a"), mvItem("b"), mvItem("c")], "b", PlayMode.Sequence);
+    await vi.advanceTimersByTimeAsync(1100);
+    usePlayList.getState().del("c");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(usePlayList.getState().playId).toBe("b");
+  });
+
+  test("所有候选实际播放均失败后才跳歌", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    vi.mocked(getDashUrl).mockResolvedValueOnce(sources);
+    const fail = new DOMException("unsupported", "NotSupportedError");
+    const play = vi
+      .spyOn(usePlayList.getState().getAudio(), "play")
+      .mockRejectedValueOnce(fail)
+      .mockRejectedValueOnce(fail)
+      .mockRejectedValueOnce(fail);
+    switchTo([mvItem("a"), mvItem("b")], "a");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(play).toHaveBeenCalledTimes(3);
+    expect(usePlayList.getState().playId).toBe("a");
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(usePlayList.getState().playId).toBe("b");
+  });
+
+  test("起播被浏览器阻止时，不把歌曲标记为失效", async () => {
+    const play = vi
+      .spyOn(usePlayList.getState().getAudio(), "play")
+      .mockRejectedValueOnce(new DOMException("user gesture required", "NotAllowedError"));
+    switchTo([mvItem("a"), mvItem("b")], "a");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(usePlayList.getState().playId).toBe("a");
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(await toastTitles()).toEqual([]);
+  });
+
+  test("单一来源卡住时刷新链接一次，播放后再次卡住仍可恢复", async () => {
+    const { getDashUrl } = await import("@/common/utils/audio");
+    vi.mocked(getDashUrl).mockResolvedValueOnce({ audioUrl: sources.audioUrl, isLossless: true });
+    const player = usePlayList.getState().getAudio();
+    vi.spyOn(player, "play").mockImplementationOnce(() => new Promise(() => {}));
+    switchTo([mvItem("a"), mvItem("b")], "a");
+    await vi.advanceTimersByTimeAsync(8100);
+    expect(getDashUrl).toHaveBeenCalledTimes(2);
+    expect(player.src).toContain("video.test");
+    player.currentTime = 3;
+    player.ontimeupdate?.(new Event("timeupdate"));
+    await vi.advanceTimersByTimeAsync(7800);
+    expect(getDashUrl).toHaveBeenCalledTimes(3);
+    expect(player.currentTime).toBe(3);
+    player.currentTime = 5;
+    player.ontimeupdate?.(new Event("timeupdate"));
+    await vi.advanceTimersByTimeAsync(8100);
+    expect(getDashUrl).toHaveBeenCalledTimes(4);
+    expect(player.currentTime).toBe(5);
+  });
+
+  test("后点的歌曲优先于较早发出的手动点歌请求", async () => {
+    const { getWebInterfaceView } = await import("@/service/web-interface-view");
+    const slow = Promise.withResolvers<Awaited<ReturnType<typeof getWebInterfaceView>>>();
+    vi.mocked(getWebInterfaceView).mockReturnValueOnce(slow.promise);
+    const first = usePlayList.getState().play({ type: "mv", bvid: "BV_old", title: "old" });
+    await usePlayList.getState().play({ type: "audio", sid: 2, title: "new" });
+    slow.resolve(await getWebInterfaceView({ bvid: "BV_old" }));
+    await first;
+    expect(usePlayList.getState().getPlayItem()?.sid).toBe(2);
   });
 
   test("第一次失败后重试成功就正常播放，不跳歌", async () => {
