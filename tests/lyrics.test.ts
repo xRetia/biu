@@ -9,6 +9,7 @@ import {
   type LyricsCandidate,
   orderCandidates,
   rankCandidates,
+  rankFallbackCandidates,
   stageOfQuery,
 } from "@/components/lyrics/lyric-match";
 import { getWebPlayerInfo } from "@/service/web-player";
@@ -601,6 +602,138 @@ describe("查询词生成", () => {
 });
 
 describe("候选排序与时长选择", () => {
+  test("「歌手 - 歌名」和「歌名 - 歌手」两个方向都生成查询", () => {
+    // 方向相反的两种真实标题都必须能搜到
+    const artistFirst = buildSearchQueries("【本家投稿】 [MV] Noir - SUP3RN0V4 / 重音テトSV", "Noir_诺亚尔");
+    expect(artistFirst).toContainEqual({ query: "SUP3RN0V4 / 重音テトSV", type: "main" });
+
+    const songFirst = buildSearchQueries(
+      "【本家】月が綺麗ねと言われたい！ - 初音ミク【カササギ】",
+      "カササギ_柿崎ユウタ",
+    );
+    expect(songFirst).toContainEqual({ query: "月が綺麗ねと言われたい！", type: "main" });
+
+    // 演唱者段不会被当成歌名查询
+    expect(songFirst.some(query => query.query === "初音ミク")).toBe(false);
+  });
+
+  test("单段标题不会被额外拆出重复查询", () => {
+    // 只应保留原始查询和去标签后的主查询，不应因为连字符逻辑多出无关查询
+    const queries = buildSearchQueries("歌姬失格");
+    expect(queries[0]).toEqual({ query: "歌姬失格", type: "original" });
+    // 归一化后都是同一个歌名（大小写/符号差异不算新查询）
+    expect(queries.map(query => query.query.replace(/\s+/g, ""))).toEqual(expect.arrayContaining(["歌姬失格"]));
+  });
+
+  test("NFD 假名与数学字母标题能对上平台 NFC 歌名", () => {
+    // B 站标题 `月が綺麗ね` 是 NFD（か + U+3099），平台是 NFC `月が綺麗ね`
+    expect(extractCoreTitle("月が綺麗ねと言われたい！")).toBe(extractCoreTitle("月が綺麗ねと言われたい！"));
+    // 数学字母 𝟰𝗞 归一化后应被当成 4K 标签
+    expect(getMatchedTags("【𝟰𝗞𝟲𝟬𝗛𝗶𝗥𝗲𝘀】千本樱")).toEqual(expect.arrayContaining(["4k"]));
+  });
+
+  test("日文新字体与简体标题可以互相命中", () => {
+    const scored = rankCandidates([candidate({ id: 1, name: "千本桜", duration: 252.5 })], {
+      title: "千本樱 初音ミク",
+      duration: 253,
+    });
+
+    expect(scored[0]?.nameSimilarity).toBe(1);
+  });
+
+  test("长标题用首段歌名参与匹配", () => {
+    const scored = rankCandidates([candidate({ id: 1, name: "千本桜", duration: 252.5 })], {
+      title: "【𝟰𝗞𝟲𝟬𝗛𝗶𝗥𝗲𝘀】千本樱 初音ミク 中日双语附罗马音 黒うさP 初音未来 20110917",
+      duration: 253,
+    });
+
+    expect(scored[0]?.nameSimilarity).toBe(1);
+  });
+
+  test("演唱者名不会被当成歌名或查询词", () => {
+    const queries = buildSearchQueries("【初音ミク】你听见了吗。？(ねえ。？) / 【本家投稿】", "Nemuinu_official");
+
+    expect(queries.some(query => query.query === "初音ミク")).toBe(false);
+
+    const scored = rankCandidates([candidate({ id: 1, name: "初音ミクの消失", duration: 289 })], {
+      title: "【本家投稿】×××イド/初音ミク",
+      artist: "ならしの-Narashino-",
+      duration: 117,
+    });
+    expect(scored).toEqual([]);
+  });
+
+  test("Official Video 这类标签不再被当成歌名查询", () => {
+    const queries = buildSearchQueries("風の名前 (风之名) / MIMI feat. ヰ世界情緒【Official Video】", "MIMI_music");
+
+    expect(queries.some(query => query.query === "Official Video")).toBe(false);
+  });
+
+  test("UP 主名去掉 _official 后缀后参与歌手查询", () => {
+    const queries = buildSearchQueries("0好感度〈Full ver.〉/重音テト", "sasaki__official");
+
+    expect(queries).toContainEqual({ query: "0好感度 sasaki", type: "mainArtist" });
+  });
+
+  test("同歌手 + 时长一致时，跨语言译名也能被兜底选中", () => {
+    const scored = rankFallbackCandidates(
+      [
+        candidate({
+          id: 1,
+          name: "0ハート (feat. 重音テト) [Full Ver.]",
+          artists: ["sasaki", "重音テト"],
+          duration: 135.6,
+        }),
+      ],
+      { title: "【官方投稿】0好感度〈Full ver.〉/重音テト", artist: "sasaki__official", duration: 136 },
+    );
+
+    expect(scored[0]?.candidate.id).toBe(1);
+  });
+
+  test("同歌手同时长的无关歌曲不会被兜底误选", () => {
+    const scored = rankFallbackCandidates(
+      [
+        candidate({ id: 1, name: "MALEFICE.618", artists: ["sasaki"], duration: 136 }),
+        candidate({ id: 2, name: "0ハート (feat. 重音テト) [Full Ver.]", artists: ["sasaki"], duration: 135.6 }),
+      ],
+      { title: "【官方投稿】0好感度〈Full ver.〉/重音テト", artist: "sasaki__official", duration: 136 },
+    );
+
+    expect(scored.map(item => item.candidate.id)).toEqual([2]);
+  });
+
+  test("翻唱 / 中文填词版本不会被选为原曲歌词", () => {
+    const scored = rankCandidates(
+      [
+        candidate({ id: 1, name: "处刑鼓掌（中文填词）", duration: 194 }),
+        candidate({ id: 2, name: "处刑鼓掌", duration: 191 }),
+      ],
+      { title: "【本家投稿】处刑鼓掌 / Kasane teto", duration: 192 },
+    );
+
+    expect(scored.map(item => item.candidate.id)).toEqual([2]);
+  });
+
+  test("只有署名/纯音乐占位的候选被跳过", async () => {
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: { songs: [{ id: 1, name: "歌姬失格", artists: [{ name: "某人" }], duration: 301_000 }] },
+    });
+    electronMock.getNeteaseLyrics.mockResolvedValue({
+      lrc: { lyric: "[00:00.00] 作曲 : ZUN\n[00:01.00] 编曲 : 玄女柳娟\n[00:05.00]纯音乐，请欣赏" },
+    });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+    });
+
+    expect(result).toBeNull();
+  });
+
   test("候选第 1 个时长差大、第 3 个时长完全匹配时选第 3 个", () => {
     const candidates = [
       candidate({ id: 1, name: "歌姬失格", duration: 200 }),
@@ -1145,6 +1278,117 @@ describe("getLyricsAuto 搜索流程", () => {
 
     expect(fetchedIds).toEqual([3]);
     expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+});
+
+describe("低置信兜底", () => {
+  test("所有候选都超时长上限时，取置信度最高的而不是无歌词", async () => {
+    // 真实案例：B 站特别版 334s，平台只有 277s 的原曲，时长差 57s
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: {
+        songs: [
+          {
+            id: 3360814177,
+            name: "Still Shining (feat. 重音テト)",
+            artists: [{ name: "Mayonazy" }],
+            duration: 277_000,
+          },
+        ],
+      },
+    });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "【本家投稿】Mayonazy - Still Shining feat. 重音テト【哔哩哔哩特别版】",
+      bvid: "BV1",
+      cid: "1",
+      duration: 334,
+      artist: "Mayonazy",
+    });
+
+    expect(electronMock.getNeteaseLyrics).toHaveBeenCalledWith({ id: 3360814177 });
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+
+  test("没有歌名过线的候选时，也取相似度最高的", async () => {
+    const fetchedIds: number[] = [];
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: {
+        songs: [
+          { id: 1, name: "Alpha Song", artists: [{ name: "某人" }], duration: 200_000 },
+          { id: 2, name: "Beta Song", artists: [{ name: "某人" }], duration: 200_000 },
+        ],
+      },
+    });
+    electronMock.getNeteaseLyrics.mockImplementation(async ({ id }: { id: number }) => {
+      fetchedIds.push(id);
+
+      return { lrc: { lyric: LRC } };
+    });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "Alpha Song",
+      bvid: "BV1",
+      cid: "1",
+      duration: 200,
+    });
+
+    // Alpha 相似度 1.0，Beta 只有部分重合，兜底应选 Alpha
+    expect(fetchedIds).toEqual([1]);
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+
+  test("低置信兜底结果不写入缓存，下次播放会重新搜索", async () => {
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      // 歌名对得上但时长差 60 秒：正常阶段被时长门槛拒掉，只能走兜底
+      result: { songs: [{ id: 1, name: "Beta Song feat. 某人", artists: [{ name: "某人" }], duration: 260_000 }] },
+    });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "Beta Song",
+      bvid: "BV1",
+      cid: "1",
+      duration: 200,
+    });
+
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+    expect(electronMock.setStore).not.toHaveBeenCalled();
+  });
+
+  test("只剩伴奏候选时仍返回无歌词", async () => {
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: {
+        songs: [{ id: 1, name: "Alpha Song (Instrumental)", artists: [{ name: "某人" }], duration: 200_000 }],
+      },
+    });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "Alpha Song",
+      bvid: "BV1",
+      cid: "1",
+      duration: 200,
+    });
+
+    expect(result).toBeNull();
+  });
+
+  test("完全没有相似候选时仍返回无歌词", async () => {
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: { songs: [{ id: 1, name: "完全无关", artists: [{ name: "别人" }], duration: 200_000 }] },
+    });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "Alpha Song",
+      bvid: "BV1",
+      cid: "1",
+      duration: 200,
+    });
+
+    expect(result).toBeNull();
   });
 });
 

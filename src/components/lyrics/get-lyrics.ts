@@ -11,6 +11,7 @@ import {
   type LyricsMatchHints,
   orderCandidates,
   rankCandidates,
+  rankFallbackCandidates,
   type ScoredCandidate,
   type SearchQuery,
   stageOfQuery,
@@ -547,6 +548,59 @@ interface PickedLyrics {
 }
 
 /**
+ * 低置信兜底最多尝试的候选数：每个候选都要拉一次歌词，
+ * 3 个足够覆盖「最高置信那首没有歌词」的情况，又不至于把请求拖长。
+ */
+const FALLBACK_ATTEMPTS = 3;
+
+/** 署名行：网易云的纯音乐条目常返回「作词/作曲/编曲」+「纯音乐，请欣赏」 */
+const CREDIT_LINE_PATTERN =
+  /^\s*(作词|作曲|编曲|制作人|混音|母带|曲|词|演唱|歌手|出品|监制|策划|录音|和声|吉他|贝斯|鼓|键盘|弦乐|配唱|发行|版权|OP|SP)\s*[:：]/i;
+
+/**
+ * 判断一份「歌词」是不是纯音乐占位/只有署名：
+ * 这类内容不能被当成歌词缓存下来，否则每次播放都显示几行制作人员名单。
+ */
+function isPlaceholderLyrics(lines: LyricLine[]) {
+  if (!lines.length) return true;
+
+  const joined = lines.map(line => line.text).join("\n");
+  if (/纯音乐[，,、\s]*请(?:您)?欣赏/.test(joined)) return true;
+  if (/没有填词的纯音乐/.test(joined)) return true;
+
+  return lines.every(line => CREDIT_LINE_PATTERN.test(line.text));
+}
+
+/**
+ * 拉取一个候选的歌词并解析成行；失败或解析不出歌词行时返回 null。
+ * `resolveCache` 复用同一首歌已拉取过的结果，避免重复请求。
+ */
+async function resolvePickedLyrics(scored: ScoredCandidate, resolveCache?: Map<string, ResolvedLyricText | null>) {
+  const cacheKey = getResolveCacheKey(scored.candidate);
+  let lyrics: ResolvedLyricText | null;
+
+  if (resolveCache?.has(cacheKey)) {
+    lyrics = resolveCache.get(cacheKey) ?? null;
+  } else {
+    lyrics = await resolveCandidateLyrics(scored.candidate);
+    resolveCache?.set(cacheKey, lyrics);
+  }
+
+  if (!lyrics) return null;
+
+  const parsed = parseLrcToLines(lyrics.lyrics);
+  if (!parsed.length) return null;
+
+  if (isPlaceholderLyrics(parsed)) {
+    console.info("[lyrics] 候选只有署名/纯音乐占位，跳过：", scored.candidate.name);
+
+    return null;
+  }
+
+  return { lyrics, parsed };
+}
+
+/**
  * 从单个搜索阶段的候选里挑一首。
  * 歌名命中（相似度 ≥ 0.8）的候选中取前 5，再按时长最接近（≤ 15 秒）选择，
  * 第一个能拉到歌词的就返回；都没有则返回 null，交给下一个阶段。
@@ -568,20 +622,8 @@ async function pickFromStage(
   const ordered = orderCandidates(ranked, hints.duration);
 
   for (const scored of ordered) {
-    const cacheKey = getResolveCacheKey(scored.candidate);
-    let lyrics: ResolvedLyricText | null;
-
-    if (resolveCache?.has(cacheKey)) {
-      lyrics = resolveCache.get(cacheKey) ?? null;
-    } else {
-      lyrics = await resolveCandidateLyrics(scored.candidate);
-      resolveCache?.set(cacheKey, lyrics);
-    }
-
-    if (!lyrics) continue;
-
-    const parsed = parseLrcToLines(lyrics.lyrics);
-    if (!parsed.length) continue;
+    const resolved = await resolvePickedLyrics(scored, resolveCache);
+    if (!resolved) continue;
 
     const reason = isStageOriginal ? "完整标题命中" : scored.durationDiff !== undefined ? "时长最接近" : "歌名相似度";
 
@@ -600,7 +642,51 @@ async function pickFromStage(
       source: scored.candidate.source,
     });
 
-    return { candidate: scored.candidate, lyrics, parsed, scored };
+    return { candidate: scored.candidate, lyrics: resolved.lyrics, parsed: resolved.parsed, scored };
+  }
+
+  return null;
+}
+
+/**
+ * 所有阶段都没有选出合格候选时的最后兜底：
+ * 从全部搜到的候选里按置信度从高到低取，拿到能解析的歌词就返回。
+ *
+ * 与 `pickFromStage` 的区别：
+ * - 不要求歌名相似度 ≥ 0.8，也不要求时长差 ≤ 15 秒
+ * - 仍排除结构上不可能有歌词的候选（伴奏版、纯标签名、slashSplit 误配）
+ *
+ * 宁可给一首不太确定的歌词，也不直接判定「无歌词」。
+ */
+async function pickFromFallbackPool(
+  candidates: LyricsCandidate[],
+  hints: LyricsMatchHints,
+  resolveCache?: Map<string, ResolvedLyricText | null>,
+): Promise<PickedLyrics | null> {
+  const ranked = rankFallbackCandidates(dedupeCandidates(candidates), hints);
+  logScoredCandidates("低置信兜底", ranked);
+  if (!ranked.length) return null;
+
+  for (const scored of ranked.slice(0, FALLBACK_ATTEMPTS)) {
+    const resolved = await resolvePickedLyrics(scored, resolveCache);
+    if (!resolved) continue;
+
+    console.info("[lyrics] 低置信兜底选择：", {
+      reason: "无合格候选，取置信度最高",
+      name: scored.candidate.name,
+      duration: scored.candidate.duration,
+      targetDuration: hints.duration,
+      durationDiff: scored.durationDiff,
+      hits: scored.hitCount,
+      similarity: Number(scored.nameSimilarity.toFixed(3)),
+      artistMatch: scored.artistMatch,
+      versionMatch: scored.versionMatch,
+      query: scored.candidate.query,
+      queryType: scored.candidate.queryType,
+      source: scored.candidate.source,
+    });
+
+    return { candidate: scored.candidate, lyrics: resolved.lyrics, parsed: resolved.parsed, scored };
   }
 
   return null;
@@ -629,18 +715,22 @@ async function cacheLyrics(bvid: string, cid: string, lyrics: string, tLyrics?: 
 }
 
 /**
- * 统一出口：优先自带译文，没有非中文原文再走机器翻译，并把结果回写缓存
+ * 统一出口：优先自带译文，没有非中文原文再走机器翻译，并回写缓存。
+ *
+ * 低置信兜底结果不写缓存：它很可能是错的，写进去就再也不会重新搜索了；
+ * 不写则下次播放重新走一遍搜索，代价与原来「无歌词」时相同。
  */
 async function finalizeLyrics(
   picked: PickedLyrics | null,
   cacheKey: { bvid?: string; cid?: string },
+  options: { cache?: boolean } = {},
 ): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
   if (!picked) return null;
 
   let tLyrics = parseLrcToLines(picked.lyrics.tLyrics);
   if (!tLyrics.length) tLyrics = await translateLyricLines(picked.parsed);
 
-  if (cacheKey.bvid && cacheKey.cid) {
+  if (options.cache !== false && cacheKey.bvid && cacheKey.cid) {
     await cacheLyrics(cacheKey.bvid, cacheKey.cid, picked.lyrics.lyrics, serializeLrcToText(tLyrics));
   }
 
@@ -731,6 +821,7 @@ async function searchAndPickStage(
   label: string,
   isStageOriginal: boolean,
   resolveCache: Map<string, ResolvedLyricText | null>,
+  fallbackPool?: LyricsCandidate[],
 ): Promise<PickedLyrics | null> {
   const neteaseCandidates = await searchNeteaseCandidates(stageQueries);
   const neteasePick = await pickFromStage(neteaseCandidates, hints, `${label}-网易云`, isStageOriginal, resolveCache);
@@ -738,6 +829,7 @@ async function searchAndPickStage(
 
   const lrclibCandidates = await searchLrclibCandidates(stageQueries);
   const merged = dedupeCandidates([...neteaseCandidates, ...lrclibCandidates]);
+  fallbackPool?.push(...merged);
 
   return pickFromStage(merged, hints, `${label}-合并`, isStageOriginal, resolveCache);
 }
@@ -783,9 +875,11 @@ export async function getLyricsAuto({
   });
 
   const resolveCache = new Map<string, ResolvedLyricText | null>();
+  // 各阶段搜到的全部候选：正常流程都没选出结果时，从这里按置信度取最高的兜底
+  const fallbackPool: LyricsCandidate[] = [];
   const stage1Queries = stages[0];
   const stage1Promise = stage1Queries.length
-    ? searchAndPickStage(stage1Queries, hints, "阶段1", true, resolveCache)
+    ? searchAndPickStage(stage1Queries, hints, "阶段1", true, resolveCache, fallbackPool)
     : Promise.resolve(null);
 
   // 1. B 站字幕：有字幕就最优先返回
@@ -801,9 +895,13 @@ export async function getLyricsAuto({
     const stageQueries = stages[stage - 1];
     if (!stageQueries.length) continue;
 
-    const picked = await searchAndPickStage(stageQueries, hints, `阶段${stage}`, false, resolveCache);
+    const picked = await searchAndPickStage(stageQueries, hints, `阶段${stage}`, false, resolveCache, fallbackPool);
     if (picked) return finalizeLyrics(picked, { bvid, cid });
   }
+
+  // 4. 所有阶段都没有合格候选：从全部候选里取置信度最高的，不再直接判定无歌词
+  const fallbackPick = await pickFromFallbackPool(fallbackPool, hints, resolveCache);
+  if (fallbackPick) return finalizeLyrics(fallbackPick, { bvid, cid }, { cache: false });
 
   console.info("[lyrics] 所有歌词源均未命中：", title);
 
