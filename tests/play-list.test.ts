@@ -1,5 +1,7 @@
 import { describe, expect, test, beforeEach, vi } from "vitest";
 
+import type { PlayItem } from "@/store/play-list";
+
 import { PlayMode } from "@/common/constants/audio";
 import { usePlayList } from "@/store/play-list";
 
@@ -62,7 +64,7 @@ vi.mock("es-toolkit/array", async importOriginal => {
   return {
     ...actual,
     // 让随机抽取按列表顺序返回，保证“一轮内不重复”的断言可复现
-    shuffle: <T>(items: T[]) => [...items],
+    shuffle: vi.fn(<T>(items: T[]) => [...items]),
   };
 });
 
@@ -279,10 +281,107 @@ describe("play-list store", () => {
     expect(seen.size).toBe(10);
   });
 
-  test("new random next skips played songs and starts a new round", async () => {
+  test("random mode play-all starts from a shuffled song instead of the first one", async () => {
+    const { shuffle } = await import("es-toolkit/array");
     const s = usePlayList.getState();
     await s.init();
 
+    usePlayList.setState({
+      playMode: PlayMode.Random,
+      useShuffleBagRandom: true,
+      shouldKeepPagesOrderInRandomPlayMode: false,
+    });
+    // 让本次抽取返回倒序，证明起始歌用的是 shuffle 结果而不是 list[0]
+    vi.mocked(shuffle).mockImplementationOnce(items => [...items].reverse());
+
+    await s.playList([
+      { type: "audio", sid: 1, title: "a1" },
+      { type: "audio", sid: 2, title: "a2" },
+      { type: "audio", sid: 3, title: "a3" },
+    ]);
+
+    const { list, playId } = usePlayList.getState();
+    expect(playId).toBe(list[list.length - 1].id);
+  });
+
+  test("random mode play-all keeps multi-part videos starting at part 1", async () => {
+    const { shuffle } = await import("es-toolkit/array");
+    const s = usePlayList.getState();
+    await s.init();
+
+    usePlayList.setState({
+      playMode: PlayMode.Random,
+      useShuffleBagRandom: true,
+      shouldKeepPagesOrderInRandomPlayMode: true,
+    });
+    vi.mocked(shuffle).mockImplementationOnce(items => [...items].reverse());
+
+    await s.playList([
+      { type: "mv", bvid: "BVmulti", title: "part-1", pageIndex: 1, totalPage: 2 },
+      { type: "mv", bvid: "BVmulti", title: "part-2", pageIndex: 2, totalPage: 2 },
+      { type: "mv", bvid: "BVsingle", title: "single", pageIndex: 1, totalPage: 1 },
+    ] as unknown as PlayItem[]);
+
+    const { list, playId } = usePlayList.getState();
+    const start = list.find(item => item.id === playId);
+    expect(start?.pageIndex).toBe(1);
+  });
+
+  test("随机模式下下一首从未播歌里抽，一轮内不重复", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+    await s.playList(
+      Array.from({ length: 6 }, (_, index) => ({ type: "audio" as const, sid: index + 1, title: `a${index + 1}` })),
+    );
+    const list = usePlayList.getState().list;
+    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true, playId: list[0].id });
+
+    const seen = new Set<string>([list[0].id]);
+    for (let index = 0; index < 5; index += 1) {
+      await usePlayList.getState().next();
+      const id = usePlayList.getState().playId as string;
+      expect(seen.has(id)).toBe(false);
+      seen.add(id);
+    }
+    expect(seen.size).toBe(6);
+
+    // 一轮播完，下一首开新一轮：不能还是刚播完的这首
+    const last = usePlayList.getState().playId as string;
+    await usePlayList.getState().next();
+    expect(usePlayList.getState().playId).not.toBe(last);
+  });
+
+  test("上一首沿实际播放历史逐首回退，退到头后继续随机向前", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+    await s.playList(
+      Array.from({ length: 8 }, (_, index) => ({ type: "audio" as const, sid: index + 1, title: `a${index + 1}` })),
+    );
+    const list = usePlayList.getState().list;
+    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true, playId: list[0].id });
+
+    for (let index = 0; index < 3; index += 1) {
+      await usePlayList.getState().next();
+    }
+    expect(usePlayList.getState().playId).toBe(list[3].id);
+
+    // 上一首按实际播放顺序回退：3 → 2 → 1 → 0，历史到头就停住
+    for (let index = 2; index >= 0; index -= 1) {
+      await usePlayList.getState().prev();
+      expect(usePlayList.getState().playId).toBe(list[index].id);
+    }
+    // 历史到头：继续随机抽一首没听过的，插到历史前面（mock 顺序抽到 list-4）
+    await usePlayList.getState().prev();
+    expect(usePlayList.getState().playId).toBe(list[4].id);
+
+    // 回退后再前进，沿原随机顺序走回 list-0
+    await usePlayList.getState().next();
+    expect(usePlayList.getState().playId).toBe(list[0].id);
+  });
+
+  test("上一首回退后按下一首沿原随机顺序前进", async () => {
+    const s = usePlayList.getState();
+    await s.init();
     await s.playList([
       { type: "audio", sid: 1, title: "a1" },
       { type: "audio", sid: 2, title: "a2" },
@@ -290,64 +389,35 @@ describe("play-list store", () => {
       { type: "audio", sid: 4, title: "a4" },
       { type: "audio", sid: 5, title: "a5" },
     ]);
-
-    const [first, second, third, fourth, fifth] = usePlayList.getState().list;
+    const [first] = usePlayList.getState().list;
     usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true, playId: first.id });
 
     await usePlayList.getState().next();
-    expect(usePlayList.getState().playId).toBe(second.id);
-
-    await usePlayList.getState().next();
-    expect(usePlayList.getState().playId).toBe(third.id);
-
-    // 上一首沿播放历史后退，不重新随机
-    await usePlayList.getState().prev();
-    expect(usePlayList.getState().playId).toBe(second.id);
-
+    const left = usePlayList.getState().playId as string;
     await usePlayList.getState().prev();
     expect(usePlayList.getState().playId).toBe(first.id);
 
-    // 后退之后再前进：历史里还记着 second / third，必须按原路走回去
+    // 前进沿原随机顺序回到刚才离开的那首
     await usePlayList.getState().next();
-    expect(usePlayList.getState().playId).toBe(second.id);
-
-    await usePlayList.getState().next();
-    expect(usePlayList.getState().playId).toBe(third.id);
-
-    // 走回历史末尾后才继续抽本轮未播的 fourth
-    await usePlayList.getState().next();
-    expect(usePlayList.getState().playId).toBe(fourth.id);
-
-    await usePlayList.getState().next();
-    expect(usePlayList.getState().playId).toBe(fifth.id);
-
-    // 一轮播完，下一首开启新一轮
-    await usePlayList.getState().next();
-    expect(usePlayList.getState().playId).toBe(first.id);
+    expect(usePlayList.getState().playId).toBe(left);
   });
 
-  test("new random previous stops at the beginning of the history", async () => {
+  test("播放全部后立刻按上一首会随机退到一首新歌", async () => {
     const s = usePlayList.getState();
     await s.init();
-
+    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true });
     await s.playList([
       { type: "audio", sid: 1, title: "a1" },
       { type: "audio", sid: 2, title: "a2" },
       { type: "audio", sid: 3, title: "a3" },
     ]);
+    const start = usePlayList.getState().playId as string;
+    await usePlayList.getState().prev();
+    expect(usePlayList.getState().playId).not.toBe(start);
 
-    const [first, second] = usePlayList.getState().list;
-    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true, playId: first.id });
-
+    // 再按下一首沿原路回到起始歌
     await usePlayList.getState().next();
-    expect(usePlayList.getState().playId).toBe(second.id);
-
-    await usePlayList.getState().prev();
-    expect(usePlayList.getState().playId).toBe(first.id);
-
-    // 历史到头：保持当前歌，不能凭空抽一首未播的歌插到前面
-    await usePlayList.getState().prev();
-    expect(usePlayList.getState().playId).toBe(first.id);
+    expect(usePlayList.getState().playId).toBe(start);
   });
 
   test("manual play keeps the no-repeat round", async () => {
@@ -384,39 +454,38 @@ describe("play-list store", () => {
     expect(usePlayList.getState().playId).toBe(fifth.id);
   });
 
-  test("new random extends the path from unplayed songs at the front", async () => {
+  test("连按上一首沿历史回退，退到头后继续反向随机", async () => {
     const s = usePlayList.getState();
     await s.init();
-
+    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true });
     await s.playList(
-      Array.from({ length: 12 }, (_, index) => ({
-        type: "audio" as const,
-        sid: 300 + index,
-        title: `song-${index}`,
-      })),
+      Array.from({ length: 12 }, (_, index) => ({ type: "audio" as const, sid: 300 + index, title: `song-${index}` })),
     );
-
     const list = usePlayList.getState().list;
-    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true, playId: list[0].id });
 
-    // 向前播 11 首，历史只保留最近 10 首（song-2 .. song-11）
-    for (let index = 0; index < 11; index += 1) {
+    for (let index = 0; index < 5; index += 1) {
       await usePlayList.getState().next();
     }
-    expect(usePlayList.getState().playId).toBe(list[11].id);
+    expect(usePlayList.getState().playId).toBe(list[5].id);
 
-    // 沿播放历史后退 10 次到 song-2
-    for (let index = 10; index >= 2; index -= 1) {
+    // 播放历史是 song-0 .. song-5，上一首逐首退回 song-0
+    for (let index = 4; index >= 0; index -= 1) {
       await usePlayList.getState().prev();
       expect(usePlayList.getState().playId).toBe(list[index].id);
     }
 
-    // 历史只保留最近 10 首，退到 song-2 就到头了：保持不动，不重新抽歌
+    // 历史到头：继续随机抽一首没听过的，插到历史前面（mock 顺序抽到 song-6）
     await usePlayList.getState().prev();
-    expect(usePlayList.getState().playId).toBe(list[2].id);
+    expect(usePlayList.getState().playId).toBe(list[6].id);
+
+    // 再按下一首沿原随机顺序前进：song-0 → song-1 → song-2
+    await usePlayList.getState().next();
+    expect(usePlayList.getState().playId).toBe(list[0].id);
+    await usePlayList.getState().next();
+    expect(usePlayList.getState().playId).toBe(list[1].id);
   });
 
-  test("new random keeps a manually queued next song when the path is full", async () => {
+  test("手动指定的下一首不会被随机逻辑冲掉", async () => {
     const s = usePlayList.getState();
     await s.init();
 
@@ -445,9 +514,97 @@ describe("play-list store", () => {
     await s.next();
     expect(usePlayList.getState().playId).toBe(queuedId);
 
-    // 队列里的这首仍在路径上，上一首应回到 song-9
+    // 上一首沿历史回退：回到手动指定下一首之前的 song-9
     await s.prev();
     expect(usePlayList.getState().playId).toBe(list[9].id);
+
+    // 再按下一首沿原路前进，回到手动指定的 song-10
+    await s.next();
+    expect(usePlayList.getState().playId).toBe(list[10].id);
+  });
+
+  test("播放历史不设上限，可以一直退到本轮第一首", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true });
+    await s.playList(
+      Array.from({ length: 15 }, (_, index) => ({ type: "audio" as const, sid: 600 + index, title: `song-${index}` })),
+    );
+    const list = usePlayList.getState().list;
+
+    for (let index = 0; index < 14; index += 1) {
+      await usePlayList.getState().next();
+    }
+    expect(usePlayList.getState().playId).toBe(list[14].id);
+
+    // 完整保留 song-0 .. song-14，可以一路退回第一首
+    for (let index = 13; index >= 0; index -= 1) {
+      await usePlayList.getState().prev();
+      expect(usePlayList.getState().playId).toBe(list[index].id);
+    }
+
+    // 历史到头后开新一轮继续向前，mock 顺序抽到 song-1
+    await usePlayList.getState().prev();
+    expect(usePlayList.getState().playId).toBe(list[1].id);
+
+    // 回退后前进仍沿原顺序，不会重新洗牌
+    await usePlayList.getState().next();
+    expect(usePlayList.getState().playId).toBe(list[0].id);
+  });
+
+  test("手动点歌写入播放历史，上一首能回到手动播放前的歌", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true });
+    await s.playList([
+      { type: "audio", sid: 1, title: "a1" },
+      { type: "audio", sid: 2, title: "a2" },
+      { type: "audio", sid: 3, title: "a3" },
+      { type: "audio", sid: 4, title: "a4" },
+      { type: "audio", sid: 5, title: "a5" },
+    ]);
+    const list = usePlayList.getState().list;
+
+    await s.next();
+    await s.next();
+    expect(usePlayList.getState().playId).toBe(list[2].id);
+
+    await s.playListItem(list[4].id);
+    expect(usePlayList.getState().playId).toBe(list[4].id);
+
+    // 手动播放也会接到历史末尾，上一首回到手动点歌前的 a3
+    await s.prev();
+    expect(usePlayList.getState().playId).toBe(list[2].id);
+
+    // 前进回到手动点歌的 a5
+    await s.next();
+    expect(usePlayList.getState().playId).toBe(list[4].id);
+  });
+
+  test("开启新一轮不会清空播放历史，上一首仍可回退", async () => {
+    const s = usePlayList.getState();
+    await s.init();
+    usePlayList.setState({ playMode: PlayMode.Random, useShuffleBagRandom: true });
+    await s.playList([
+      { type: "audio", sid: 1, title: "a1" },
+      { type: "audio", sid: 2, title: "a2" },
+      { type: "audio", sid: 3, title: "a3" },
+    ]);
+    const list = usePlayList.getState().list;
+
+    // 一轮播满 a1 → a2 → a3，下一首开新一轮
+    await s.next();
+    await s.next();
+    await s.next();
+    expect(usePlayList.getState().playId).toBe(list[0].id);
+
+    // 新一轮只清了已听集合，历史里的 a3 仍然可以退回
+    await s.prev();
+    expect(usePlayList.getState().playId).toBe(list[2].id);
+
+    // 前进回到新一轮的第一首 a1
+    await s.next();
+    expect(usePlayList.getState().playId).toBe(list[0].id);
   });
 
   test("no-repeat random counts pages played via keep-pages-order", async () => {
@@ -496,6 +653,67 @@ describe("play-list store", () => {
       const id = usePlayList.getState().playId as string;
       expect(seen.has(id)).toBe(false);
       seen.add(id);
+    }
+  });
+
+  test("每个新一轮都播满全部歌曲，不会少一首", async () => {
+    // 旧实现把上一轮最后一首写进新一轮已播集合，导致每轮只有 N-1 首、交界处反复出现同一首
+    const s = usePlayList.getState();
+    await s.init();
+
+    await s.playList(
+      Array.from({ length: 10 }, (_, index) => ({ type: "audio" as const, sid: index + 1, title: `s${index + 1}` })),
+    );
+
+    usePlayList.setState({
+      playMode: PlayMode.Random,
+      useShuffleBagRandom: true,
+      shouldKeepPagesOrderInRandomPlayMode: true,
+    });
+
+    const seen: string[] = [usePlayList.getState().playId as string];
+    for (let index = 0; index < 30; index += 1) {
+      await s.next();
+      seen.push(usePlayList.getState().playId as string);
+    }
+
+    // 连续 31 首按 10 首一轮切分：每轮都必须是 10 首不同的歌
+    for (let round = 0; round < 3; round += 1) {
+      const slice = seen.slice(round * 10, round * 10 + 10);
+
+      expect(new Set(slice).size, `第 ${round} 轮：${slice.join(",")}`).toBe(10);
+    }
+  });
+
+  test("小列表也每轮播满", async () => {
+    for (const size of [2, 3, 4, 5]) {
+      usePlayList.getState().clear();
+      const s = usePlayList.getState();
+      await s.init();
+      await s.playList(
+        Array.from({ length: size }, (_, index) => ({
+          type: "audio" as const,
+          sid: index + 1,
+          title: `s${index + 1}`,
+        })),
+      );
+      usePlayList.setState({
+        playMode: PlayMode.Random,
+        useShuffleBagRandom: true,
+        shouldKeepPagesOrderInRandomPlayMode: true,
+      });
+
+      const seen: string[] = [usePlayList.getState().playId as string];
+      for (let index = 0; index < size * 3; index += 1) {
+        await s.next();
+        seen.push(usePlayList.getState().playId as string);
+      }
+
+      for (let round = 0; round < 3; round += 1) {
+        const slice = seen.slice(round * size, round * size + size);
+
+        expect(new Set(slice).size, `${size} 首的第 ${round} 轮：${slice.join(",")}`).toBe(size);
+      }
     }
   });
 

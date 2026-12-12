@@ -203,8 +203,8 @@ const MusicPlayMode = ({ variant = "default" }: MusicPlayModeProps) => {
                         <span className={variant === "dark" ? "font-medium text-white" : "text-foreground font-medium"}>
                           新版随机
                         </span>
-                        ：下一首只从本轮还没播过的歌里抽，一轮内每首最多播一次；上一首沿最近 10
-                        首的播放历史后退。一轮播完后开启新一轮。
+                        ：歌曲按随机顺序播放，一轮内每首最多播一次；上一首 / 下一首沿播放历史双向切换，
+                        走到记录两端后继续抽新歌。一轮播完后开启新一轮。
                       </p>
                     </div>,
                     document.body,

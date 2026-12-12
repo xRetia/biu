@@ -84,7 +84,7 @@ interface State {
   nextId?: string;
   /** 是否在随机播放模式下保持视频分集顺序 */
   shouldKeepPagesOrderInRandomPlayMode: boolean;
-  /** 随机模式是否使用新版随机（路径式无放回：沿 10 首路径前后走，走到头才从未播歌曲补一首） */
+  /** 随机模式是否使用新版随机（无放回：一轮内不重复，上一首/下一首沿播放历史双向切换） */
   useShuffleBagRandom: boolean;
 }
 
@@ -211,54 +211,40 @@ const createAudio = (): HTMLAudioElement => {
 export const audio = createAudio();
 
 /**
- * 新版随机（无放回随机）：
- * - 下一首只从「本轮还没播过」的歌里抽，保证一轮内每首最多播一次
- * - 上一首沿最近 10 首的播放历史后退；上一首是显式操作，允许回到已经播过的歌
- * - 一轮全部播完后开启新一轮，已播集合清空，但历史保留
- * - 历史只存在内存里，歌单显示顺序不变
+ * 新版随机（无放回随机 + 双向播放历史）：
+ * - 下一首：历史里还有前进记录 → 沿原随机顺序前进；到历史末尾才抽新歌并追加
+ * - 上一首：历史里还有后退记录 → 沿历史后退；到历史开头才抽新歌并插到前面
+ * - 随机顺序一旦抽出来就固定，来回切换不会重新洗牌
+ * - 一轮播完后清空已听集合，历史保留
  */
-const RANDOM_PATH_LIMIT = 10;
-
 let randomPlayedIds = new Set<string>();
-/** 播放历史：按实际播放顺序排列，最多 10 首，用于上一首 */
-let randomPath: string[] = [];
+/** 本次会话播放记录：按播放顺序排列，允许跨轮重复，不设上限 */
+let randomHistory: string[] = [];
+/** 当前歌在 randomHistory 里的位置；-1 表示还没有记录 */
+let randomHistoryIndex = -1;
 
 const resetRandomPlaybackState = () => {
   randomPlayedIds = new Set();
-  randomPath = [];
+  randomHistory = [];
+  randomHistoryIndex = -1;
 };
 
 const startNewRandomRound = () => {
   randomPlayedIds = new Set();
 };
 
-/**
- * 历史超过 10 首时裁剪，keepIds 里的歌一定保留。
- * from 指定从哪一端丢弃：向前播放丢最旧的（前端），向后播放丢最远的（后端）。
- */
-const trimRandomPath = (keepIds: string[] = [], from: "front" | "back" = "front") => {
-  const excess = randomPath.length - RANDOM_PATH_LIMIT;
-  if (excess <= 0) return;
-
-  const removable = randomPath.filter(id => !keepIds.includes(id));
-  const ordered = from === "front" ? removable : [...removable].reverse();
-  const toRemove = new Set(ordered.slice(0, excess));
-
-  randomPath = randomPath.filter(id => !toRemove.has(id));
-};
-
-/** MV 补全分集后条目 id 会变，把本轮已播/历史缓存迁移到新 id，避免同一首被当成未播 */
+/** MV 补全分集后条目 id 会变，把本轮已听集合和历史记录迁移到新 id */
 const replaceRandomPlayedId = (oldId: string, newId: string) => {
   if (randomPlayedIds.delete(oldId)) {
     randomPlayedIds.add(newId);
   }
-  randomPath = randomPath.map(id => (id === oldId ? newId : id));
+  randomHistory = randomHistory.map(id => (id === oldId ? newId : id));
 };
 
 /**
- * 从本轮还没播过的歌里随机抽一首。
- * excludeIds 用于“上一首”补历史时避开已经在历史里的歌。
- * 返回 undefined 表示没有可抽的歌（本轮已播完且排除后也没有剩余）。
+ * 从本轮还没听过的歌里随机抽一首。
+ * excludeIds 用于开新一轮时排除当前歌。
+ * 返回 undefined 表示没有可抽的歌。
  */
 const pickUnplayedId = (list: PlayData[], excludeIds: Set<string> = new Set()) => {
   const listIdSet = new Set(list.map(item => item.id));
@@ -267,6 +253,8 @@ const pickUnplayedId = (list: PlayData[], excludeIds: Set<string> = new Set()) =
   const candidates = list
     .filter(item => !randomPlayedIds.has(item.id) && !excludeIds.has(item.id))
     .map(item => item.id);
+  if (!candidates.length) return undefined;
+
   const nextId = shuffle(candidates)[0];
   if (nextId) {
     randomPlayedIds.add(nextId);
@@ -275,96 +263,141 @@ const pickUnplayedId = (list: PlayData[], excludeIds: Set<string> = new Set()) =
 };
 
 /**
- * 把新歌接到当前歌后面；当前歌之后的历史先裁掉，保证历史是一条线。
+ * 随机模式下「播放全部」的起始歌。
+ * 不能永远从列表第一首开始，否则每次点收藏夹播放听到的都是同一首。
+ * 保持分集顺序时只在每组分集的第 1 集里抽，避免从半截开始播。
  */
-const appendToRandomPath = (currentId: string, nextId: string) => {
-  const currentIndexInPath = randomPath.indexOf(currentId);
-  randomPath = currentIndexInPath === -1 ? [currentId] : randomPath.slice(0, currentIndexInPath + 1);
-  randomPath = randomPath.filter(id => id !== nextId);
-  randomPath.push(nextId);
-  trimRandomPath([currentId, nextId], "front");
+const pickPlayListStartId = (list: PlayData[], keepPagesOrder: boolean) => {
+  if (list.length <= 1) return list[0]?.id;
+
+  const candidates = keepPagesOrder ? list.filter(item => !item.pageIndex || item.pageIndex === 1) : list;
+  const pool = candidates.length ? candidates : list;
+
+  return shuffle(pool.map(item => item.id))[0] ?? list[0].id;
+};
+
+/** 把历史里已经不在当前列表的歌曲清掉，并同步游标位置 */
+const pruneRandomHistory = (list: PlayData[]) => {
+  if (!randomHistory.length) return;
+
+  const listIdSet = new Set(list.map(item => item.id));
+  let removedBeforeCurrent = 0;
+  const kept: string[] = [];
+
+  for (let index = 0; index < randomHistory.length; index += 1) {
+    const id = randomHistory[index];
+    if (listIdSet.has(id)) {
+      kept.push(id);
+    } else if (index < randomHistoryIndex) {
+      removedBeforeCurrent += 1;
+    }
+  }
+
+  randomHistory = kept;
+  randomHistoryIndex = Math.max(-1, Math.min(kept.length - 1, randomHistoryIndex - removedBeforeCurrent));
+};
+
+/** 确保游标指向当前歌；当前歌不在历史里时，以它为起点重新记录 */
+const syncRandomHistoryCursor = (currentId: string) => {
+  if (randomHistoryIndex >= 0 && randomHistory[randomHistoryIndex] === currentId) return;
+
+  const found = randomHistory.lastIndexOf(currentId);
+  if (found !== -1) {
+    randomHistoryIndex = found;
+    return;
+  }
+
+  randomHistory = [currentId];
+  randomHistoryIndex = 0;
 };
 
 /**
- * 手动选歌/手动下一首：标记为已播，并把历史接到这首歌上。
- * 已经播过的歌仍然保留在已播集合里，下一首随机不会再抽到它。
+ * 把新歌接到当前歌后面，丢掉原来的前进记录。
+ * 当前歌不在历史里（刚启动/列表变化）：以当前歌为起点重新记录。
+ */
+const appendToRandomHistory = (currentId: string | undefined, nextId: string) => {
+  if (currentId) {
+    syncRandomHistoryCursor(currentId);
+  } else {
+    randomHistory = [];
+    randomHistoryIndex = -1;
+  }
+
+  randomHistory = randomHistory.slice(0, randomHistoryIndex + 1);
+  randomHistory.push(nextId);
+  randomHistoryIndex = randomHistory.length - 1;
+};
+
+/**
+ * 手动选歌/手动下一首：标记为已听，下一首随机不会再抽到它，并写入播放记录。
  */
 const noteManualRandomPlay = (currentId: string | undefined, nextId: string) => {
   if (currentId) {
     randomPlayedIds.add(currentId);
   }
   randomPlayedIds.add(nextId);
-
-  const nextIndexInPath = randomPath.indexOf(nextId);
-  if (nextIndexInPath !== -1) {
-    randomPath = randomPath.slice(0, nextIndexInPath + 1);
-  } else {
-    const currentIndexInPath = currentId ? randomPath.indexOf(currentId) : -1;
-    randomPath = currentIndexInPath === -1 ? [] : randomPath.slice(0, currentIndexInPath + 1);
-    randomPath.push(nextId);
-  }
-  trimRandomPath([nextId], "front");
+  appendToRandomHistory(currentId, nextId);
 };
 
 /**
- * 下一首：
- * 1. 历史里当前歌后面还有记录（用户按过上一首后退）→ 沿历史前进，不重新抽
- * 2. 走到历史末尾 → 只从本轮没播过的歌里抽；一轮播完开新一轮
+ * 随机抽下一首：
+ * 1. 历史里还有前进记录（用户按过上一首）→ 沿原随机顺序前进，不重新抽
+ * 2. 已经在历史末尾 → 只从本轮还没听过的歌里抽，抽完开新一轮
  * 返回 undefined 表示无歌可播。
  */
 const pickNextRandomId = (list: PlayData[], currentId: string) => {
-  const listIdSet = new Set(list.map(item => item.id));
-  randomPath = randomPath.filter(id => listIdSet.has(id));
+  pruneRandomHistory(list);
+  syncRandomHistoryCursor(currentId);
 
-  const currentIndexInPath = randomPath.indexOf(currentId);
-  randomPlayedIds.add(currentId);
-
-  // 后退过再前进：历史里已经记着下一站，直接走回去，不能重新随机
-  if (currentIndexInPath !== -1 && currentIndexInPath + 1 < randomPath.length) {
-    const nextId = randomPath[currentIndexInPath + 1];
-    randomPlayedIds.add(nextId);
-    return nextId;
+  if (randomHistoryIndex + 1 < randomHistory.length) {
+    randomHistoryIndex += 1;
+    return randomHistory[randomHistoryIndex];
   }
+
+  randomPlayedIds.add(currentId);
 
   let nextId = pickUnplayedId(list);
   if (!nextId) {
-    // 本轮已播完：清空已播集合，再开一轮；当前歌仍然不能重复
+    // 本轮已听完全部歌：开新一轮。当前歌只在这一次抽取里排除，不写入新一轮已听集合，
+    // 否则每轮会少一首歌。
     startNewRandomRound();
-    randomPlayedIds.add(currentId);
-    nextId = pickUnplayedId(list);
+    nextId = pickUnplayedId(list, new Set([currentId]));
   }
-
   if (nextId) {
-    appendToRandomPath(currentId, nextId);
+    appendToRandomHistory(currentId, nextId);
   }
   return nextId;
 };
 
 /**
- * 上一首：只在已记录的播放历史里后退，历史到头就停住。
- *
- * 这里**不抽新歌**：历史只记录真正播过的歌，往回走不能凭空造出一首
- * “更早的歌”插进历史，否则连按上一首会把听过的歌重新排一遍。
- * 上一首是用户显式操作，允许回到已经播过的歌。
+ * 上一首：
+ * 1. 历史里还有后退记录 → 沿历史后退
+ * 2. 已经在历史开头 → 从本轮还没听过的歌里抽一首，插到历史前面继续向前
+ * 返回 undefined 表示无歌可播。
  */
-const stepRandomPathBackward = (list: PlayData[], currentId: string) => {
-  const listIdSet = new Set(list.map(item => item.id));
-  randomPath = randomPath.filter(id => listIdSet.has(id));
+const stepRandomHistoryBackward = (list: PlayData[], currentId: string) => {
+  pruneRandomHistory(list);
+  syncRandomHistoryCursor(currentId);
 
-  const currentIndexInPath = randomPath.indexOf(currentId);
-  if (currentIndexInPath === -1) {
-    // 当前歌不在历史里（手动选歌/列表变化）：以它为起点重新记录，没有更早的歌可退
-    randomPath = [currentId];
-    return undefined;
+  if (randomHistoryIndex > 0) {
+    randomHistoryIndex -= 1;
+    return randomHistory[randomHistoryIndex];
   }
 
-  const targetIndex = currentIndexInPath - 1;
-  if (targetIndex < 0) {
-    // 历史到头：保持当前歌，不重新随机
-    return undefined;
+  randomPlayedIds.add(currentId);
+
+  let prevId = pickUnplayedId(list, new Set([currentId]));
+  if (!prevId) {
+    // 本轮已听完全部歌：开新一轮，继续往历史前面随机
+    startNewRandomRound();
+    prevId = pickUnplayedId(list, new Set([currentId]));
   }
 
-  return randomPath[targetIndex];
+  if (prevId) {
+    randomHistory.unshift(prevId);
+    randomHistoryIndex = 0;
+  }
+  return prevId;
 };
 
 // Stall 检测：独立于 timeupdate 事件的定时器兜底
@@ -622,6 +655,13 @@ export const usePlayList = create<State & Action>()(
                   }
                 });
               }
+            }
+
+            // 恢复持久化队列时把当前歌作为历史起点；init 被重复调用时不要覆盖已有历史
+            const { playId, useShuffleBagRandom } = get();
+            if (useShuffleBagRandom && playId && !randomHistory.length) {
+              randomHistory = [playId];
+              randomHistoryIndex = 0;
             }
 
             audio.ondurationchange = () => {
@@ -1032,11 +1072,24 @@ export const usePlayList = create<State & Action>()(
           }));
           // 收藏夹/合集接口可能返回重复视频，同一首歌同一分集只保留一条
           const newList = dedupePlayData(mappedList).kept;
+          const { playMode, useShuffleBagRandom, shouldKeepPagesOrderInRandomPlayMode } = get();
 
           resetRandomPlaybackState();
+
+          // 随机模式下从随机一首开始，避免每次「播放全部」都从同一首开始
+          const startId =
+            playMode === PlayMode.Random
+              ? pickPlayListStartId(newList, shouldKeepPagesOrderInRandomPlayMode)
+              : newList[0].id;
+          if (useShuffleBagRandom && startId) {
+            randomPlayedIds.add(startId);
+            randomHistory = [startId];
+            randomHistoryIndex = 0;
+          }
+
           set(state => {
             state.list = newList;
-            state.playId = newList[0].id;
+            state.playId = startId;
             // 旧列表遗留的 nextId 在新列表里不存在，必须清掉，否则下一次切歌会跳到空 id
             state.nextId = undefined;
           });
@@ -1162,10 +1215,10 @@ export const usePlayList = create<State & Action>()(
           if (currentIndex === -1) return;
 
           if (playMode === PlayMode.Random && useShuffleBagRandom) {
-            // 沿播放历史后退：历史上有上一站就直接走，没有才从本轮未播的歌里补
-            const prevRandomId = stepRandomPathBackward(list, playId);
-            if (prevRandomId) {
-              set({ playId: prevRandomId });
+            // 沿实际播放历史回退；退到开头后继续随机向前
+            const prevHistoryId = stepRandomHistoryBackward(list, playId);
+            if (prevHistoryId) {
+              set({ playId: prevHistoryId });
             }
             return;
           }
