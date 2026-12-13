@@ -78,6 +78,9 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Verify production dependencies
+        run: node scripts/check-prod-deps.mjs
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
