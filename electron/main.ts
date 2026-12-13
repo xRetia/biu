@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { destroyDesktopLyrics, restoreDesktopLyrics } from "./desktop-lyrics";
+import { startMemoryDiagnostics } from "./diagnostics/memory-metrics";
 import { applyProxySettings } from "./ipc/app";
 import { channel } from "./ipc/channel";
 import { quitAndSaveTasks } from "./ipc/download";
@@ -143,6 +144,10 @@ if (!gotTheLock) {
   app.quit();
 } else {
   app.whenReady().then(() => {
+    if (isDev && process.env.BIU_MEMORY_DIAG) {
+      startMemoryDiagnostics({ intervalMs: 5_000 });
+    }
+
     try {
       const settings = appSettingsStore.get("appSettings");
       applyProxySettings(settings?.proxySettings).catch(error => {
