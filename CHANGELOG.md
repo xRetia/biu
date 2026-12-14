@@ -1,5 +1,39 @@
 # Changelog
 
+## v3.2.0-xretia
+
+[compare changes](https://github.com/xRetia/biu/compare/v3.1.0-xretia...v3.2.0-xretia)
+
+这一版重点在播放稳定性和歌词体验：随机播放、失败回退、歌词匹配与翻译兜底都改了，小窗底板换成跨平台半透明胶囊。
+
+### 🚀 新功能
+
+- **视频字幕歌词**：搜索歌词新增「视频字幕」标签页，列出 B 站全部字幕轨并预览采用；自动歌词按 UP 主上传、AI 识别、AI 机翻排序，不再采用 AI 机翻 ([122cea8](https://github.com/xRetia/biu/commit/122cea8))
+- **歌词文件导入**：支持 .lrc / .srt / .vtt / .txt，UTF-8 / UTF-16 / GB18030 解码，单文件上限 2MB ([122cea8](https://github.com/xRetia/biu/commit/122cea8))
+- **机器翻译兜底**：歌词源没有译文且原文非中文时逐行译成简体中文，与歌词一起缓存；接口换成微软现行免费翻译端点，旧 JWT 端点已下线 ([99fcaa3](https://github.com/xRetia/biu/commit/99fcaa3), [d9330f5](https://github.com/xRetia/biu/commit/d9330f5))
+- **新版随机播放**：播放模式面板新增开关，默认关闭；开启后一轮内每首最多播一次，上一首沿完整播放历史双向回退 ([ee40931](https://github.com/xRetia/biu/commit/ee40931), [6c0735a](https://github.com/xRetia/biu/commit/6c0735a))
+- **独立播放设置页**：设置拆出「播放」Tab，Windows 1903+ 新增系统音量合成器快捷入口 ([cd65bf5](https://github.com/xRetia/biu/commit/cd65bf5))
+- **背景压暗滑杆**：全屏播放器可手动调节背景压暗程度 ([0164c88](https://github.com/xRetia/biu/commit/0164c88))
+
+### 🔥 功能优化
+
+- **歌词页性能**：较上一版至少优化 50%，频谱画布移到 body、歌词每行独立合成层、当前行改为订阅式计算，不可见子树暂停 CSS 动画 ([54d76cf](https://github.com/xRetia/biu/commit/54d76cf))
+- **小窗底板**：放弃亚克力，改跨平台半透明胶囊面板，收紧高度与投影 ([aac079b](https://github.com/xRetia/biu/commit/aac079b), [086915f](https://github.com/xRetia/biu/commit/086915f), [601720f](https://github.com/xRetia/biu/commit/601720f), [19c13d9](https://github.com/xRetia/biu/commit/19c13d9))
+- **便携版打包**：portable 自解压 exe 换成 ZIP（x64 / arm64），解决启动慢与文件占用问题 ([f9dcb05](https://github.com/xRetia/biu/commit/f9dcb05))
+
+### 🩹 修复问题
+
+- **背景过亮歌词看不清**：全屏播放器改用感知亮度自适应压暗层，同时修正失效的 CSS background 简写 ([aa1312b](https://github.com/xRetia/biu/commit/aa1312b))
+- **播放失败自动跳过**：切歌拿不到播放链接先重试一次，再回退兼容音轨与备用 CDN，仍失败才跳下一首；连续失败上限改为 5 次，手动播放不受影响 ([9f7a8b2](https://github.com/xRetia/biu/commit/9f7a8b2), [622e8d5](https://github.com/xRetia/biu/commit/622e8d5), [09e82cf](https://github.com/xRetia/biu/commit/09e82cf))
+- **歌词匹配**：NFKC 归一化特殊标题，演唱者不再当歌名，排除翻唱、中文填词、八音盒和纯音乐占位歌词，跨语言按歌手加时长确认 ([f040c6e](https://github.com/xRetia/biu/commit/f040c6e))
+- **下载失败**：部分 CDN 对 HEAD 请求返回 567，改用 Range 探测文件大小并保留原有兜底 ([09c0c7a](https://github.com/xRetia/biu/commit/09c0c7a))
+- **浅色主题边界**：弹出面板补浅灰边界，撤掉搜索框上误加的边框 ([f4085d2](https://github.com/xRetia/biu/commit/f4085d2), [5379e00](https://github.com/xRetia/biu/commit/5379e00))
+
+### 🏡 Chore
+
+- 33 个仅渲染进程依赖移到 devDependencies，加 ESLint 导入边界与 CI 生产依赖断言 ([09c37c7](https://github.com/xRetia/biu/commit/09c37c7))
+- 新增仅开发环境启用的内存采样诊断，生产构建零开销 ([0180d0c](https://github.com/xRetia/biu/commit/0180d0c))
+
 ## v3.1.0-xretia
 
 [compare changes](https://github.com/xRetia/biu/compare/v3.0.1-xretia...v3.1.0-xretia)
