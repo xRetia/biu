@@ -79,6 +79,15 @@ const FILTERABLE_TAGS = [
   "2160p",
   "60fps",
   "mv",
+  "official video",
+  "official mv",
+  "music video",
+  "lyric video",
+  "audio",
+  "full ver",
+  "full version",
+  "short ver",
+  "off vocal",
   "feat",
   "prod",
   "日推",
@@ -123,6 +132,12 @@ const VERSION_WORDS = [
   "dj",
   "翻唱",
   "cover",
+  "填词",
+  "中文填词",
+  "八音盒",
+  "music box",
+  "中译版",
+  "中译",
   "完整版",
   "现场",
   "现场版",
@@ -183,10 +198,8 @@ const BRACKET_META: Record<number, BracketMeta> = {
   9: { bracket: "〔〕", priority: 3 },
 };
 
-const FILTERABLE_TAG_SET = new Set(FILTERABLE_TAGS.map(tag => normalizeText(tag)));
-const VERSION_WORD_SET = new Set(VERSION_WORDS.map(word => normalizeText(word)));
-
-// 明确对应的简繁/异体字形；只折叠已确认映射，不做模糊少字匹配。
+// 明确对应的简繁/异体/日文新字体；只折叠已确认映射，不做模糊少字匹配。
+// 方向不重要，只要一对字折叠到同一个值（如 桜/樱 -> 樱）。
 const GLYPH_ALIASES: Record<string, string> = {
   线: "線",
   裡: "里",
@@ -198,16 +211,205 @@ const GLYPH_ALIASES: Record<string, string> = {
   須: "须",
   牀: "床",
   峯: "峰",
+  // 日文新字体 / 繁体 -> 简体（B 站标题常用简体，平台条目常用日文/繁体）
+  桜: "樱",
+  絵: "绘",
+  楽: "乐",
+  気: "气",
+  戦: "战",
+  広: "广",
+  島: "岛",
+  浜: "滨",
+  辺: "边",
+  沢: "泽",
+  鉄: "铁",
+  館: "馆",
+  変: "变",
+  顕: "显",
+  験: "验",
+  権: "权",
+  観: "观",
+  歓: "欢",
+  奨: "奖",
+  釈: "释",
+  転: "转",
+  伝: "传",
+  薬: "药",
+  栄: "荣",
+  発: "发",
+  髪: "发",
+  経: "经",
+  結: "结",
+  続: "续",
+  統: "统",
+  織: "织",
+  問: "问",
+  間: "间",
+  関: "关",
+  聞: "闻",
+  図: "图",
+  書: "书",
+  車: "车",
+  東: "东",
+  馬: "马",
+  鳥: "鸟",
+  魚: "鱼",
+  貝: "贝",
+  見: "见",
+  頁: "页",
+  風: "风",
+  飛: "飞",
+  雲: "云",
+  電: "电",
+  話: "话",
+  語: "语",
+  読: "读",
+  売: "卖",
+  買: "买",
+  頭: "头",
+  長: "长",
+  為: "为",
+  無: "无",
+  処: "处",
+  職: "职",
+  業: "业",
+  団: "团",
+  員: "员",
+  単: "单",
+  厳: "严",
+  戯: "戏",
+  悪: "恶",
+  仮: "假",
+  実: "实",
+  現: "现",
+  點: "点",
+  燈: "灯",
+  聲: "声",
+  體: "体",
+  顏: "颜",
+  願: "愿",
+  淚: "泪",
+  聽: "听",
+  說: "说",
+  覺: "觉",
+  學: "学",
+  國: "国",
+  會: "会",
+  來: "来",
+  對: "对",
+  時: "时",
+  樣: "样",
+  麼: "么",
+  臙: "胭",
+  戀: "恋",
+  夢: "梦",
+  愛: "爱",
+  萬: "万",
+  與: "与",
+  於: "于",
+  後: "后",
 };
 
-/** 全角转半角 + 小写 + 只保留字母/数字（含中日韩文字） */
+const GLYPH_ALIAS_PATTERN = new RegExp(`[${Object.keys(GLYPH_ALIASES).join("")}]`, "g");
+
+const FILTERABLE_TAG_SET = new Set(FILTERABLE_TAGS.map(tag => normalizeText(tag)));
+const VERSION_WORD_SET = new Set(VERSION_WORDS.map(word => normalizeText(word)));
+
+/**
+ * 演唱者/虚拟歌手名：出现在标题里时只是说明谁唱的，不是歌名。
+ * 例如 `×××イド/初音ミク` 的 `初音ミク`、`【初音ミク】你听见了吗` 的括号内容。
+ * 不排除的话会拿「初音ミク」去搜歌名，搜出「初音ミクの消失」这类同歌手别的歌。
+ * 只做整段相等匹配，避免误伤歌名里正常出现的人名。
+ */
+const PERFORMER_NAMES = [
+  "初音ミク",
+  "初音未来",
+  "hatsune miku",
+  "miku",
+  "ミク",
+  "重音テト",
+  "重音テトsv",
+  "kasane teto",
+  "teto",
+  "テト",
+  "鏡音リン",
+  "鏡音レン",
+  "镜音铃",
+  "镜音连",
+  "kagamine rin",
+  "kagamine len",
+  "巡音ルカ",
+  "megurine luka",
+  "luka",
+  "kaito",
+  "meiko",
+  "gumi",
+  "可不",
+  "kafu",
+  "星界",
+  "音街ウナ",
+  "音街una",
+  "una",
+  "花隈千冬",
+  "雨衣",
+  "ilo",
+  "洛天依",
+  "言和",
+  "乐正绫",
+  "心华",
+  "乐正龙牙",
+  "徵羽摩柯",
+  "墨清弦",
+  "赤羽",
+  "诗岸",
+  "海伊",
+  "苍穹",
+  "星尘",
+  "v flower",
+  "vflower",
+  "flower",
+  "歌愛ユキ",
+  "kaai yuki",
+  "結月ゆかり",
+  "結月缘",
+  "yukari",
+  "ずんだもん",
+  "東北ずん子",
+  "東北きりたん",
+] as const;
+
+const PERFORMER_NAME_SET = new Set(PERFORMER_NAMES.map(name => normalizeText(name)));
+
+function isPerformerName(value?: string) {
+  const normalized = normalizeText(value);
+
+  return Boolean(normalized) && PERFORMER_NAME_SET.has(normalized);
+}
+
+/** 标题段是否就是歌手/UP 主名（容忍 `Noir` vs `Noir_诺亚尔` 这类后缀） */
+function matchesArtistName(value: string | undefined, artist: string | undefined) {
+  const normalized = normalizeText(value);
+  const artistNormalized = normalizeText(artist);
+  if (!normalized || !artistNormalized) return false;
+  if (normalized === artistNormalized) return true;
+  if (normalized.length < 3) return false;
+
+  return artistNormalized.includes(normalized) || normalized.includes(artistNormalized);
+}
+
+/** 全角转半角 + 大小写折叠 + 只保留字母/数字（含中日韩文字） */
 function normalizeText(value?: string) {
-  return (value ?? "")
-    .replace(/[\uFF01-\uFF5E]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
-    .replace(/\u3000/g, " ")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, "")
-    .replace(/[线裡裏麪麵鬍鬚須牀峯]/g, char => GLYPH_ALIASES[char] ?? char);
+  return (
+    (value ?? "")
+      // B 站标题里的假名/浊点常是 NFD（`か` + U+3099），平台是 NFC（`が`）；
+      // NFKC 同时折叠全角、数学字母（𝟰𝗞 -> 4K）等兼容字符，不归一化会导致同一首歌名字对不上。
+      .normalize("NFKC")
+      .replace(/[\uFF01-\uFF5E]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
+      .replace(/\u3000/g, " ")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, "")
+      .replace(GLYPH_ALIAS_PATTERN, char => GLYPH_ALIASES[char] ?? char)
+  );
 }
 
 /** 单个 CJK 字符也算合法歌名（「心」「愛」「唱」），单个拉丁字符不算 */
@@ -227,6 +429,7 @@ function isQueryableText(text: string) {
 /** 保留分隔符的归一化，用于判断拉丁标签的词边界 */
 function normalizeTagText(value?: string) {
   return (value ?? "")
+    .normalize("NFKC")
     .replace(/[\uFF01-\uFF5E]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
     .replace(/\u3000/g, " ")
     .toLowerCase();
@@ -377,16 +580,20 @@ export function extractCoreTitle(title?: string) {
   if (outsideNormalized.length < 2) {
     const formalContents = segments
       .filter(segment => segment.priority === 1 && isMeaningfulBracketContent(segment.content))
+      .filter(segment => !isPerformerName(segment.content))
       .map(segment => segment.content);
     const meaningfulContents = segments
       .filter(segment => isMeaningfulBracketContent(segment.content))
+      .filter(segment => !isPerformerName(segment.content))
       .filter(
         segment =>
           segment.priority === 1 ||
           (!isFilterableTagContent(segment.content) && !isVersionWordContent(segment.content)),
       )
       .map(segment => segment.content);
-    const contents = formalContents.length ? meaningfulContents : segments.map(segment => segment.content);
+    const contents = formalContents.length
+      ? meaningfulContents
+      : segments.filter(segment => !isPerformerName(segment.content)).map(segment => segment.content);
 
     return normalizeText(contents.join(" ")) || normalizeText(raw);
   }
@@ -395,6 +602,7 @@ export function extractCoreTitle(title?: string) {
     .filter(segment => isMeaningfulBracketContent(segment.content))
     .filter(segment => !isFilterableTagContent(segment.content))
     .filter(segment => !isVersionWordContent(segment.content))
+    .filter(segment => !isPerformerName(segment.content))
     .map(segment => segment.content)
     .join(" ");
 
@@ -449,6 +657,7 @@ export function buildSearchQueries(title?: string, artist?: string): SearchQuery
     .filter(segment => isMeaningfulBracketContent(segment.content))
     .filter(segment => !isFilterableTagContent(segment.content) || (titleIsBracketOnly && segment.priority === 1))
     .filter(segment => !isVersionWordContent(segment.content) || (titleIsBracketOnly && segment.priority === 1))
+    .filter(segment => !isPerformerName(segment.content))
     .toSorted((a, b) => a.priority - b.priority || a.start - b.start);
 
   bracketCandidates.forEach(segment => push(segment.content, "bracket"));
@@ -474,23 +683,66 @@ export function buildSearchQueries(title?: string, artist?: string): SearchQuery
   const unbracketedTitle = removeTrailingTagSegments(unbracketed);
   if (isQueryableText(normalizeText(unbracketedTitle))) push(unbracketedTitle, "unbracketed");
 
-  // 主歌名：去掉连字符分隔的歌手/归属信息，例如 "力量 - 王力宏" -> "力量"。
-  // q0 的完整标题仍保留，这里只多生成一个纯主歌名的兜底查询，不改搜索顺序。
-  const songNameOnly = removeTrailingTagSegments(outside.replace(/\s*[-–—\uff0d]\s*[^–—\uff0d-]*$/, "").trim());
-
   // 主歌名：去掉 feat./ft./prod. 参与者标注，例如 "说话 feat. 周杰伦" -> "说话"。
   const featRemoved = outside.replace(CREDIT_SUFFIX_PATTERN, "").trim();
 
-  for (const name of [songNameOnly, featRemoved]) {
-    if (name && name !== mainTitle && name.length < mainTitle.length && isQueryableText(normalizeText(name))) {
-      push(name, "main");
-    }
+  // 连字符分隔的标题（`歌手 - 歌名` 或 `歌名 - 歌手`）不猜哪边是歌名：
+  // 两边都生成查询，靠歌手名/演唱者名/标签过滤掉非歌名的那一边。
+  // `Noir - SUP3RN0V4` 与 `TAK - ‘mirror mirror’` 的方向是相反的，猜方向必然错一半。
+  const hyphenParts = outside
+    .split(/\s+[-–—－]\s+/)
+    .map(part => removeTrailingTagSegments(part.replace(/[\s\-–—－]+$/u, "").trim()))
+    .filter(Boolean);
+
+  const extraNames = new Set<string>([featRemoved]);
+  if (hyphenParts.length > 1) {
+    for (const part of hyphenParts) extraNames.add(part);
+  }
+  // 单段标题保持原行为：只把连字符前的部分当主歌名兜底
+  if (hyphenParts.length === 1) {
+    extraNames.add(outside.replace(/\s*[-–—－]\s*[^–—－-]*$/, "").trim());
+  }
+
+  for (const name of extraNames) {
+    if (!name || name === mainTitle || name.length >= mainTitle.length) continue;
+    if (!isQueryableText(normalizeText(name))) continue;
+    if (isFilterableTagContent(name) || isVersionWordContent(name)) continue;
+    if (isPerformerName(name) || matchesArtistName(name, artist)) continue;
+
+    push(name, "main");
+  }
+
+  // 长标题常用空格分隔附加信息（`千本樱 初音ミク 中日双语附罗马音 …`）：
+  // 第一段通常就是歌名，补一条短查询；歌手段、演唱者段、标签段不单独搜。
+  // 含 “/” 的标题交给阶段4 拆分，避免同一段被 main 抢占导致 slashSplit 丢失。
+  const firstToken = /[／/]/.test(outside) ? "" : removeTrailingTagSegments(outside.trim().split(/\s+/)[0] ?? "");
+  if (
+    firstToken &&
+    firstToken !== mainTitle &&
+    firstToken.length < mainTitle.length &&
+    isQueryableText(normalizeText(firstToken)) &&
+    !isFilterableTagContent(firstToken) &&
+    !isVersionWordContent(firstToken) &&
+    !isPerformerName(firstToken) &&
+    !matchesArtistName(firstToken, artist)
+  ) {
+    push(firstToken, "main");
   }
 
   // q4：主标题 + 歌手；歌名在括号里时退回括号内歌名
   const primaryTitle = mainTitle || bracketCandidates[0]?.content || "";
-  if (artist?.trim() && isQueryableText(normalizeText(primaryTitle))) {
-    push(`${primaryTitle} ${artist.trim()}`, "mainArtist");
+  const cleanedArtist = getQueryableArtist(artist);
+  if (cleanedArtist && isQueryableText(normalizeText(primaryTitle))) {
+    push(`${primaryTitle} ${cleanedArtist}`, "mainArtist");
+  }
+
+  // 歌名 + 歌手：歌名带 “/ 演唱者” 时，整串搜不到平台条目（`0好感度 /重音テト`），
+  // 但 `0好感度 sasaki` 能搜到原曲；这里用拆出来的歌名再配一次歌手。
+  const titleOnlyForArtist = splitSlashParts(outside)
+    .map(part => removeTrailingTagSegments(part.replace(/[\s\-–—|｜/／]+$/u, "").trim()))
+    .find(part => part && !isPerformerName(part) && !matchesArtistName(part, artist));
+  if (cleanedArtist && titleOnlyForArtist && isQueryableText(normalizeText(titleOnlyForArtist))) {
+    push(`${titleOnlyForArtist} ${cleanedArtist}`, "mainArtist");
   }
 
   // 阶段4：标题里的 “/” 分隔符两边单独搜索。
@@ -498,7 +750,6 @@ export function buildSearchQueries(title?: string, artist?: string): SearchQuery
   // 只在真的含分隔符时才拆，避免给普通标题多生成一条等于主标题的冗余查询。
   const slashSources = [outside, ...bracketCandidates.map(segment => segment.content)];
   const slashParts = new Set<string>();
-  const artistNormalizedForSlash = normalizeText(artist);
 
   for (const source of slashSources) {
     if (!/[／/]/.test(source)) continue;
@@ -507,8 +758,9 @@ export function buildSearchQueries(title?: string, artist?: string): SearchQuery
       const cleaned = removeTrailingTagSegments(part.replace(/[\s\-–—|｜/／]+$/u, "").trim());
       if (!isQueryableText(normalizeText(cleaned))) continue;
       if (isFilterableTagContent(cleaned) || isVersionWordContent(cleaned)) continue;
-      // 分隔符另一边是歌手名时不单独搜，否则会搜出歌手的所有歌
-      if (artistNormalizedForSlash && normalizeText(cleaned) === artistNormalizedForSlash) continue;
+      // 分隔符另一边是歌手/演唱者名时不单独搜，否则会搜出歌手的所有歌
+      if (isPerformerName(cleaned)) continue;
+      if (matchesArtistName(cleaned, artist)) continue;
 
       slashParts.add(cleaned);
     }
@@ -599,7 +851,7 @@ const MIN_TITLE_VARIANT_LENGTH = 1;
 /** 正文写法达到这个分数后，不再用括号里的译名/原名参与比较 */
 const SECONDARY_VARIANT_SKIP_THRESHOLD = 0.8;
 
-function getTitleVariants(title?: string, artist?: string): string[] {
+function getTitleVariants(title?: string, artist?: string, options: { includeHead?: boolean } = {}): string[] {
   const raw = title?.trim();
   if (!raw) return [];
 
@@ -609,11 +861,34 @@ function getTitleVariants(title?: string, artist?: string): string[] {
   const variants = new Set<string>();
   const artistNormalized = normalizeText(artist);
 
+  const isArtistSegment = (part: string) => {
+    if (isPerformerName(part)) return true;
+    if (!artistNormalized) return false;
+
+    const normalized = normalizeText(part);
+    if (!normalized) return false;
+    if (normalized === artistNormalized) return true;
+
+    // `MIMI feat. ヰ世界情緒`：剥掉参与者标注后只剩歌手名，整段都是歌手信息
+    const withoutCredit = normalizeText(part.replace(CREDIT_SUFFIX_PATTERN, ""));
+    if (withoutCredit && withoutCredit !== normalized) {
+      if (withoutCredit === artistNormalized || artistNormalized.includes(withoutCredit)) return true;
+    }
+
+    // 容忍 `Noir` vs `Noir_诺亚尔` 这类带后缀的 UP 主名；
+    // 只在段足够长时启用包含判断，避免把歌名里的短词误当成歌手
+    if (normalized.length >= 3 && (artistNormalized.includes(normalized) || normalized.includes(artistNormalized))) {
+      return true;
+    }
+
+    return false;
+  };
+
   const addPartVariant = (part: string) => {
     const normalized = normalizeText(part);
     if (normalized.length < MIN_TITLE_VARIANT_LENGTH) return;
-    // "歌手 - 歌名" 里的歌手段不能当成歌名，否则歌手同名歌曲会拿满分
-    if (artistNormalized && normalized === artistNormalized) return;
+    // 歌手 / 参与者段不能当成歌名，否则歌手同名歌曲会拿满分
+    if (isArtistSegment(part)) return;
 
     variants.add(normalized);
   };
@@ -646,6 +921,13 @@ function getTitleVariants(title?: string, artist?: string): string[] {
     // 短歌名（3 个汉字）对上长标题时会被占比门槛拦掉，所以写法侧也要剥一次。
     const withoutCredit = outside.replace(CREDIT_SUFFIX_PATTERN, "");
     if (withoutCredit !== outside) addPartVariant(withoutCredit);
+
+    // 长标题里的歌名头部（`千本樱 初音ミク 中日双语…` -> `千本樱`）。
+    // 只对目标标题启用：候选名的首段可能是任意短词，加进来会误配。
+    if (options.includeHead) {
+      const head = getHeadTitleVariant(raw, artist);
+      if (head) variants.add(head);
+    }
   }
 
   // 正式别名括号的内容就是歌名本身，始终参与比较
@@ -706,6 +988,8 @@ function getSecondaryTitleVariants(title?: string, artist?: string): string[] {
       .filter(segment => !isVersionWordContent(segment.content))
       .map(segment => normalizeText(segment.content))
       .filter(normalized => normalized.length >= MIN_TITLE_VARIANT_LENGTH)
+      // 括号里是演唱者名时不能当歌名
+      .filter(normalized => !PERFORMER_NAME_SET.has(normalized))
       // 括号里是歌手名时不能当歌名，否则同名于歌手的歌曲会拿满分
       .filter(normalized => !artistNormalized || normalized !== artistNormalized)
   );
@@ -722,13 +1006,20 @@ function titleSimilarity(
   artist?: string,
   options: { allowSecondary?: boolean } = {},
 ) {
-  const titleVariants = getTitleVariants(title, artist);
+  const titleVariants = getTitleVariants(title, artist, { includeHead: true });
   const candidateVariants = getTitleVariants(candidateName);
   if (!titleVariants.length || !candidateVariants.length) return 0;
 
   let best = 0;
   for (const a of titleVariants) {
     for (const b of candidateVariants) best = Math.max(best, nameSimilarity(a, b));
+  }
+
+  // 候选名括号里的译名/原名与目标主写法精确相等（`Execution Clap（处刑鼓掌）`）：
+  // 同一首歌的不同语言标题不能因为候选正文是英文就判为不匹配。
+  const titleVariantSet = new Set(titleVariants);
+  for (const variant of getSecondaryTitleVariants(candidateName)) {
+    if (titleVariantSet.has(variant)) return 1;
   }
 
   // 正文写法已经命中，或不允许次优先时，直接用正文分数
@@ -780,6 +1071,37 @@ function isUnwantedInstrumental(targetVersions: Set<string>, candidateName: stri
   return INSTRUMENTAL_VERSION_TAGS.some(tag => candidateVersions.has(tag));
 }
 
+/**
+ * 翻唱 / 中文填词 / 八音盒等版本：歌词和原曲不是同一份（填词版整首词都换了），
+ * 目标标题没有声明是这类版本时不能拿来当目标歌的歌词。
+ */
+const COVER_VERSION_TAGS = ["翻唱", "cover", "填词", "中文填词", "八音盒", "music box", "中译版", "中译"].map(tag =>
+  normalizeText(tag),
+);
+
+function isUnwantedCoverVersion(targetVersions: Set<string>, candidateName: string) {
+  const candidateVersions = extractVersionTags(candidateName);
+  const wantsCover = COVER_VERSION_TAGS.some(tag => targetVersions.has(tag));
+  if (wantsCover) return false;
+
+  return COVER_VERSION_TAGS.some(tag => candidateVersions.has(tag));
+}
+
+/**
+ * slashSplit 的前缀校验：候选正名必须是查询词开头。
+ * 例外：候选名括号里写着这个查询词（`Execution Clap（处刑鼓掌）`），说明平台把中译名
+ * 放在括号里，正名是英文；这种候选应该放行，否则跨语言标题永远搜不到。
+ */
+function isSlashSplitCandidate(candidate: LyricsCandidate, coreName: string) {
+  const queryCore = normalizeText(candidate.query);
+  if (!queryCore) return false;
+  if (coreName.startsWith(queryCore)) return true;
+
+  return getSecondaryTitleVariants(candidate.name).some(
+    variant => variant === queryCore || variant.startsWith(queryCore),
+  );
+}
+
 function artistMatches(targetArtist: string | undefined, artists: string[]) {
   const target = normalizeText(targetArtist);
   if (!target) return false;
@@ -801,6 +1123,77 @@ function getDurationDiff(candidateDuration?: number, targetDuration?: number) {
   return Math.abs(candidateDuration - targetDuration);
 }
 
+/**
+ * UP 主名转搜索用歌手名：B 站账号常带平台后缀（`sasaki__official`、`MIMI_music`、
+ * `r-906_arukuremu`），直接用整串搜不到平台条目，去掉后缀再搜。
+ */
+function getQueryableArtist(artist?: string) {
+  const raw = artist?.trim();
+  if (!raw) return "";
+
+  const cleaned = raw
+    .replace(/[_\-–—\s]+(official|music|channel|ch|jp|p|officialchannel|_official)$/i, "")
+    .replace(/[_]+/g, " ")
+    .trim();
+
+  return cleaned || raw;
+}
+
+/**
+ * 标题里的「歌名头部」：正文第一个空格前的片段。
+ * 长标题常是 `千本樱 初音ミク 中日双语附罗马音 …`，歌名只占开头一段，
+ * 用整串算相似度会被后面的描述词稀释到 0.1，必须单独取出来比。
+ * 第一段是歌手/演唱者名时不返回，避免拿歌手名去匹配。
+ */
+function getHeadTitleVariant(title?: string, artist?: string) {
+  const raw = title?.trim();
+  if (!raw) return "";
+
+  const outside = removeBracketSegments(raw, parseBracketSegments(raw));
+  const head = removeTrailingTagSegments(outside.trim().split(/\s+/)[0] ?? "");
+  const normalized = normalizeText(head);
+  if (!normalized || !isQueryableText(normalized)) return "";
+  if (isPerformerName(head) || matchesArtistName(head, artist)) return "";
+
+  return normalized;
+}
+
+/**
+ * 跨语言标题的强匹配：平台原曲名是英文（`Execution Clap`），B 站标题是中文
+ * （`处刑鼓掌 / Kasane teto`）。标题里的“/”拆出来的中文查询词能搜到它，
+ * 歌手和时长也都对得上，就按同一首歌处理。
+ *
+ * 只对 slashSplit 查询生效，且必须同时满足歌手匹配 + 时长差 ≤5 秒，
+ * 避免把同一位制作人的其他歌也当成目标。
+ */
+const CROSS_LANGUAGE_DURATION_TOLERANCE = 5;
+
+function isCrossLanguageSlashMatch(scored: ScoredCandidate) {
+  return (
+    scored.candidate.queryType === "slashSplit" &&
+    scored.artistMatch &&
+    scored.durationDiff !== undefined &&
+    scored.durationDiff <= CROSS_LANGUAGE_DURATION_TOLERANCE
+  );
+}
+
+/**
+ * 标题括号里写着制作人/社团名（`『像素下坠』【NONEP】`），平台条目是外文原名
+ * （`Pixel Down` / NONEP）：候选歌手与括号内容精确相等且时长对得上，视为同一首。
+ *
+ * 演唱者名（初音ミク 等）不算：几乎每首歌的候选歌手都含它，会把无关歌曲拉进来。
+ */
+function hasProducerBracketMatch(title: string, candidateArtists: string[], durationDiff?: number) {
+  if (durationDiff === undefined || durationDiff > MAX_DURATION_DIFF) return false;
+
+  const artistSet = new Set(candidateArtists.map(name => normalizeText(name)).filter(Boolean));
+
+  return parseBracketSegments(title)
+    .filter(segment => isMeaningfulBracketContent(segment.content))
+    .filter(segment => !isPerformerName(segment.content))
+    .some(segment => artistSet.has(normalizeText(segment.content)));
+}
+
 function scoreCandidate(candidate: LyricsCandidate, hints: LyricsMatchHints): ScoredCandidate {
   const coreName = extractCoreTitle(candidate.name);
 
@@ -816,12 +1209,19 @@ function scoreCandidate(candidate: LyricsCandidate, hints: LyricsMatchHints): Sc
   const bracketQuery = candidate.queryType === "bracket" ? normalizeText(candidate.query) : "";
   const bracketQuerySimilarity =
     bracketQuery && coreName.startsWith(bracketQuery) ? nameSimilarity(bracketQuery, coreName) : 0;
+  const durationDiff = getDurationDiff(candidate.duration, hints.duration);
+  const crossLanguageMatch =
+    candidate.queryType === "slashSplit" &&
+    artistMatch &&
+    durationDiff !== undefined &&
+    durationDiff <= CROSS_LANGUAGE_DURATION_TOLERANCE;
+  const producerBracketMatch = hasProducerBracketMatch(hints.title, candidate.artists, durationDiff);
 
   return {
     artistMatch,
     candidate,
     coreName,
-    durationDiff: getDurationDiff(candidate.duration, hints.duration),
+    durationDiff,
     // 主分：标题各写法与候选各写法的最优相似度；
     // 副分：完整核心名相似度，用于同分时区分「正式别名」这类更贴合的候选。
     fullNameSimilarity: nameSimilarity(extractCoreTitle(hints.title), coreName),
@@ -830,6 +1230,7 @@ function scoreCandidate(candidate: LyricsCandidate, hints: LyricsMatchHints): Sc
     nameSimilarity: Math.max(
       titleSimilarity(hints.title, candidate.name, hints.artist, { allowSecondary: artistMatch }),
       bracketQuerySimilarity,
+      crossLanguageMatch || producerBracketMatch ? 1 : 0,
     ),
     queryPriority: QUERY_PRIORITY[candidate.queryType],
     sourcePriority: SOURCE_PRIORITY[candidate.source],
@@ -840,10 +1241,11 @@ function scoreCandidate(candidate: LyricsCandidate, hints: LyricsMatchHints): Sc
 function compareScored(a: ScoredCandidate, b: ScoredCandidate) {
   return (
     b.nameSimilarity - a.nameSimilarity ||
+    // 歌手对得上时优先：同名翻唱/填词很多，歌手信息是最强的区分信号
+    Number(b.artistMatch) - Number(a.artistMatch) ||
     // 歌名相似度相同时，被更多查询词搜到的候选更可信
     b.hitCount - a.hitCount ||
     b.fullNameSimilarity - a.fullNameSimilarity ||
-    Number(b.artistMatch) - Number(a.artistMatch) ||
     Number(b.versionMatch) - Number(a.versionMatch) ||
     b.queryPriority - a.queryPriority ||
     b.sourcePriority - a.sourcePriority
@@ -876,13 +1278,19 @@ export function rankCandidates(candidates: LyricsCandidate[], hints: LyricsMatch
       // 目标不是伴奏版时，纯伴奏候选直接排除：它没有人声歌词
       if (isUnwantedInstrumental(targetVersions, scored.candidate.name)) return false;
 
+      // 目标不是翻唱/填词版时，这类版本的歌词不是原曲歌词
+      if (isUnwantedCoverVersion(targetVersions, scored.candidate.name)) return false;
+
       // 阶段4 的 “/” 拆分查询只用来找歌名：拆分片段必须出现在候选歌名的开头。
       // 歌姬名/歌手名只会出现在候选名的中间或 feat./& 之后
       // （`スプリットダンス / 初音ミク・重音テト`），以它搜到的往往是这位歌手的别的歌。
       // 用结构判断而不是歌姬名单，避免把「歌名里带人名」的正常歌曲误杀。
-      if (scored.candidate.queryType === "slashSplit") {
-        const queryCore = normalizeText(scored.candidate.query);
-        if (!queryCore || !scored.coreName.startsWith(queryCore)) return false;
+      if (
+        scored.candidate.queryType === "slashSplit" &&
+        !isSlashSplitCandidate(scored.candidate, scored.coreName) &&
+        !isCrossLanguageSlashMatch(scored)
+      ) {
+        return false;
       }
 
       // 只有"纯标签名"（MV、录音棚等）才需要主标题完全等于它；
@@ -896,13 +1304,154 @@ export function rankCandidates(candidates: LyricsCandidate[], hints: LyricsMatch
     .toSorted(compareScored);
 }
 
+/**
+ * 低置信兜底排序：所有阶段都没有合格候选时使用。
+ *
+ * 不设歌名相似度门槛、也不看时长差，只排除结构上不可能提供歌词的候选
+ * （伴奏版、纯标签名、slashSplit 误配），其余按置信度从高到低排列。
+ * 调用方取最前面的候选尝试拉歌词：宁可给一个不确定的匹配，也不直接判定无歌词。
+ */
+/** 低置信兜底的最低歌名相似度：低于这个值说明只是沾了点边，不能当歌词用 */
+const FALLBACK_MIN_SIMILARITY = 0.65;
+
+/**
+ * 兜底阶段的时长上限：正常阶段是 ±15 秒，兜底放宽到 90 秒以覆盖
+ * 视频带长 intro/outro 的情况（Still Shining 差 57 秒），
+ * 但 170 秒这种明显不是同一首的直接排除。
+ */
+const FALLBACK_MAX_DURATION_DIFF = 90;
+
+/** 同歌手 + 时长差在这个范围内，允许跨语言标题（`mirror mirror` vs `ミラーミラー`） */
+const FALLBACK_ARTIST_DURATION_TOLERANCE = 20;
+
+/**
+ * 同歌手且时长几乎相同（≤5 秒）时的强匹配：
+ * `0好感度` 与平台原名 `0ハート (feat. 重音テト) [Full Ver.]` 是同一首，
+ * 但中文译名和日文原名没有任何字面重合，只能靠歌手 + 时长确认。
+ */
+const FALLBACK_ARTIST_EXACT_TOLERANCE = 5;
+
+/**
+ * 标题/候选名里的参与者集合：feat./ft. 后面的名字，以及标题里单独成段的演唱者名。
+ * 跨语言译名（`0好感度` vs `0ハート`、`mirror mirror` vs `ミラーミラー`）字面可能毫无重合，
+ * 但演唱者/合作者往往原样保留，这是判断「同一首」最可靠的结构信号。
+ */
+const FEAT_CREDIT_PATTERN = /(?:feat(?:uring)?|ft)\.?\s*([^)\]】）]*)/i;
+
+function getParticipants(value?: string) {
+  const participants = new Set<string>();
+  const raw = value?.trim();
+  if (!raw) return participants;
+
+  const feat = raw.match(FEAT_CREDIT_PATTERN);
+  if (feat?.[1]) {
+    for (const part of feat[1].split(/[,，、&/／]+/)) {
+      const normalized = normalizeText(part);
+      if (normalized) participants.add(normalized);
+    }
+  }
+
+  const outside = removeBracketSegments(raw, parseBracketSegments(raw));
+  for (const part of splitSlashParts(outside)) {
+    if (isPerformerName(part)) participants.add(normalizeText(part));
+  }
+
+  return participants;
+}
+
+function sharesParticipant(a: Set<string>, b: Set<string>) {
+  for (const name of a) {
+    if (b.has(name)) return true;
+  }
+
+  return false;
+}
+
+export function rankFallbackCandidates(candidates: LyricsCandidate[], hints: LyricsMatchHints) {
+  const normalizedTitle = normalizeText(hints.title);
+  const targetVersions = extractVersionTags(hints.title);
+  const targetParticipants = getParticipants(hints.title);
+
+  /**
+   * 同一首歌的跨语言写法，满足其一即可：
+   * 1. 双方都带参与者标注（feat./演唱者）且有交集，时长差 ≤20 秒
+   *    （`0好感度` vs `0ハート (feat. 重音テト)`、`mirror mirror` vs `ミラーミラー`）
+   * 2. 候选是「括号里的拉丁标题」搜到的日文原名，且时长几乎相同（≤5 秒）
+   *    （`CHU-CHU DRAIN` vs `チューチュードレイン`）
+   *
+   * 两种情况都要求歌手对得上。没有参与者标注、也不是拉丁括号命中的候选
+   * （同歌手同时长的另一首歌）不会被放宽。
+   */
+  const isLatinQuery = (query?: string) => Boolean(query) && /^[\x20-\x7E]+$/.test(query!) && /[a-z]/i.test(query!);
+
+  const isCrossLanguageSameSong = (scored: ScoredCandidate) => {
+    if (scored.durationDiff === undefined) return false;
+
+    if (targetParticipants.size && sharesParticipant(targetParticipants, getParticipants(scored.candidate.name))) {
+      return scored.durationDiff <= FALLBACK_ARTIST_DURATION_TOLERANCE;
+    }
+
+    return (
+      scored.candidate.queryType === "bracket" &&
+      isLatinQuery(scored.candidate.query) &&
+      scored.durationDiff <= FALLBACK_ARTIST_EXACT_TOLERANCE
+    );
+  };
+
+  return candidates
+    .map(candidate => {
+      const scored = scoreCandidate(candidate, hints);
+
+      // 跨语言译名（`0好感度` vs `0ハート`、`mirror mirror` vs `ミラーミラー`）：
+      // 歌名文字对不上，但歌手、参与者（feat.）和时长都能对上时视为同一首。
+      if (scored.artistMatch && isCrossLanguageSameSong(scored)) {
+        scored.nameSimilarity = 1;
+      }
+
+      return scored;
+    })
+    .filter(scored => {
+      const artistConfirmed = scored.artistMatch && isCrossLanguageSameSong(scored);
+
+      // 兜底也不能只看「沾边」：至少要有像样的歌名相似度，
+      // 否则「×××イド」和「初音ミクの消失」靠「初音ミク」几个字就能撞上。
+      // 同歌手 + 时长几乎一致的跨语言译名例外（`0好感度` vs `0ハート`）。
+      if (scored.nameSimilarity < FALLBACK_MIN_SIMILARITY && !artistConfirmed) return false;
+
+      // 时长差过大的不可能是同一首（视频 intro/outro 一般不会超过 90 秒）
+      if (scored.durationDiff !== undefined && scored.durationDiff > FALLBACK_MAX_DURATION_DIFF) return false;
+
+      // 目标不是伴奏版时，伴奏候选没有人声歌词
+      if (isUnwantedInstrumental(targetVersions, scored.candidate.name)) return false;
+
+      // 目标不是翻唱/填词版时，这类版本的歌词不是原曲歌词
+      if (isUnwantedCoverVersion(targetVersions, scored.candidate.name)) return false;
+
+      if (
+        scored.candidate.queryType === "slashSplit" &&
+        !isSlashSplitCandidate(scored.candidate, scored.coreName) &&
+        !isCrossLanguageSlashMatch(scored)
+      ) {
+        return false;
+      }
+
+      if (isTagOnlyName(scored.coreName)) {
+        return normalizedTitle === scored.coreName;
+      }
+
+      return true;
+    })
+    .toSorted(compareBySelection);
+}
+
 function compareBySelection(a: ScoredCandidate, b: ScoredCandidate) {
   return (
     b.nameSimilarity - a.nameSimilarity ||
-    // 与 compareScored 一致：歌名相同时，被更多查询词搜到的候选更可信
+    // 与 compareScored 一致：歌手对得上时优先于命中次数
+    Number(b.artistMatch) - Number(a.artistMatch) ||
+    // 歌名相同时，被更多查询词搜到的候选更可信
     b.hitCount - a.hitCount ||
     b.fullNameSimilarity - a.fullNameSimilarity ||
-    Number(b.artistMatch) - Number(a.artistMatch) ||
     Number(b.versionMatch) - Number(a.versionMatch) ||
     b.queryPriority - a.queryPriority ||
     b.sourcePriority - a.sourcePriority ||
