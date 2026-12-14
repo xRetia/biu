@@ -80,6 +80,9 @@ jspm_packages/
 .nuxt
 dist
 
+# Local diagnostic/test user data
+test-userdata/
+
 # Gatsby files
 .cache/
 # Comment in the public line in if your project uses Gatsby and *not* Next.js

@@ -427,6 +427,26 @@
 - 提交信息简洁规范（推荐使用 `feat: ...`、`fix: ...` 等约定式格式）
 - PR 中附上必要的截图或说明
 
+### 依赖归属与安装
+
+本项目将渲染层依赖放在 `devDependencies`，主进程运行依赖放在 `dependencies`。拉取本次依赖迁移后，请执行**完整安装**：
+
+```bash
+pnpm install
+```
+
+不要只执行 `pnpm install --lockfile-only`，否则 `node_modules` 的 prod/dev 状态不会更新，electron-builder 可能把渲染层依赖重新打进 `app.asar`。
+
+安装后确认生产依赖恰好为 14 个：
+
+```bash
+pnpm list --prod --depth=0
+# 或运行仓库内的断言脚本
+node scripts/check-prod-deps.mjs
+```
+
+如果数量不是 14 个，请检查 `package.json` 的依赖归属和 `pnpm-lock.yaml` 是否同步。
+
 ## ♥️ Contributors
 
 <a href="https://github.com/xRetia/biu/graphs/contributors">

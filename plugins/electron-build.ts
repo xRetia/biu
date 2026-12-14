@@ -26,7 +26,18 @@ export async function buildElectron() {
         output: "dist/artifacts",
       },
       extraResources: [{ from: ELECTRON_ICON_BASE_PATH, to: ELECTRON_ICON_BASE_PATH }],
-      files: [`${ELECTRON_OUT_DIRNAME}/**`, "dist/web/**"],
+      files: [
+        `${ELECTRON_OUT_DIRNAME}/**`,
+        "dist/web/**",
+        "!node_modules/fluent-ffmpeg/coverage/**",
+        "!node_modules/fluent-ffmpeg/doc/**",
+        "!node_modules/fluent-ffmpeg/OLD/**",
+        "!node_modules/fluent-ffmpeg/tools/**",
+        "!node_modules/fluent-ffmpeg/test/**",
+        "!node_modules/fluent-ffmpeg/Makefile",
+        "!node_modules/**/*.md",
+      ],
+      asarUnpack: ["**/node_modules/font-list/**"],
       win: {
         target: [
           { target: "nsis", arch: ["x64", "arm64"] },
