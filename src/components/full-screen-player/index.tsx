@@ -382,6 +382,7 @@ const FullScreenPlayer = () => {
                     <div className="flex flex-col items-center gap-6">
                       <Image
                         src={coverSrc}
+                        fallbackSrc={playItem?.cover}
                         radius="lg"
                         className="transition-shadow ease-out"
                         classNames={{

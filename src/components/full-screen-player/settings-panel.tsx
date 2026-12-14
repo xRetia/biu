@@ -88,6 +88,9 @@ const FullScreenPlayerSettingsPanel = ({ autoDim = 0.6 }: FullScreenPlayerSettin
 
   const values = useWatch({ control });
 
+  // backgroundDim 不在这里同步：滑杆每 1% 增量都会经 useWatch 触发本 effect，
+  // 而顶层全屏播放器订阅了 backgroundDim，等于拖一下就重渲染整棵树（含播放列表与
+  // 背景层交叉淡入重建）。滑杆只在松手时提交，见下方 onChangeEnd。
   useEffect(() => {
     if (!values || typeof values !== "object") return;
     update({
@@ -95,17 +98,9 @@ const FullScreenPlayerSettingsPanel = ({ autoDim = 0.6 }: FullScreenPlayerSettin
       showSpectrum: values.showSpectrum,
       showCover: values.showCover,
       showBlurredBackground: values.showBlurredBackground,
-      backgroundDim: values.backgroundDim,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    values?.showLyrics,
-    values?.showSpectrum,
-    values?.showCover,
-    values?.showBlurredBackground,
-    values?.backgroundDim,
-    update,
-  ]);
+  }, [values?.showLyrics, values?.showSpectrum, values?.showCover, values?.showBlurredBackground, update]);
 
   useEffect(() => {
     if (!values || typeof values !== "object") return;
@@ -271,6 +266,11 @@ const FullScreenPlayerSettingsPanel = ({ autoDim = 0.6 }: FullScreenPlayerSettin
                   step={1}
                   value={field.value ?? Math.round(autoDim * 100)}
                   onChange={value => field.onChange(value ?? 0)}
+                  onChangeEnd={value => {
+                    const dim = (Array.isArray(value) ? value[0] : value) ?? 0;
+                    update({ backgroundDim: dim });
+                    setValue("backgroundDim", dim);
+                  }}
                   aria-label="背景压暗"
                   classNames={{ thumb: "after:hidden" }}
                 />
@@ -280,7 +280,10 @@ const FullScreenPlayerSettingsPanel = ({ autoDim = 0.6 }: FullScreenPlayerSettin
               <button
                 type="button"
                 className="text-small w-fit text-white/55 transition-colors hover:text-white/80"
-                onClick={() => setValue("backgroundDim", undefined)}
+                onClick={() => {
+                  setValue("backgroundDim", undefined);
+                  update({ backgroundDim: undefined });
+                }}
               >
                 跟随封面亮度
               </button>
