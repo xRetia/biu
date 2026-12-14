@@ -33,6 +33,7 @@ class FakeAudio {
   onpause?: () => void;
   onended?: () => void;
   onerror?: (err: any) => void;
+  onplaying?: () => void;
   load() {
     this.duration = 123;
     if (typeof this.ondurationchange === "function") this.ondurationchange();
@@ -40,6 +41,8 @@ class FakeAudio {
   async play() {
     this.paused = false;
     if (typeof this.onplay === "function") this.onplay();
+    // 与浏览器一致：真正开始出声时会触发 playing
+    if (typeof this.onplaying === "function") this.onplaying();
     if (typeof this.ontimeupdate === "function") this.ontimeupdate();
   }
   pause() {
