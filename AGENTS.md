@@ -158,6 +158,15 @@ pnpm knip             # 检查未使用的代码
 - 归属：主窗口是设置的唯一写入方（多窗口各持一份内存 settings，歌词条直接写盘会互相覆盖）；歌词条只发命令 + 乐观更新本地 UI
 - 控制器：`startDesktopLyricsController()`（`src/common/utils/desktop-lyrics.ts`）在主窗口按 `desktopLyricsEnabled/Locked` 驱动窗口创建、销毁与穿透切换
 
+## 版本发布铁律
+
+- 版本号固定为 `MAJOR.MINOR.PATCH-xretia`。补丁版本（如 `3.2.1-xretia`）属于 `3.2.x` 家族（`v3.2`），不得把补丁发布当作新家族。
+- CHANGELOG 每个 `MAJOR.MINOR` 家族只保留一条记录，标题使用该家族当前最新的完整版本（如 `## v3.2.1-xretia`）。
+- 发布补丁时，在上一版家族条目上追加新变更，保留原有全部记录，把标题改成最新版本并删除旧补丁标题；同家族禁止并存 `v3.2.0-xretia` 与 `v3.2.1-xretia` 两条。
+- 家族的 compare 链接从上一家族最新 tag 指向当前家族最新 tag（如 `v3.1.0-xretia...v3.2.1-xretia`）。
+- 发版必须同步所有版本号：`package.json`、`docs/index.html` 的 aria-label、下载 `VERSION`、滚动 `target`，以及 `CHANGELOG.md` 标题。tag 名必须与 CHANGELOG 的 `##` 标题逐字符一致。
+- 发布流程：版本变更提交到 `master` 并推送，再推送 `vX.Y.Z-xretia` tag，由 Release workflow 构建并发布全平台产物。
+
 ## 修改记录
 
 本文件不再记录开发日志。所有修改记录与开发注意事项统一维护在 [开发文档.md](./开发文档.md)，新增或修改功能后请更新该文档，不要写回 AGENTS.md。

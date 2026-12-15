@@ -1,10 +1,10 @@
 # Changelog
 
-## v3.2.0-xretia
+## v3.2.1-xretia
 
-[compare changes](https://github.com/xRetia/biu/compare/v3.1.0-xretia...v3.2.0-xretia)
+[compare changes](https://github.com/xRetia/biu/compare/v3.1.0-xretia...v3.2.1-xretia)
 
-这一版重点在播放稳定性和歌词体验：随机播放、失败回退、歌词匹配与翻译兜底都改了，小窗底板换成跨平台半透明胶囊。
+这一版重点在播放稳定性、歌词体验与全屏封面容错：随机播放、失败回退、歌词匹配与翻译兜底都改了，小窗底板换成跨平台半透明胶囊；补丁版修复了背景压暗拖动时的封面 404 重试循环。
 
 ### 🚀 新功能
 
@@ -23,6 +23,7 @@
 
 ### 🩹 修复问题
 
+- **背景压暗 404 与封面重试**：稳定封面 `onError` 引用，失败时按“带参数缩略图 → 原图 → 备用封面 → 占位图”回退；背景压暗滑杆改为松手才提交，拖动不再重渲染全屏播放器与播放列表，修复高频 404 重试和 React #185 崩溃 ([14b5392](https://github.com/xRetia/biu/commit/14b5392))
 - **背景过亮歌词看不清**：全屏播放器改用感知亮度自适应压暗层，同时修正失效的 CSS background 简写 ([aa1312b](https://github.com/xRetia/biu/commit/aa1312b))
 - **播放失败自动跳过**：切歌拿不到播放链接先重试一次，再回退兼容音轨与备用 CDN，仍失败才跳下一首；连续失败上限改为 5 次，手动播放不受影响 ([9f7a8b2](https://github.com/xRetia/biu/commit/9f7a8b2), [622e8d5](https://github.com/xRetia/biu/commit/622e8d5), [09e82cf](https://github.com/xRetia/biu/commit/09e82cf))
 - **歌词匹配**：NFKC 归一化特殊标题，演唱者不再当歌名，排除翻唱、中文填词、八音盒和纯音乐占位歌词，跨语言按歌手加时长确认 ([f040c6e](https://github.com/xRetia/biu/commit/f040c6e))
