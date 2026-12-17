@@ -167,12 +167,15 @@ function startMiniPlayerMainSync() {
           isPlaying: state.isPlaying,
           playMode: state.playMode,
           duration: state.duration,
+          // 队列里的 MV 条目在 expandPages() 补齐 cid 之前没有 cid，快照里缺 cid 小窗就不会拉歌词；cid 补齐后要再推一包
+          cid: state.list.find(item => item.id === state.playId)?.cid,
         },
         {
           playId: prevState.playId,
           isPlaying: prevState.isPlaying,
           playMode: prevState.playMode,
           duration: prevState.duration,
+          cid: prevState.list.find(item => item.id === prevState.playId)?.cid,
         },
       )
     ) {

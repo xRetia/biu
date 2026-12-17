@@ -60,6 +60,18 @@ const Lyrics = ({
   const lineRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const [centerPadding, setCenterPadding] = useState(0);
   const playId = usePlayList(s => s.playId);
+  /**
+   * 歌词抓取依赖的歌曲标识（bvid-cid）。
+   *
+   * 队列里的 MV 条目在 `expandPages()` 异步补齐 `cid` 之前没有 `cid`：切歌（自动播下一首）
+   * 时抓取 effect 先跑，读到的条目还没有 `cid` 就早退；之后 `cid` 补齐只会更新列表数组，
+   * `playId` 没变，不会再抓 —— 表现就是「往后的歌全都没有歌词，切走再切回来才有」。
+   * 加了这个 selector，`cid` 一到 key 就从 "" 变成 "bvid-cid"，抓取 effect 随之重跑。
+   */
+  const lyricsKey = usePlayList(s => {
+    const item = s.getPlayItem();
+    return item?.cid ? `${item.bvid ?? ""}-${item.cid}` : "";
+  });
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
   const [translatedLyrics, setTranslatedLyrics] = useState<LyricLine[]>([]);
   const [offset, setOffset] = useState<number>(DEFAULT_OFFSET);
@@ -71,6 +83,23 @@ const Lyrics = ({
   const [activeIndex, setActiveIndex] = useState(-1);
   const [isFontSizeOpen, setIsFontSizeOpen] = useState(false);
   const [isOffsetOpen, setIsOffsetOpen] = useState(false);
+
+  /**
+   * 后台恢复用的歌词抓取账本。
+   *
+   * 抓取只在 `playId` 变化时触发一次（见下方 effect）。窗口放到后台
+   * （`document.hidden`）期间如果正好切歌、或者抓取没跑起来 / 没拿到歌词，
+   * 回到前台没有任何重试入口，界面就会一直停在「暂无歌词」。
+   * 这里记下这次抓取属于哪首歌、是否跨过后台、是否已结束，回到前台时
+   * 据此决定要不要再拉一次。
+   */
+  const [reloadToken, setReloadToken] = useState(0);
+  const lyricsRef = useRef<LyricLine[]>([]);
+  const lyricsAttemptRef = useRef<{ key: string; completed: boolean; inBackground: boolean } | null>(null);
+
+  useEffect(() => {
+    lyricsRef.current = lyrics;
+  }, [lyrics]);
 
   /**
    * 字号/偏移弹窗打开期间，父级不能按「鼠标静止 3 秒」自动隐藏控制栏。
@@ -157,6 +186,7 @@ const Lyrics = ({
     setFuriganaMap({});
 
     const playItem = usePlayList.getState().getPlayItem();
+    const songKey = playItem?.bvid && playItem?.cid ? `${playItem.bvid}-${playItem.cid}` : "";
     const fetchLyrics = async () => {
       if (!playItem?.cid) {
         setLyrics([]);
@@ -169,10 +199,14 @@ const Lyrics = ({
       if (Number.isNaN(cidAsNumber)) {
         setLyrics([]);
         setTranslatedLyrics([]);
+        setIsLoading(false);
         return;
       }
 
       setIsLoading(true);
+
+      const attempt = { key: songKey, completed: false, inBackground: Boolean(document.hidden) };
+      lyricsAttemptRef.current = attempt;
 
       try {
         const cached = await tryLoadCachedLyrics();
@@ -186,6 +220,7 @@ const Lyrics = ({
           if (hasLyrics || hasTranslated) {
             setLyrics(parseLrc(cached.lyrics));
             setTranslatedLyrics(parseLrc(cached.tLyrics));
+            setIsLoading(false);
             return;
           }
         }
@@ -225,6 +260,8 @@ const Lyrics = ({
         setTranslatedLyrics([]);
       } finally {
         if (!canceled) {
+          attempt.completed = true;
+          attempt.inBackground = attempt.inBackground || Boolean(document.hidden);
           setIsLoading(false);
         }
       }
@@ -235,7 +272,36 @@ const Lyrics = ({
     return () => {
       canceled = true;
     };
-  }, [parseLrc, playId, tryLoadCachedLyrics]);
+  }, [parseLrc, playId, lyricsKey, tryLoadCachedLyrics, reloadToken]);
+
+  /**
+   * 回到前台时检查当前这首歌的歌词抓取账本：
+   * - 账本还属于上一首歌（后台期间切歌、抓取 effect 没跑起来）→ 重新抓取
+   * - 跨过后台且一条歌词都没有（后台里的抓取失败或没搜到）→ 补拉一次
+   * 前台正常完成的抓取不动，抓取成功有歌词的更不重复请求。
+   */
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.hidden) return;
+
+      const playItem = usePlayList.getState().getPlayItem();
+      if (!playItem?.bvid || !playItem?.cid) return;
+
+      const key = `${playItem.bvid}-${playItem.cid}`;
+      const attempt = lyricsAttemptRef.current;
+      // 账本还属于上一首歌（后台期间切歌、抓取 effect 没跑起来）
+      const isMissedSong = !attempt || attempt.key !== key;
+      // 跨过后台且一条歌词都没有（后台里的抓取失败或没搜到）
+      const isEmptyAfterBackground = Boolean(attempt?.inBackground) && !lyricsRef.current.length;
+
+      if (isMissedSong || isEmptyAfterBackground) {
+        setReloadToken(count => count + 1);
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, []);
 
   const translationMap = useMemo(() => {
     if (!translatedLyrics?.length) return new Map<number, string>();
