@@ -11,7 +11,7 @@ import { postPassportLoginWebLoginPassword } from "@/service/passport-login-web-
 
 export interface PasswordLoginProps {
   onClose: () => void;
-  updateUserData: (refreshToken?: string) => Promise<void>;
+  updateUserData: (refreshToken?: string) => Promise<boolean>;
 }
 
 interface PasswordLoginForm {
@@ -87,9 +87,12 @@ const PasswordLogin = ({ onClose, updateUserData }: PasswordLoginProps) => {
       });
 
       if (resp.code === 0) {
-        addToast({ title: "登录成功", color: "success" });
-        await updateUserData(resp.data?.refresh_token);
-        onClose?.();
+        const success = await updateUserData(resp.data?.refresh_token);
+
+        if (success) {
+          addToast({ title: "登录成功", color: "success" });
+          onClose?.();
+        }
       } else {
         addToast({ title: resp.message || "登录失败", color: "danger" });
       }

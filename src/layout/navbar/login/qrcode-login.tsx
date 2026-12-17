@@ -9,7 +9,7 @@ import { getPassportLoginWebQrcodePoll } from "@/service/passport-login-web-qrco
 
 type QrcodeLoginProps = {
   onClose: () => void;
-  updateUserData: (refreshToken?: string) => Promise<void>;
+  updateUserData: (refreshToken?: string) => Promise<boolean>;
 };
 
 const QrcodeLogin = ({ onClose, updateUserData }: QrcodeLoginProps) => {
@@ -37,11 +37,15 @@ const QrcodeLogin = ({ onClose, updateUserData }: QrcodeLoginProps) => {
         if (pollData?.code === 0) {
           const { refresh_token } = pollData;
 
-          await updateUserData(refresh_token);
+          cancelPoll();
+
+          if (!(await updateUserData(refresh_token))) {
+            refreshCode().catch(() => undefined);
+            return;
+          }
 
           addToast({ title: "登录成功", color: "success" });
           onClose();
-          cancelPoll();
         }
 
         if (pollData?.code === 86038) {

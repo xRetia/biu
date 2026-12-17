@@ -38,11 +38,19 @@ const Login = ({ isOpen, onOpenChange }: Props) => {
 
         const user = useUser.getState().user;
 
-        if (user?.mid) {
+        if (!user?.isLogin) {
+          addToast({ title: "登录失败，请稍后重试", color: "danger" });
+          return false;
+        }
+
+        if (user.mid) {
           await Promise.allSettled([updateCreatedFavorites(user.mid), updateCollectedFavorites(user.mid)]);
         }
+
+        return true;
       } catch {
         addToast({ title: "更新用户信息失败", color: "danger" });
+        return false;
       }
     },
     [updateCollectedFavorites, updateCreatedFavorites, updateToken, updateUser],

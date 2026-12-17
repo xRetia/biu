@@ -36,7 +36,7 @@ export function installWebRequestInterceptors() {
       return;
     }
 
-    const raw = responseHeaders[setCookieKey.toLowerCase()];
+    const raw = responseHeaders[setCookieKey];
     const cookies = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
 
     const rewritten = cookies.map(cookie => {
