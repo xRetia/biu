@@ -316,10 +316,14 @@ const FILTERABLE_TAG_SET = new Set(FILTERABLE_TAGS.map(tag => normalizeText(tag)
 const VERSION_WORD_SET = new Set(VERSION_WORDS.map(word => normalizeText(word)));
 
 /**
- * 演唱者/虚拟歌手名：出现在标题里时只是说明谁唱的，不是歌名。
+ * 演唱者/虚拟歌手名：出现在标题里时通常只是说明谁唱的，不是歌名。
  * 例如 `×××イド/初音ミク` 的 `初音ミク`、`【初音ミク】你听见了吗` 的括号内容。
  * 不排除的话会拿「初音ミク」去搜歌名，搜出「初音ミクの消失」这类同歌手别的歌。
  * 只做整段相等匹配，避免误伤歌名里正常出现的人名。
+ *
+ * 名单是封闭的，而且与歌名空间有交集（歌名就叫 Miku、初音ミク 的情况确实存在），
+ * 所以它只算「可疑」：仅在标题里还有别的歌名写法时才把命中的词剔掉；
+ * 书名号里的内容本来就不参与这个过滤，别无其他歌名时也放行（见 buildSearchQueries）。
  */
 const PERFORMER_NAMES = [
   "初音ミク",
@@ -580,11 +584,10 @@ export function extractCoreTitle(title?: string) {
   if (outsideNormalized.length < 2) {
     const formalContents = segments
       .filter(segment => segment.priority === 1 && isMeaningfulBracketContent(segment.content))
-      .filter(segment => !isPerformerName(segment.content))
       .map(segment => segment.content);
     const meaningfulContents = segments
       .filter(segment => isMeaningfulBracketContent(segment.content))
-      .filter(segment => !isPerformerName(segment.content))
+      .filter(segment => !isPerformerBracketSegment(segment))
       .filter(
         segment =>
           segment.priority === 1 ||
@@ -593,7 +596,7 @@ export function extractCoreTitle(title?: string) {
       .map(segment => segment.content);
     const contents = formalContents.length
       ? meaningfulContents
-      : segments.filter(segment => !isPerformerName(segment.content)).map(segment => segment.content);
+      : segments.filter(segment => !isPerformerBracketSegment(segment)).map(segment => segment.content);
 
     return normalizeText(contents.join(" ")) || normalizeText(raw);
   }
@@ -602,7 +605,7 @@ export function extractCoreTitle(title?: string) {
     .filter(segment => isMeaningfulBracketContent(segment.content))
     .filter(segment => !isFilterableTagContent(segment.content))
     .filter(segment => !isVersionWordContent(segment.content))
-    .filter(segment => !isPerformerName(segment.content))
+    .filter(segment => !isPerformerBracketSegment(segment))
     .map(segment => segment.content)
     .join(" ");
 
@@ -653,17 +656,24 @@ export function buildSearchQueries(title?: string, artist?: string): SearchQuery
 
   // q1：括号内有意义的文字；标题只有括号内容时，正式书名号里的标签/版本词可保留，
   // 其他括号里的标签、版本词不单独优先搜
-  const bracketCandidates = segments
+  const querableBrackets = segments
     .filter(segment => isMeaningfulBracketContent(segment.content))
     .filter(segment => !isFilterableTagContent(segment.content) || (titleIsBracketOnly && segment.priority === 1))
     .filter(segment => !isVersionWordContent(segment.content) || (titleIsBracketOnly && segment.priority === 1))
-    .filter(segment => !isPerformerName(segment.content))
     .toSorted((a, b) => a.priority - b.priority || a.start - b.start);
-
-  bracketCandidates.forEach(segment => push(segment.content, "bracket"));
 
   // q2：去掉所有括号段后的主标题
   const mainTitle = removeTrailingTagSegments(outside);
+
+  // 与演唱者同名的括号（【初音ミク】你听见了吗）默认只当演唱者，不进歌名查询；
+  // 但名单命中只是「可疑歌名」而不是「绝不可能是歌名」：标题里没有别的可用歌名写法时
+  // （歌名恰好与歌者同名，如标题就是【Miku】），仍把它当歌名查询兜底。
+  const nonPerformerBrackets = querableBrackets.filter(segment => !isPerformerBracketSegment(segment));
+  const bracketCandidates =
+    nonPerformerBrackets.length || isQueryableText(normalizeText(mainTitle)) ? nonPerformerBrackets : querableBrackets;
+
+  bracketCandidates.forEach(segment => push(segment.content, "bracket"));
+
   if (isQueryableText(normalizeText(mainTitle))) push(mainTitle, "main");
 
   // q3：去掉括号符号但保留内部有效文字（标签段整体丢弃）
@@ -844,6 +854,14 @@ const CREDIT_SUFFIX_PATTERN = /\s+(?:feat(?:uring)?|ft|prod)(?:\.\s*|\s+)[\p{L}\
 
 /** priority 1 的括号（《》〈〉「」『』）是正式歌名引用 */
 const FORMAL_BRACKET_PRIORITY = 1;
+
+/**
+ * 书名号里写的是歌名本身（《Miku》），即使与演唱者同名也要保留；
+ * 其他括号里的演唱者名（【初音ミク】你听见了吗）才需要排除。
+ */
+function isPerformerBracketSegment(segment: BracketSegment) {
+  return segment.priority !== FORMAL_BRACKET_PRIORITY && isPerformerName(segment.content);
+}
 
 /** 单字歌名（如 Ado 的《唱》）必须保留，不能因为长度被丢掉 */
 const MIN_TITLE_VARIANT_LENGTH = 1;
@@ -1444,7 +1462,7 @@ export function rankFallbackCandidates(candidates: LyricsCandidate[], hints: Lyr
     .toSorted(compareBySelection);
 }
 
-function compareBySelection(a: ScoredCandidate, b: ScoredCandidate) {
+export function compareBySelection(a: ScoredCandidate, b: ScoredCandidate) {
   return (
     b.nameSimilarity - a.nameSimilarity ||
     // 与 compareScored 一致：歌手对得上时优先于命中次数

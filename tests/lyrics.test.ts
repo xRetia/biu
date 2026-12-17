@@ -566,6 +566,27 @@ describe("查询词生成", () => {
     expect(accompanimentQueries.some(query => query.type === "unbracketed" && query.query.includes("伴奏"))).toBe(true);
   });
 
+  test("书名号里的歌名与演唱者同名时仍作为歌名查询", () => {
+    // 真实案例：歌名就叫《Miku》，但 miku 也是演唱者名，不能因此被过滤掉
+    const title = "【4k 120fps HDR Hi-Res】超丝滑！超高清！《Miku》补帧！";
+
+    expect(buildSearchQueries(title)).toContainEqual({ query: "Miku", type: "bracket" });
+    expect(extractCoreTitle(title)).toContain("miku");
+
+    // 其他括号里的演唱者名仍被排除
+    expect(buildSearchQueries("【初音ミク】你听见了吗").some(query => query.query === "初音ミク")).toBe(false);
+  });
+
+  test("标题里没有别的歌名时，与演唱者同名的括号仍作为歌名查询兜底", () => {
+    expect(buildSearchQueries("【Miku】")).toContainEqual({ query: "Miku", type: "bracket" });
+    expect(buildSearchQueries("【初音ミク】")).toContainEqual({ query: "初音ミク", type: "bracket" });
+
+    // 有别的歌名可搜时照旧把演唱者括号剔除，避免搜出歌手的其他歌
+    const withOtherName = buildSearchQueries("【初音ミク】《歌姬失格》");
+    expect(withOtherName).toContainEqual({ query: "歌姬失格", type: "bracket" });
+    expect(withOtherName.some(query => query.query === "初音ミク")).toBe(false);
+  });
+
   test("多个括号时正式书名号优先于【】标签", () => {
     const bracketQueries = buildSearchQueries("【初音ミク】《歌姬失格》")
       .filter(query => query.type === "bracket")
@@ -715,7 +736,7 @@ describe("候选排序与时长选择", () => {
     expect(scored.map(item => item.candidate.id)).toEqual([2]);
   });
 
-  test("只有署名/纯音乐占位的候选被跳过", async () => {
+  test("所有候选只有署名/纯音乐占位时，采用置信度最高的一份展示，不写缓存也不机翻", async () => {
     electronMock.searchNeteaseSongs.mockResolvedValue({
       result: { songs: [{ id: 1, name: "歌姬失格", artists: [{ name: "某人" }], duration: 301_000 }] },
     });
@@ -731,7 +752,62 @@ describe("候选排序与时长选择", () => {
       duration: 301,
     });
 
-    expect(result).toBeNull();
+    expect(result?.lyrics).toEqual([
+      { time: 0, text: "作曲 : ZUN" },
+      { time: 1000, text: "编曲 : 玄女柳娟" },
+      { time: 5000, text: "纯音乐，请欣赏" },
+    ]);
+    expect(result?.tLyrics).toEqual([]);
+    expect(electronMock.translateLyrics).not.toHaveBeenCalled();
+    expect(electronMock.setStore).not.toHaveBeenCalled();
+  });
+
+  test("占位候选优先跳过，后面有真歌词的候选仍被选中", async () => {
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: {
+        songs: [
+          { id: 1, name: "歌姬失格", artists: [{ name: "某人" }], duration: 301_000 },
+          { id: 2, name: "歌姬失格", artists: [{ name: "某人" }], duration: 302_000 },
+        ],
+      },
+    });
+    electronMock.getNeteaseLyrics.mockImplementation(async ({ id }: { id: number }) => ({
+      lrc: { lyric: id === 1 ? "[00:00.00] 作曲 : ZUN\n[00:05.00]纯音乐，请欣赏" : LRC },
+    }));
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+    });
+
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+
+  test("多个占位候选时取时长最接近的", async () => {
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: {
+        songs: [
+          { id: 1, name: "歌姬失格", artists: [{ name: "某人" }], duration: 200_000 },
+          { id: 2, name: "歌姬失格", artists: [{ name: "某人" }], duration: 301_000 },
+        ],
+      },
+    });
+    electronMock.getNeteaseLyrics.mockImplementation(async ({ id }: { id: number }) => ({
+      lrc: { lyric: `[00:00.00] 作曲 : ${id === 1 ? "旧的" : "新头"}\n[00:05.00]纯音乐，请欣赏` },
+    }));
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+    });
+
+    expect(result?.lyrics[0]).toEqual({ time: 0, text: "作曲 : 新头" });
   });
 
   test("候选第 1 个时长差大、第 3 个时长完全匹配时选第 3 个", () => {
@@ -1179,6 +1255,26 @@ describe("getLyricsAuto 搜索流程", () => {
 
     expect(electronMock.searchNeteaseSongs).toHaveBeenCalledWith({ s: fallback, type: 1, limit: 20, offset: 0 });
     expect(electronMock.getNeteaseLyrics).toHaveBeenCalledWith({ id: 7 });
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+
+  test("歌名写在书名号里且与演唱者同名时能搜到歌词", async () => {
+    const title = "【4k 120fps HDR Hi-Res】超丝滑！超高清！《Miku》补帧！";
+    electronMock.searchNeteaseSongs.mockImplementation(async ({ s }: { s: string }) =>
+      s === "Miku"
+        ? { result: { songs: [{ id: 31, name: "Miku", artists: [{ name: "某人" }], duration: 200_000 }] } }
+        : { result: { songs: [] } },
+    );
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: title,
+      bvid: "BV1",
+      cid: "1",
+      duration: 200,
+    });
+
+    expect(electronMock.searchNeteaseSongs).toHaveBeenCalledWith({ s: "Miku", type: 1, limit: 20, offset: 0 });
     expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
   });
 

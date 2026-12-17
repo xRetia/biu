@@ -4,6 +4,7 @@ import { StoreNameMap } from "@shared/store";
 
 import {
   buildSearchQueries,
+  compareBySelection,
   dedupeCandidates,
   extractCoreTitle,
   getMatchedTags,
@@ -571,11 +572,21 @@ function isPlaceholderLyrics(lines: LyricLine[]) {
   return lines.every(line => CREDIT_LINE_PATTERN.test(line.text));
 }
 
+interface ResolvedPick {
+  /** 整份歌词只是署名 /「纯音乐，请欣赏」占位内容 */
+  isPlaceholder: boolean;
+  lyrics: ResolvedLyricText;
+  parsed: LyricLine[];
+}
+
 /**
  * 拉取一个候选的歌词并解析成行；失败或解析不出歌词行时返回 null。
  * `resolveCache` 复用同一首歌已拉取过的结果，避免重复请求。
  */
-async function resolvePickedLyrics(scored: ScoredCandidate, resolveCache?: Map<string, ResolvedLyricText | null>) {
+async function resolvePickedLyrics(
+  scored: ScoredCandidate,
+  resolveCache?: Map<string, ResolvedLyricText | null>,
+): Promise<ResolvedPick | null> {
   const cacheKey = getResolveCacheKey(scored.candidate);
   let lyrics: ResolvedLyricText | null;
 
@@ -591,13 +602,7 @@ async function resolvePickedLyrics(scored: ScoredCandidate, resolveCache?: Map<s
   const parsed = parseLrcToLines(lyrics.lyrics);
   if (!parsed.length) return null;
 
-  if (isPlaceholderLyrics(parsed)) {
-    console.info("[lyrics] 候选只有署名/纯音乐占位，跳过：", scored.candidate.name);
-
-    return null;
-  }
-
-  return { lyrics, parsed };
+  return { isPlaceholder: isPlaceholderLyrics(parsed), lyrics, parsed };
 }
 
 /**
@@ -614,6 +619,7 @@ async function pickFromStage(
   label: string,
   isStageOriginal = false,
   resolveCache?: Map<string, ResolvedLyricText | null>,
+  placeholders?: PickedLyrics[],
 ): Promise<PickedLyrics | null> {
   const ranked = rankCandidates(candidates, hints);
   logScoredCandidates(label, ranked);
@@ -624,6 +630,14 @@ async function pickFromStage(
   for (const scored of ordered) {
     const resolved = await resolvePickedLyrics(scored, resolveCache);
     if (!resolved) continue;
+
+    // 只有署名 /「纯音乐，请欣赏」的占位歌词：这里先跳过，继续找有没有带真正歌词的候选；
+    // 同时记下来，全部阶段都没拿到正常歌词时取置信度最高的一份兜底展示（用户还想看到作者等信息）
+    if (resolved.isPlaceholder) {
+      placeholders?.push({ candidate: scored.candidate, lyrics: resolved.lyrics, parsed: resolved.parsed, scored });
+
+      continue;
+    }
 
     const reason = isStageOriginal ? "完整标题命中" : scored.durationDiff !== undefined ? "时长最接近" : "歌名相似度";
 
@@ -662,6 +676,7 @@ async function pickFromFallbackPool(
   candidates: LyricsCandidate[],
   hints: LyricsMatchHints,
   resolveCache?: Map<string, ResolvedLyricText | null>,
+  placeholders?: PickedLyrics[],
 ): Promise<PickedLyrics | null> {
   const ranked = rankFallbackCandidates(dedupeCandidates(candidates), hints);
   logScoredCandidates("低置信兜底", ranked);
@@ -670,6 +685,12 @@ async function pickFromFallbackPool(
   for (const scored of ranked.slice(0, FALLBACK_ATTEMPTS)) {
     const resolved = await resolvePickedLyrics(scored, resolveCache);
     if (!resolved) continue;
+
+    if (resolved.isPlaceholder) {
+      placeholders?.push({ candidate: scored.candidate, lyrics: resolved.lyrics, parsed: resolved.parsed, scored });
+
+      continue;
+    }
 
     console.info("[lyrics] 低置信兜底选择：", {
       reason: "无合格候选，取置信度最高",
@@ -717,18 +738,18 @@ async function cacheLyrics(bvid: string, cid: string, lyrics: string, tLyrics?: 
 /**
  * 统一出口：优先自带译文，没有非中文原文再走机器翻译，并回写缓存。
  *
- * 低置信兜底结果不写缓存：它很可能是错的，写进去就再也不会重新搜索了；
- * 不写则下次播放重新走一遍搜索，代价与原来「无歌词」时相同。
+ * 低置信兜底 / 占位兜底结果不写缓存：它们很可能是错的或被当成正常歌词锁定，
+ * 写进去就再也不会重新搜索了；不写则下次播放重新走一遍搜索，代价与原来「无歌词」时相同。
  */
 async function finalizeLyrics(
   picked: PickedLyrics | null,
   cacheKey: { bvid?: string; cid?: string },
-  options: { cache?: boolean } = {},
+  options: { cache?: boolean; translate?: boolean } = {},
 ): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
   if (!picked) return null;
 
   let tLyrics = parseLrcToLines(picked.lyrics.tLyrics);
-  if (!tLyrics.length) tLyrics = await translateLyricLines(picked.parsed);
+  if (!tLyrics.length && options.translate !== false) tLyrics = await translateLyricLines(picked.parsed);
 
   if (options.cache !== false && cacheKey.bvid && cacheKey.cid) {
     await cacheLyrics(cacheKey.bvid, cacheKey.cid, picked.lyrics.lyrics, serializeLrcToText(tLyrics));
@@ -822,16 +843,24 @@ async function searchAndPickStage(
   isStageOriginal: boolean,
   resolveCache: Map<string, ResolvedLyricText | null>,
   fallbackPool?: LyricsCandidate[],
+  placeholders?: PickedLyrics[],
 ): Promise<PickedLyrics | null> {
   const neteaseCandidates = await searchNeteaseCandidates(stageQueries);
-  const neteasePick = await pickFromStage(neteaseCandidates, hints, `${label}-网易云`, isStageOriginal, resolveCache);
+  const neteasePick = await pickFromStage(
+    neteaseCandidates,
+    hints,
+    `${label}-网易云`,
+    isStageOriginal,
+    resolveCache,
+    placeholders,
+  );
   if (neteasePick) return neteasePick;
 
   const lrclibCandidates = await searchLrclibCandidates(stageQueries);
   const merged = dedupeCandidates([...neteaseCandidates, ...lrclibCandidates]);
   fallbackPool?.push(...merged);
 
-  return pickFromStage(merged, hints, `${label}-合并`, isStageOriginal, resolveCache);
+  return pickFromStage(merged, hints, `${label}-合并`, isStageOriginal, resolveCache, placeholders);
 }
 
 export async function getLyricsAuto({
@@ -877,9 +906,11 @@ export async function getLyricsAuto({
   const resolveCache = new Map<string, ResolvedLyricText | null>();
   // 各阶段搜到的全部候选：正常流程都没选出结果时，从这里按置信度取最高的兜底
   const fallbackPool: LyricsCandidate[] = [];
+  // 沿途遇到的「纯音乐 / 只有署名」占位结果：没有正常歌词时取置信度最高的一份展示
+  const placeholders: PickedLyrics[] = [];
   const stage1Queries = stages[0];
   const stage1Promise = stage1Queries.length
-    ? searchAndPickStage(stage1Queries, hints, "阶段1", true, resolveCache, fallbackPool)
+    ? searchAndPickStage(stage1Queries, hints, "阶段1", true, resolveCache, fallbackPool, placeholders)
     : Promise.resolve(null);
 
   // 1. B 站字幕：有字幕就最优先返回
@@ -895,15 +926,54 @@ export async function getLyricsAuto({
     const stageQueries = stages[stage - 1];
     if (!stageQueries.length) continue;
 
-    const picked = await searchAndPickStage(stageQueries, hints, `阶段${stage}`, false, resolveCache, fallbackPool);
+    const picked = await searchAndPickStage(
+      stageQueries,
+      hints,
+      `阶段${stage}`,
+      false,
+      resolveCache,
+      fallbackPool,
+      placeholders,
+    );
     if (picked) return finalizeLyrics(picked, { bvid, cid });
   }
 
   // 4. 所有阶段都没有合格候选：从全部候选里取置信度最高的，不再直接判定无歌词
-  const fallbackPick = await pickFromFallbackPool(fallbackPool, hints, resolveCache);
+  const fallbackPick = await pickFromFallbackPool(fallbackPool, hints, resolveCache, placeholders);
   if (fallbackPick) return finalizeLyrics(fallbackPick, { bvid, cid }, { cache: false });
+
+  // 5. 所有歌词源都只有署名/纯音乐占位：取置信度最高的一份展示（仍能看到作者等信息），不写缓存、不做机翻
+  const placeholderPick = pickPlaceholderPick(placeholders);
+  if (placeholderPick) {
+    console.info("[lyrics] 无正常歌词，采用纯音乐/署名占位兜底：", {
+      name: placeholderPick.candidate.name,
+      duration: placeholderPick.candidate.duration,
+      targetDuration: hints.duration,
+      durationDiff: placeholderPick.scored.durationDiff,
+      query: placeholderPick.candidate.query,
+      queryType: placeholderPick.candidate.queryType,
+      source: placeholderPick.candidate.source,
+    });
+
+    return finalizeLyrics(placeholderPick, { bvid, cid }, { cache: false, translate: false });
+  }
 
   console.info("[lyrics] 所有歌词源均未命中：", title);
 
   return null;
+}
+
+/** 占位兜底的挑选：同一候选可能被多个阶段重复记下，先去重，再按置信度/时长最接近排序取第一个 */
+function pickPlaceholderPick(placeholders: PickedLyrics[]) {
+  const map = new Map<string, PickedLyrics>();
+  for (const picked of placeholders) {
+    const key = getResolveCacheKey(picked.candidate);
+    if (map.has(key)) continue;
+
+    map.set(key, picked);
+  }
+
+  const [best] = [...map.values()].toSorted((a, b) => compareBySelection(a.scored, b.scored));
+
+  return best ?? null;
 }
