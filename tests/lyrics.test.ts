@@ -873,6 +873,152 @@ describe("候选排序与时长选择", () => {
     expect(result?.lyrics).toEqual([{ time: 1000, text: "ガンガン鳴らせ" }]);
   });
 
+  test("歌手名写在标题里时，原曲优先于翻唱版本", () => {
+    const original = candidate({
+      id: 1,
+      name: "妄想感傷代償連盟",
+      artists: ["DECO*27", "初音ミク"],
+      duration: 270.048,
+    });
+    const cover = candidate({
+      id: 2,
+      name: "妄想感傷代償連盟 (feat. 宵崎奏&東雲絵名&初音ミク)",
+      artists: ["25時、ナイトコードで。", "初音ミク"],
+      duration: 267.5,
+    });
+    const hints = { artist: "阿赫official", duration: 268, title: "【初音ミク】妄想感傷代償連盟【DECO*27】" };
+    const scored = rankCandidates([cover, original], hints);
+
+    expect(scored.map(item => item.candidate.id)).toEqual([1, 2]);
+    expect(orderCandidates(scored, 268)[0].candidate.id).toBe(1);
+  });
+
+  test("歌名完全命中且歌手匹配时，允许 15~30 秒时长差", () => {
+    const correct = candidate({ id: 1, name: "ワンダー", artists: ["r-906", "初音ミク"], duration: 180 });
+    const wrong = candidate({
+      id: 2,
+      name: "トンデモワンダーズ",
+      artists: ["sasakure.UK", "初音ミク", "KAITO"],
+      duration: 195.822,
+    });
+    const hints = { artist: "r-906_arukuremu", duration: 198, title: "【本家投稿】ワンダー / r-906 feat. 初音ミク" };
+    const scored = rankCandidates([wrong, correct], hints);
+
+    expect(orderCandidates(scored, 198)[0].candidate.id).toBe(1);
+  });
+
+  test("候选括号里的版本标签参与比较，Remix 条目不被原版别名抢走", () => {
+    const remix = candidate({
+      id: 1,
+      name: "モニタリング (Best Friend Remix)(feat. 初音ミク)",
+      artists: ["DECO*27", "初音ミク"],
+      duration: 178.382,
+      aliases: ["誓见"],
+    });
+    const original = candidate({
+      id: 2,
+      name: "モニタリング(feat. 初音ミク)",
+      artists: ["DECO*27"],
+      duration: 176.96,
+      aliases: ["Monitoring"],
+    });
+    const hints = {
+      artist: "DECO27_Official",
+      duration: 183,
+      title: "DECO*27 - Monitoring (Best Friend Remix) feat. Hatsune Miku",
+    };
+    const scored = rankCandidates([original, remix], hints);
+
+    expect(orderCandidates(scored, 183)[0].candidate.id).toBe(1);
+  });
+
+  test("平台别名与标题括号里的译名精确相等时命中", () => {
+    const scored = rankCandidates(
+      [
+        candidate({
+          id: 1,
+          name: "病名は愛だった",
+          artists: ["Neru", "鏡音レン", "鏡音リン"],
+          duration: 231.88,
+          aliases: ["病名为爱"],
+        }),
+      ],
+      {
+        artist: "不会特效の点缀星空",
+        duration: 233,
+        title: "【病名为爱】就连缓缓逼近的死期 也错看成终幕的绚烂【老曲新译#17】",
+      },
+    );
+
+    expect(scored).toHaveLength(1);
+    expect(scored[0].nameSimilarity).toBe(1);
+  });
+
+  test("驼峰格式的歌手名按首字母缩写匹配标题", () => {
+    const scored = rankCandidates(
+      [
+        candidate({
+          id: 1,
+          name: "ヤラララ(YARARARA)",
+          artists: ["AnythingBecomeMoe"],
+          duration: 147.24,
+        }),
+      ],
+      {
+        artist: "苏维埃冰棺中的伊利亚",
+        duration: 157,
+        title: "【中译版】[MV] ABM - '[呀啦啦啦]ヤラララ' (YARARARA) feat. 重音テト",
+      },
+    );
+
+    expect(scored).toHaveLength(1);
+    expect(scored[0].artistMatch).toBe(true);
+  });
+
+  test("标题同时列出多位演唱者时，声部齐全的候选视为歌手匹配", () => {
+    const scored = rankCandidates(
+      [
+        candidate({
+          id: 1,
+          name: "神のまにまに",
+          artists: ["初音ミク", "鏡音リン", "GUMI", "れるりり"],
+          duration: 256.386,
+        }),
+      ],
+      {
+        artist: "adamsmiles",
+        duration: 255,
+        title: "原版《神的随波逐流》中文字幕【初音ミク、鏡音リン、GUMI】 神のまにまに 随神之侧",
+      },
+    );
+
+    expect(scored).toHaveLength(1);
+    expect(scored[0].artistMatch).toBe(true);
+  });
+
+  test("书名号里的歌名不会当作制作人匹配同名歌手", () => {
+    const wrong = candidate({ id: 1, name: "Summer love", artists: ["Sucker"], duration: 166.053 });
+    const correct = candidate({ id: 2, name: "Sucker", artists: ["Jonas Brothers"], duration: 181.026 });
+    const scored = rankCandidates([wrong, correct], {
+      artist: "橘子不是青柠",
+      duration: 180,
+      title: "“优雅的反派女主登场啦”||《Sucker》",
+    });
+
+    expect(scored.map(item => item.candidate.id)).toEqual([2]);
+  });
+
+  test("【】标签括号里的制作人仍能与外文歌名匹配", () => {
+    const scored = rankCandidates([candidate({ id: 1, name: "Pixel Down", artists: ["NONEP"], duration: 140.2 })], {
+      artist: "青杉折扇",
+      duration: 142,
+      title: "【官中CC字幕】【重音テトSV】『像素下坠』【NONEP】",
+    });
+
+    expect(scored).toHaveLength(1);
+    expect(scored[0].nameSimilarity).toBeGreaterThanOrEqual(0.8);
+  });
+
   test("候选第 1 个时长差大、第 3 个时长完全匹配时选第 3 个", () => {
     const candidates = [
       candidate({ id: 1, name: "歌姬失格", duration: 200 }),
@@ -1250,6 +1396,68 @@ describe("getLyricsAuto 搜索流程", () => {
     });
     expect(electronMock.searchLrclibLyrics).not.toHaveBeenCalled();
     expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+
+  test("第一阶段命中歌手不匹配时继续比较后续查询，最终选原曲", async () => {
+    const cover = { id: 1, name: "勾指起誓", artists: [{ name: "文宇香香" }], duration: 183_584 };
+    const original = {
+      id: 2,
+      name: "勾指起誓",
+      artists: [{ name: "洛天依Official" }, { name: "ilem" }],
+      duration: 183_536,
+    };
+    electronMock.searchNeteaseSongs.mockImplementation(async ({ s }: { s: string }) => ({
+      result: { songs: s === "勾指起誓" ? [original] : [cover] },
+    }));
+    electronMock.getNeteaseLyrics.mockImplementation(async ({ id }: { id: number }) => ({
+      lrc: { lyric: id === 2 ? "[00:01.00]原曲歌词" : "[00:01.00]翻唱歌词" },
+    }));
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "洛天依，原创《勾指起誓》",
+      bvid: "BV1",
+      cid: "1",
+      duration: 184,
+      artist: "ilem",
+    });
+
+    expect(electronMock.getNeteaseLyrics).toHaveBeenCalledWith({ id: 2 });
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "原曲歌词" }]);
+  });
+
+  test("后续阶段命中次数更多时不会盖过第一阶段的正确候选", async () => {
+    const original = {
+      id: 1,
+      name: "うそつきマカロン (feat. 重音テト)",
+      artists: [{ name: "暴飲暴食P" }, { name: "重音テト" }],
+      duration: 169_000,
+    };
+    const other = {
+      id: 2,
+      name: "うそつきマカロン (feat. 重音テト)",
+      artists: [{ name: "乐乐仔" }, { name: "暴飲暴食P" }, { name: "重音テト" }],
+      duration: 176_000,
+    };
+    electronMock.searchNeteaseSongs.mockImplementation(async ({ s }: { s: string }) =>
+      s === "【暴飲暴食P】本家投稿《说谎的马卡龙/うそつきマカロン》feat. 重音テト"
+        ? { result: { songs: [original] } }
+        : { result: { songs: [other, original] } },
+    );
+    electronMock.getNeteaseLyrics.mockImplementation(async ({ id }: { id: number }) => ({
+      lrc: { lyric: id === 1 ? "[00:01.00]原曲歌词" : "[00:01.00]其他条目" },
+    }));
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "【暴飲暴食P】本家投稿《说谎的马卡龙/うそつきマカロン》feat. 重音テト",
+      bvid: "BV1",
+      cid: "1",
+      duration: 170,
+      artist: "暴飲暴食P_official",
+    });
+
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "原曲歌词" }]);
   });
 
   test("q0 结果歌名带 feat. 时不会被过滤误杀", async () => {

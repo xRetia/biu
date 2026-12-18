@@ -961,6 +961,18 @@ function getTitleVariants(title?: string, artist?: string, options: { includeHea
     if (normalized.length >= MIN_TITLE_VARIANT_LENGTH) variants.add(normalized);
   }
 
+  // 版本标签括号（如 `(Best Friend Remix)`、`(Live版)`）也参与比较：
+  // 候选名把版本信息写在括号里时，不能因为括号被移除就丢掉版本差异。
+  for (const segment of segments) {
+    if (!isMeaningfulBracketContent(segment.content)) continue;
+    if (!isVersionWordContent(segment.content)) continue;
+    if (isFilterableTagContent(segment.content)) continue;
+    if (isPerformerBracketSegment(segment)) continue;
+
+    const normalized = normalizeText(segment.content);
+    if (normalized.length >= MIN_TITLE_VARIANT_LENGTH) variants.add(normalized);
+  }
+
   // 正文为空时，其余括号内容也作为歌名（如《4K》、【MV】这类整首标题都在括号里的情况）
   if (!variants.size) {
     for (const segment of segments) {
@@ -1048,6 +1060,15 @@ function titleSimilarity(
   const titleVariantSet = new Set(titleVariants);
   for (const variant of getSecondaryTitleVariants(candidateName)) {
     if (titleVariantSet.has(variant)) return 1;
+  }
+
+  // 平台别名/译名与标题括号里的歌名精确相等（`【病名为爱】…` vs transNames `病名为爱`）：
+  // 别名来自平台自身，可信度高于普通候选名，不受 allowSecondary 限制。
+  const candidateAliasSet = new Set((options.candidateAliases ?? []).flatMap(alias => getTitleVariants(alias)));
+  if (candidateAliasSet.size) {
+    for (const variant of getSecondaryTitleVariants(title, artist)) {
+      if (candidateAliasSet.has(variant)) return 1;
+    }
   }
 
   // 正文写法已经命中，或不允许次优先时，直接用正文分数
@@ -1141,6 +1162,75 @@ function artistMatches(targetArtist: string | undefined, artists: string[]) {
   });
 }
 
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * 歌手名是否直接写在标题里：B 站很多稿件由搬运/翻译账号上传（`阿赫official`、
+ * `苏维埃冰棺中的伊利亚`），UP 主名不是原曲作者，但标题里经常写着制作人/歌手名
+ * （`【初音ミク】…【DECO*27】`、`【中日字幕/はろける】…`）。
+ * 演唱者名（初音ミク、重音テト 等）不算：几乎每首歌的候选都带它们。
+ */
+function artistMentionedInTitle(title: string | undefined, artist?: string) {
+  const raw = artist?.trim();
+  if (!raw || !title) return false;
+  if (isPerformerName(raw)) return false;
+
+  const normalized = normalizeText(raw);
+  if (!normalized || normalized.length < 2) return false;
+
+  // 短拉丁名按整词匹配，避免 `bk` 命中 book、`dj` 命中 adjust 这类子串误伤
+  if (/^[a-z0-9]+$/.test(normalized)) {
+    if (normalized.length < 3) return false;
+
+    // 驼峰/分隔词取首字母缩写（AnythingBecomeMoe → ABM）对比标题里的简称
+    const words = raw
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .split(/[\s_-]+/)
+      .filter(Boolean);
+    if (words.length >= 2 && words.every(word => /^[A-Za-z][A-Za-z0-9]*$/.test(word))) {
+      const initials = words
+        .map(word => word[0])
+        .join("")
+        .toLowerCase();
+      if (
+        initials.length >= 2 &&
+        new RegExp(`(?<![a-z0-9])${escapeRegExp(initials)}(?![a-z0-9])`).test(normalizeTagText(title))
+      ) {
+        return true;
+      }
+    }
+
+    const ascii = normalizeTagText(raw).trim();
+    if (!ascii) return false;
+
+    const pattern = new RegExp(`(?<![a-z0-9])${escapeRegExp(ascii).replace(/\s+/g, "\\s+")}(?![a-z0-9])`);
+    return pattern.test(normalizeTagText(title));
+  }
+
+  return normalizeText(title).includes(normalized);
+}
+
+/**
+ * 标题里明确列出的演唱者中有几个出现在候选歌手列表里。
+ * 单个演唱者几乎每首歌都会出现，不具区分度；标题同时写了两位以上演唱者时
+ * （`【初音ミク、鏡音リン、GUMI】`），候选把这些人声都列出来才是原曲而不是翻唱。
+ */
+function countTitlePerformerMatches(title: string | undefined, artists: string[]) {
+  if (!title) return 0;
+
+  const normalizedTitle = normalizeText(title);
+  const matched = new Set<string>();
+  for (const artist of artists) {
+    if (!isPerformerName(artist)) continue;
+    const normalized = normalizeText(artist);
+    if (normalized && normalizedTitle.includes(normalized)) matched.add(normalized);
+  }
+
+  return matched.size;
+}
+
 function isValidDuration(value?: number): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
@@ -1211,21 +1301,34 @@ function isCrossLanguageSlashMatch(scored: ScoredCandidate) {
  *
  * 演唱者名（初音ミク 等）不算：几乎每首歌的候选歌手都含它，会把无关歌曲拉进来。
  */
+/**
+ * 制作人括号匹配的相似度：能过歌名命中门槛（0.8），但低于真正歌名匹配（1），
+ * 避免同一制作人的其他歌靠时长更接近抢走正确候选。
+ */
+const PRODUCER_BRACKET_SIMILARITY = 0.85;
+
 function hasProducerBracketMatch(title: string, candidateArtists: string[], durationDiff?: number) {
   if (durationDiff === undefined || durationDiff > MAX_DURATION_DIFF) return false;
 
   const artistSet = new Set(candidateArtists.map(name => normalizeText(name)).filter(Boolean));
 
-  return parseBracketSegments(title)
-    .filter(segment => isMeaningfulBracketContent(segment.content))
-    .filter(segment => !isPerformerName(segment.content))
-    .some(segment => artistSet.has(normalizeText(segment.content)));
+  return (
+    parseBracketSegments(title)
+      // 书名号（《》等）里是歌名，不是制作人；否则《Sucker》会把歌手叫 Sucker 的候选错当匹配
+      .filter(segment => segment.priority !== FORMAL_BRACKET_PRIORITY)
+      .filter(segment => isMeaningfulBracketContent(segment.content))
+      .filter(segment => !isPerformerName(segment.content))
+      .some(segment => artistSet.has(normalizeText(segment.content)))
+  );
 }
 
 function scoreCandidate(candidate: LyricsCandidate, hints: LyricsMatchHints): ScoredCandidate {
   const coreName = extractCoreTitle(candidate.name);
 
-  const artistMatch = artistMatches(hints.artist, candidate.artists);
+  const artistMatch =
+    artistMatches(hints.artist, candidate.artists) ||
+    candidate.artists.some(artist => artistMentionedInTitle(hints.title, artist)) ||
+    countTitlePerformerMatches(hints.title, candidate.artists) >= 2;
 
   // 阶段2 的括号查询词本身就是「标题里的候选歌名」：用它搜到的候选如果和这个查询词一致，
   // 说明平台收录的就是括号里的名字。主标题写法（如「第一季片头曲完整版」）反而对不上，
@@ -1254,7 +1357,8 @@ function scoreCandidate(candidate: LyricsCandidate, hints: LyricsMatchHints): Sc
     // 副分：完整核心名相似度，用于同分时区分「正式别名」这类更贴合的候选。
     fullNameSimilarity: nameSimilarity(extractCoreTitle(hints.title), coreName),
     hitCount: candidate.hitCount ?? 1,
-    // 别名/译名兜底只在歌手对得上时启用，避免翻唱版抢走原曲歌词
+    // 别名/译名兜底只在歌手对得上时启用，避免翻唱版抢走原曲歌词。
+    // 制作人括号匹配只是次级信号（同一制作人有很多首歌），分数低于真正歌名匹配。
     nameSimilarity: Math.max(
       titleSimilarity(hints.title, candidate.name, hints.artist, {
         allowSecondary: artistMatch,
@@ -1262,7 +1366,8 @@ function scoreCandidate(candidate: LyricsCandidate, hints: LyricsMatchHints): Sc
         translatedTitles: hints.translatedTitles,
       }),
       bracketQuerySimilarity,
-      crossLanguageMatch || producerBracketMatch ? 1 : 0,
+      crossLanguageMatch ? 1 : 0,
+      producerBracketMatch ? PRODUCER_BRACKET_SIMILARITY : 0,
     ),
     queryPriority: QUERY_PRIORITY[candidate.queryType],
     sourcePriority: SOURCE_PRIORITY[candidate.source],
@@ -1275,10 +1380,11 @@ function compareScored(a: ScoredCandidate, b: ScoredCandidate) {
     b.nameSimilarity - a.nameSimilarity ||
     // 歌手对得上时优先：同名翻唱/填词很多，歌手信息是最强的区分信号
     Number(b.artistMatch) - Number(a.artistMatch) ||
+    // 版本标签（Remix / Live 等）对不上时不能靠命中次数盖过
+    Number(b.versionMatch) - Number(a.versionMatch) ||
     // 歌名相似度相同时，被更多查询词搜到的候选更可信
     b.hitCount - a.hitCount ||
     b.fullNameSimilarity - a.fullNameSimilarity ||
-    Number(b.versionMatch) - Number(a.versionMatch) ||
     b.queryPriority - a.queryPriority ||
     b.sourcePriority - a.sourcePriority
   );
@@ -1481,10 +1587,11 @@ export function compareBySelection(a: ScoredCandidate, b: ScoredCandidate) {
     b.nameSimilarity - a.nameSimilarity ||
     // 与 compareScored 一致：歌手对得上时优先于命中次数
     Number(b.artistMatch) - Number(a.artistMatch) ||
+    // 版本标签对不上时优先选版本一致的候选
+    Number(b.versionMatch) - Number(a.versionMatch) ||
     // 歌名相同时，被更多查询词搜到的候选更可信
     b.hitCount - a.hitCount ||
     b.fullNameSimilarity - a.fullNameSimilarity ||
-    Number(b.versionMatch) - Number(a.versionMatch) ||
     b.queryPriority - a.queryPriority ||
     b.sourcePriority - a.sourcePriority ||
     (a.durationDiff ?? Number.POSITIVE_INFINITY) - (b.durationDiff ?? Number.POSITIVE_INFINITY)
@@ -1492,12 +1599,19 @@ export function compareBySelection(a: ScoredCandidate, b: ScoredCandidate) {
 }
 
 /** 时长差上限：超过这个值的候选视为不同版本/不同歌曲，不参与选择 */
-const MAX_DURATION_DIFF = 15;
+export const MAX_DURATION_DIFF = 15;
+
+/**
+ * 歌名命中且歌手匹配时放宽的时长上限：官方 MV 经常比平台音源多十几秒
+ * intro/outro（`ワンダー` 198s vs 180s），不能因为差 18 秒就丢掉正确条目。
+ */
+const STRONG_MATCH_DURATION_DIFF = 30;
 
 /**
  * 歌名相似度 Top5 -> 时长差排序。
- * 时长差在 2 秒内的候选视为同档优先；短歌容差 2 秒，长歌 10 秒。
- * 时长差超过 15 秒的候选直接排除，只保留「时长未知」的候选可试。
+ * 歌手匹配的候选优先于仅时长接近的候选；时长差在 2 秒内的候选视为同档优先，
+ * 短歌容差 2 秒，长歌 10 秒。普通候选时长差超过 15 秒排除，歌名命中且歌手
+ * 匹配时放宽到 30 秒，只保留「时长未知」的候选可试。
  */
 export function orderCandidates(scored: ScoredCandidate[], targetDuration?: number) {
   const pool = scored.slice(0, 5);
@@ -1508,17 +1622,28 @@ export function orderCandidates(scored: ScoredCandidate[], targetDuration?: numb
   if (!withDuration.length) return pool;
 
   const tolerance = targetDuration >= 300 ? 10 : 2;
-  const valid = withDuration.filter(item => (item.durationDiff as number) <= MAX_DURATION_DIFF);
+  const valid = withDuration.filter(item => {
+    const diff = item.durationDiff as number;
+    if (diff <= MAX_DURATION_DIFF) return true;
+
+    return item.artistMatch && item.nameSimilarity >= 0.9 && diff <= STRONG_MATCH_DURATION_DIFF;
+  });
   // 带时长的候选全都不合格时，只剩「时长未知」的候选可试；未知不等于错误
   if (!valid.length) return pool.filter(item => item.durationDiff === undefined);
 
-  const withinTolerance = valid.filter(item => (item.durationDiff as number) <= tolerance);
-  const durationPool = withinTolerance.length ? withinTolerance : valid;
-  const minDiff = Math.min(...durationPool.map(item => item.durationDiff as number));
-  const near = durationPool.filter(item => (item.durationDiff as number) <= minDiff + 2);
+  // 歌手能对上的候选优先，其余候选只在歌手匹配的候选都不可用时才尝试
+  const artistMatched = valid.filter(item => item.artistMatch);
+  const durationPool = artistMatched.length ? artistMatched : valid;
+  // 同一档里先看歌名相似度：低分候选不能靠时长更接近盖过高分候选
+  const topSimilarity = Math.max(...durationPool.map(item => item.nameSimilarity));
+  const similarityPool = durationPool.filter(item => item.nameSimilarity >= topSimilarity - 0.001);
+  const withinTolerance = similarityPool.filter(item => (item.durationDiff as number) <= tolerance);
+  const basePool = withinTolerance.length ? withinTolerance : similarityPool;
+  const minDiff = Math.min(...basePool.map(item => item.durationDiff as number));
+  const near = basePool.filter(item => (item.durationDiff as number) <= minDiff + 2);
   const nearSet = new Set(near);
 
-  // 有时长且在 15 秒内的候选优先尝试；无时长候选放在它们之后，
+  // 有时长且在 15/30 秒内的候选优先尝试；无时长候选放在它们之后，
   // 只有所有有时长候选都不可用时才尝试无时长候选。
   const remainingValid = valid
     .filter(item => !nearSet.has(item))

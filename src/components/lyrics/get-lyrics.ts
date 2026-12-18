@@ -10,6 +10,7 @@ import {
   getMatchedTags,
   type LyricsCandidate,
   type LyricsMatchHints,
+  MAX_DURATION_DIFF,
   orderCandidates,
   rankCandidates,
   rankFallbackCandidates,
@@ -347,7 +348,8 @@ function mapNeteaseCandidates(songs: NeteaseSong[] | undefined, query: SearchQue
       aliases: [
         ...new Set(
           [...(song.alias ?? []), ...(song.transNames ?? [])]
-            .map(name => name?.trim())
+            .flatMap(name => (name ?? "").split(/[/／;；|｜]/))
+            .map(name => name.trim())
             .filter((name): name is string => Boolean(name)),
         ),
       ],
@@ -900,6 +902,21 @@ async function searchAndPickStage(
   return pickFromStage(merged, hints, `${label}-合并`, isStageOriginal, resolveCache, placeholders);
 }
 
+/**
+ * 该阶段的命中是否足够强，可以直接返回、不再比较后续阶段：
+ * 歌名完全命中且歌手对得上；候选没有歌手信息（部分 LrcLib / 测试数据）时
+ * 沿用「歌名完全命中即采用」的旧行为。版本标签也必须一致。
+ */
+function isConfidentPick(picked: PickedLyrics) {
+  const { scored } = picked;
+  if (scored.nameSimilarity < 1 || !scored.versionMatch) return false;
+  // 时长差放宽到 30 秒的命中不算高置信：继续比较后续阶段，可能找到时长更接近的同曲
+  if (scored.durationDiff !== undefined && scored.durationDiff > MAX_DURATION_DIFF) return false;
+  if (scored.artistMatch) return true;
+
+  return scored.candidate.artists.length === 0;
+}
+
 export async function getLyricsAuto({
   params,
   keyword,
@@ -955,9 +972,48 @@ export async function getLyricsAuto({
   const biliResult = await biliPromise;
   if (biliResult?.length) return { lyrics: biliResult, tLyrics: await translateLyricLines(biliResult) };
 
-  // 2. 阶段顺序回退。第一阶段已经和 B 站字幕并行跑完，这里直接取结果。
+  // 2. 阶段顺序回退。第一阶段已经和 B 站字幕并行跑完，先记录结果；
+  // 高置信命中（歌名完全命中 + 歌手匹配）直接采用，低置信命中继续跑后续阶段再择优，
+  // 避免第一阶段搜到的同名翻唱/搬运版本挡住后面真正的原曲。
+  // 跨阶段比较不能用 hitCount：后面的阶段查询词更多，命中次数天然更高，会盖过第一阶段。
+  const stageTolerance =
+    typeof hints.duration === "number" && Number.isFinite(hints.duration) && hints.duration >= 300 ? 10 : 2;
+  const compareStagePicks = (a: PickedLyrics, b: PickedLyrics) => {
+    const aScore = a.scored;
+    const bScore = b.scored;
+    const aWithin = aScore.durationDiff !== undefined && aScore.durationDiff <= stageTolerance;
+    const bWithin = bScore.durationDiff !== undefined && bScore.durationDiff <= stageTolerance;
+
+    const base =
+      Number(bScore.artistMatch) - Number(aScore.artistMatch) ||
+      Number(bScore.versionMatch) - Number(aScore.versionMatch) ||
+      bScore.nameSimilarity - aScore.nameSimilarity ||
+      bScore.fullNameSimilarity - aScore.fullNameSimilarity;
+
+    // 一个在容差内、一个在容差外：先取时长对得上的
+    if (aWithin !== bWithin) return base || (aWithin ? -1 : 1);
+
+    // 都在容差内，时长差异不具区分度，回到原查询优先级；
+    // 都超出容差，时长更接近的版本更可信。
+    return (
+      base ||
+      (aWithin
+        ? bScore.queryPriority - aScore.queryPriority
+        : (aScore.durationDiff ?? Number.POSITIVE_INFINITY) - (bScore.durationDiff ?? Number.POSITIVE_INFINITY)) ||
+      (aScore.durationDiff ?? Number.POSITIVE_INFINITY) - (bScore.durationDiff ?? Number.POSITIVE_INFINITY) ||
+      bScore.queryPriority - aScore.queryPriority
+    );
+  };
+
+  let bestPick: PickedLyrics | null = null;
+  const considerPick = (picked: PickedLyrics | null) => {
+    if (!picked) return;
+    if (!bestPick || compareStagePicks(picked, bestPick) < 0) bestPick = picked;
+  };
+
   const stage1Pick = await stage1Promise;
-  if (stage1Pick) return finalizeLyrics(stage1Pick, { bvid, cid });
+  considerPick(stage1Pick);
+  if (bestPick && isConfidentPick(bestPick)) return finalizeLyrics(bestPick, { bvid, cid });
 
   // 3. 第 2~4 阶段：按顺序回退。
   for (let stage = 2; stage <= 4; stage += 1) {
@@ -973,8 +1029,11 @@ export async function getLyricsAuto({
       fallbackPool,
       placeholders,
     );
-    if (picked) return finalizeLyrics(picked, { bvid, cid });
+    considerPick(picked);
+    if (bestPick && isConfidentPick(bestPick)) return finalizeLyrics(bestPick, { bvid, cid });
   }
+
+  if (bestPick) return finalizeLyrics(bestPick, { bvid, cid });
 
   // 4. 所有阶段都没有合格候选：先从全部候选里按置信度取最高的，不再直接判定无歌词。
   // 跨语言标题（英文标题 vs 平台日文原名 + 中文译名）先翻译标题再比对候选别名。
