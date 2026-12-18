@@ -10,6 +10,8 @@ export interface LyricsMatchHints {
   artist?: string;
   /** 目标时长（秒） */
   duration?: number;
+  /** 目标标题的机器译文（仅在标题跨语言、需要和候选别名比对时提供） */
+  translatedTitles?: string[];
   /** 原始完整标题 */
   title: string;
 }
@@ -40,6 +42,8 @@ export function stageOfQuery(type: SearchQueryType): SearchStage {
 }
 
 export interface LyricsCandidate {
+  /** 平台提供的别名 / 译名（网易云 alias、transNames），用于跨语言标题匹配 */
+  aliases?: string[];
   artists: string[];
   duration?: number;
   /** 被多少个查询词搜到过；同一首歌被多个关键词命中是「匹配可信」的强信号 */
@@ -1022,10 +1026,16 @@ function titleSimilarity(
   title: string | undefined,
   candidateName: string | undefined,
   artist?: string,
-  options: { allowSecondary?: boolean } = {},
+  options: { allowSecondary?: boolean; candidateAliases?: string[]; translatedTitles?: string[] } = {},
 ) {
-  const titleVariants = getTitleVariants(title, artist, { includeHead: true });
-  const candidateVariants = getTitleVariants(candidateName);
+  const titleVariants = [
+    ...getTitleVariants(title, artist, { includeHead: true }),
+    ...(options.translatedTitles ?? []).flatMap(translated => getTitleVariants(translated, artist)),
+  ];
+  const candidateVariants = [
+    ...getTitleVariants(candidateName),
+    ...(options.candidateAliases ?? []).flatMap(alias => getTitleVariants(alias)),
+  ];
   if (!titleVariants.length || !candidateVariants.length) return 0;
 
   let best = 0;
@@ -1246,7 +1256,11 @@ function scoreCandidate(candidate: LyricsCandidate, hints: LyricsMatchHints): Sc
     hitCount: candidate.hitCount ?? 1,
     // 别名/译名兜底只在歌手对得上时启用，避免翻唱版抢走原曲歌词
     nameSimilarity: Math.max(
-      titleSimilarity(hints.title, candidate.name, hints.artist, { allowSecondary: artistMatch }),
+      titleSimilarity(hints.title, candidate.name, hints.artist, {
+        allowSecondary: artistMatch,
+        candidateAliases: candidate.aliases,
+        translatedTitles: hints.translatedTitles,
+      }),
       bracketQuerySimilarity,
       crossLanguageMatch || producerBracketMatch ? 1 : 0,
     ),

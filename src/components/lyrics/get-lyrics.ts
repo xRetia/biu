@@ -344,6 +344,13 @@ function mapNeteaseCandidates(songs: NeteaseSong[] | undefined, query: SearchQue
   return (songs ?? [])
     .filter((song): song is NeteaseSong & { id: number } => typeof song.id === "number")
     .map(song => ({
+      aliases: [
+        ...new Set(
+          [...(song.alias ?? []), ...(song.transNames ?? [])]
+            .map(name => name?.trim())
+            .filter((name): name is string => Boolean(name)),
+        ),
+      ],
       artists: (song.artists ?? []).map(artist => artist.name).filter((name): name is string => Boolean(name)),
       duration: song.duration ? song.duration / 1000 : undefined,
       id: song.id,
@@ -676,7 +683,6 @@ async function pickFromFallbackPool(
   candidates: LyricsCandidate[],
   hints: LyricsMatchHints,
   resolveCache?: Map<string, ResolvedLyricText | null>,
-  placeholders?: PickedLyrics[],
 ): Promise<PickedLyrics | null> {
   const ranked = rankFallbackCandidates(dedupeCandidates(candidates), hints);
   logScoredCandidates("低置信兜底", ranked);
@@ -686,11 +692,10 @@ async function pickFromFallbackPool(
     const resolved = await resolvePickedLyrics(scored, resolveCache);
     if (!resolved) continue;
 
-    if (resolved.isPlaceholder) {
-      placeholders?.push({ candidate: scored.candidate, lyrics: resolved.lyrics, parsed: resolved.parsed, scored });
-
-      continue;
-    }
+    // 低置信兜底本身就放宽了相似度/时长/歌手限制，这里遇到的占位歌词可能是
+    // 同名的另一首歌（实测 DECO*27 的 Gesture 会撞上 yandoo 的纯音乐 Gesture）。
+    // 只跳过继续找真歌词，不记入占位兜底，占位兜底仅采用正常阶段命中的候选。
+    if (resolved.isPlaceholder) continue;
 
     console.info("[lyrics] 低置信兜底选择：", {
       reason: "无合格候选，取置信度最高",
@@ -711,6 +716,38 @@ async function pickFromFallbackPool(
   }
 
   return null;
+}
+
+/** 标题翻译兜底超时：只是辅助匹配，拿不到译文就按原逻辑继续 */
+const TITLE_TRANSLATE_TIMEOUT_MS = 3000;
+
+/**
+ * 给低置信兜底用的标题译文。
+ * 平台条目可能只有日文原名 + 中文译名（网易云 transNames），B 站标题则是英文
+ * （`Gesture` vs `ジェスチャ` / `手势`）；把标题查询词翻译成中文后再和候选别名比对。
+ * 仅在候选确实带别名且标题含拉丁字母时触发，常规歌曲不会多打翻译请求。
+ */
+async function translateTitleForFallback(hints: LyricsMatchHints, candidates: LyricsCandidate[]) {
+  if (!candidates.some(candidate => candidate.aliases?.length)) return [];
+
+  const texts = [...new Set(buildSearchQueries(hints.title, hints.artist).map(query => query.query))].filter(text =>
+    /[A-Za-z]/.test(text),
+  );
+  if (!texts.length) return [];
+
+  try {
+    const result = await withTimeout(window.electron.translateLyrics(texts), TITLE_TRANSLATE_TIMEOUT_MS);
+    if (result === TIMEOUT || !Array.isArray(result)) return [];
+
+    return result
+      .map((text, index) => ({ source: texts[index], text: text?.trim() ?? "" }))
+      .filter(item => item.text && item.text !== item.source)
+      .map(item => item.text);
+  } catch (error) {
+    console.warn("[lyrics] 标题翻译兜底失败：", error);
+
+    return [];
+  }
 }
 
 /**
@@ -906,7 +943,8 @@ export async function getLyricsAuto({
   const resolveCache = new Map<string, ResolvedLyricText | null>();
   // 各阶段搜到的全部候选：正常流程都没选出结果时，从这里按置信度取最高的兜底
   const fallbackPool: LyricsCandidate[] = [];
-  // 沿途遇到的「纯音乐 / 只有署名」占位结果：没有正常歌词时取置信度最高的一份展示
+  // 沿途遇到的「纯音乐 / 只有署名」占位结果：没有正常歌词时取置信度最高的一份展示。
+  // 只记录正常阶段（歌名命中 + 时长合格）的占位候选，低置信兜底里的不算。
   const placeholders: PickedLyrics[] = [];
   const stage1Queries = stages[0];
   const stage1Promise = stage1Queries.length
@@ -938,8 +976,11 @@ export async function getLyricsAuto({
     if (picked) return finalizeLyrics(picked, { bvid, cid });
   }
 
-  // 4. 所有阶段都没有合格候选：从全部候选里取置信度最高的，不再直接判定无歌词
-  const fallbackPick = await pickFromFallbackPool(fallbackPool, hints, resolveCache, placeholders);
+  // 4. 所有阶段都没有合格候选：先从全部候选里按置信度取最高的，不再直接判定无歌词。
+  // 跨语言标题（英文标题 vs 平台日文原名 + 中文译名）先翻译标题再比对候选别名。
+  const translatedTitles = await translateTitleForFallback(hints, fallbackPool);
+  const fallbackHints = translatedTitles.length ? { ...hints, translatedTitles } : hints;
+  const fallbackPick = await pickFromFallbackPool(fallbackPool, fallbackHints, resolveCache);
   if (fallbackPick) return finalizeLyrics(fallbackPick, { bvid, cid }, { cache: false });
 
   // 5. 所有歌词源都只有署名/纯音乐占位：取置信度最高的一份展示（仍能看到作者等信息），不写缓存、不做机翻

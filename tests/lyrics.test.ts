@@ -810,6 +810,69 @@ describe("候选排序与时长选择", () => {
     expect(result?.lyrics[0]).toEqual({ time: 0, text: "作曲 : 新头" });
   });
 
+  test("低置信兜底池里的纯音乐占位不展示，避免同名不同歌误显示", async () => {
+    // 真实案例：DECO*27 - Gesture feat. 初音未来 正常阶段没有合格候选，
+    // 低置信兜底里混进 yandoo 的同名纯音乐 Gesture（时长差 20s、歌手不匹配）
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: {
+        songs: [{ id: 1, name: "Alpha Song", artists: [{ name: "别人" }], duration: 260_000 }],
+      },
+    });
+    electronMock.getNeteaseLyrics.mockResolvedValue({
+      lrc: { lyric: "[00:05.00]纯音乐，请欣赏" },
+    });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "Alpha Song",
+      bvid: "BV1",
+      cid: "1",
+      duration: 200,
+    });
+
+    expect(result).toBeNull();
+    expect(electronMock.setStore).not.toHaveBeenCalled();
+  });
+
+  test("英文标题可通过翻译匹配平台条目的中文译名，拿到真实歌词", async () => {
+    // 真实案例：B 站标题 DECO*27 - Gesture feat. 初音未来，
+    // 网易云条目是 ジェスチャ (feat. 初音ミク)，transNames 为 ["手势"]
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: {
+        songs: [
+          { id: 1, name: "Gesture", artists: [{ name: "yandoo" }], duration: 181_090 },
+          {
+            id: 2,
+            name: "ジェスチャ (feat. 初音ミク)",
+            artists: [{ name: "DECO*27" }, { name: "初音ミク" }],
+            duration: 158_293,
+            transNames: ["手势"],
+          },
+        ],
+      },
+    });
+    electronMock.translateLyrics.mockImplementation(async (texts: string[]) =>
+      texts.map(text =>
+        text.includes("Gesture") && !text.includes("初音") ? text.replaceAll("Gesture", "手势") : text,
+      ),
+    );
+    electronMock.getNeteaseLyrics.mockImplementation(async ({ id }: { id: number }) => ({
+      lrc: { lyric: id === 2 ? "[00:01.00]ガンガン鳴らせ" : "[00:05.00]纯音乐，请欣赏" },
+    }));
+
+    const result = await getLyricsAuto({
+      params: { cid: 43905582263 },
+      keyword: "DECO*27 - Gesture feat. 初音未来",
+      bvid: "BV1vKyBzZEsL",
+      cid: "43905582263",
+      duration: 161,
+      artist: "DECO27_Official",
+    });
+
+    expect(electronMock.getNeteaseLyrics).toHaveBeenCalledWith({ id: 2 });
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "ガンガン鳴らせ" }]);
+  });
+
   test("候选第 1 个时长差大、第 3 个时长完全匹配时选第 3 个", () => {
     const candidates = [
       candidate({ id: 1, name: "歌姬失格", duration: 200 }),
