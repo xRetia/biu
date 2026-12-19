@@ -168,11 +168,10 @@ pub fn show_file_in_folder(file_path: &str) -> bool {
     if cfg!(target_os = "windows") {
         use std::os::windows::process::CommandExt;
         let arg = format!("/select,\"{}\"", file_path);
-        return std::process::Command::new("explorer")
-            .arg(arg)
-            .creation_flags(0x08000000)
-            .spawn()
-            .is_ok();
+        let mut command = std::process::Command::new("explorer");
+        command.creation_flags(0x08000000);
+        command.raw_arg(arg);
+        return command.spawn().is_ok();
     }
     if cfg!(target_os = "macos") {
         return std::process::Command::new("open")

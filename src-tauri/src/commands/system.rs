@@ -63,12 +63,14 @@ pub fn select_file() -> Option<String> {
 
 #[tauri::command]
 pub fn open_directory(app: AppHandle, path: Option<String>) -> bool {
-    let target = path.or_else(|| {
-        app.path()
-            .download_dir()
-            .ok()
-            .map(|dir| dir.to_string_lossy().to_string())
-    });
+    let target = path
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            app.path()
+                .download_dir()
+                .ok()
+                .map(|dir| dir.to_string_lossy().to_string())
+        });
     match target {
         Some(target) => system::open_path(&target).is_ok(),
         None => false,
