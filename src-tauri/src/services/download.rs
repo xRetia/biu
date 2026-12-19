@@ -473,7 +473,13 @@ fn find_ffmpeg(app: &AppHandle) -> Option<PathBuf> {
 
     for root in roots {
         for name in &dev_names {
-            candidates.push(root.join("electron").join("ffmpeg").join(name));
+            candidates.push(
+                root.join("src-tauri")
+                    .join("resources")
+                    .join("ffmpeg")
+                    .join(name),
+            );
+            candidates.push(root.join("resources").join("ffmpeg").join(name));
             candidates.push(root.join("ffmpeg").join(name));
         }
     }

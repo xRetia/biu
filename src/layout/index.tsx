@@ -2,9 +2,8 @@ import React, { useEffect } from "react";
 import { ErrorBoundary } from "react-error-boundary";
 import { Outlet, useLocation } from "react-router";
 
-import log from "electron-log/renderer";
-
 import { useFullScreenCovered } from "@/common/hooks/use-full-screen-covered";
+import log from "@/common/utils/log";
 import ConfirmModal from "@/components/confirm-modal";
 import Fallback from "@/components/error-fallback";
 import FavoritesSelectModal from "@/components/favorites-select-modal";

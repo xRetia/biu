@@ -1,10 +1,11 @@
-import log from "electron-log/renderer";
 import moment from "moment";
 
 import { postClickInterfaceClickWebH5 } from "@/service/click-interface-click-web-h5";
 import { postClickInterfaceWebHeartbeat } from "@/service/click-interface-web-heartbeat";
 import { useSettings } from "@/store/settings";
 import { useUser } from "@/store/user";
+
+import log from "./log";
 
 const HEARTBEAT_INTERVAL_SECONDS = 30;
 

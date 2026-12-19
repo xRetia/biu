@@ -1,4 +1,3 @@
-import log from "electron-log/renderer";
 import moment from "moment";
 
 import { getAudioWebStreamUrl } from "@/service/audio-web-url";
@@ -7,6 +6,7 @@ import { useUser } from "@/store/user";
 
 import { audioQualitySort } from "../constants/audio";
 import { VideoFnval } from "../constants/video";
+import log from "./log";
 import { getUrlParams } from "./url";
 
 export type AudioSource = {

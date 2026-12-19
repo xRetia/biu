@@ -7,7 +7,7 @@ on:
       - 'src/**'
       - 'frontend/**'
       - 'src-tauri/**'
-      - 'electron/ffmpeg/**'
+      - 'src-tauri/resources/ffmpeg/**'
       - 'shared/**'
       - 'rsbuild.tauri.config.ts'
       - 'package.json'
@@ -73,6 +73,9 @@ jobs:
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Verify production dependencies
+        run: node scripts/check-prod-deps.mjs
 
       - name: Build Tauri app
         run: pnpm tauri build

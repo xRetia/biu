@@ -12,7 +12,8 @@ src-tauri/
 ├── tauri.macos.conf.json        # macOS 平台覆盖：打包 ffmpeg-mac-arm64 / ffmpeg-mac-x64
 ├── tauri.linux.conf.json        # Linux 平台覆盖：打包 ffmpeg-linux
 ├── capabilities/default.json    # 窗口权限（main / mini-player / desktop-lyrics）
-├── icons/                       # 由 electron/icons/logo.png 生成的各平台图标
+├── icons/                       # 应用图标（含 Windows 任务栏缩略按钮图标 icons/win/）
+├── resources/ffmpeg/            # 各平台 ffmpeg 二进制（打包资源）
 └── src/
     ├── main.rs                  # 可执行入口
     ├── lib.rs                   # Builder、插件（global-shortcut / single-instance）、State 注入、关闭行为、command 注册
@@ -52,7 +53,7 @@ src-tauri/
 - **事件定向**：`shortcut-command`、`player-command`、`navigate` 通过 `emit_to("main", ...)` 只发给主窗口，避免迷你播放器/歌词条重复执行。
 - **流式音频**：旧前端起播前调用 `audio_stream_url` 登记来源，`<audio>` 直接加载 `http://127.0.0.1:<port>/stream/<token>`，由 Rust 透传 Range 到 B 站 CDN 或按 Range 读取本地文件，边下边播且不占整首内存；响应带 `Access-Control-Allow-Origin: *`，前端保留 `audio.crossOrigin = "anonymous"` 供 Web Audio 分析。代理启动失败或命令不可用时前端回退到 `fetch_audio`/`fetch_local_audio` 的整首 Blob 方案。
 - **旧数据迁移**：`storage.rs` 在首次读取时迁移旧 Electron store（含加密 store 解密）；`bili.rs` 首次启动用 `rusqlite` 读取旧 Electron `Network/Cookies` 里的 B 站 Cookie（明文 value）合并进 cookie jar，并写入 `legacy-cookies-migrated` 标记避免退出登录后被旧数据复活。
-- **ffmpeg**：优先 `BIU_FFMPEG` 环境变量 → 资源目录 → 可执行文件目录 → 开发目录 `electron/ffmpeg/*` → PATH。
+- **ffmpeg**：优先 `BIU_FFMPEG` 环境变量 → 资源目录 → 可执行文件目录 → 开发目录 `src-tauri/resources/ffmpeg/*` → PATH。
 - **假名注音**：首次调用 `add_furigana` 或前端开启假名注音时（`prepare_furigana`），后台自动下载 `lindera-ipadic-7.4.2.zip`（约 10.5MB，SHA256 校验）并解压到 `app_data_dir/furigana-dict/lindera-ipadic`，之后 `load_fs_dictionary` 加载并常驻内存；下载状态通过 `furigana_status` / `furigana-dict-status` 事件暴露给前端（`missing`/`downloading`/`ready`/`failed`），页面在下载期间显示「正在下载假名模块中，请稍后」；下载使用系统证书验证（`platform-verifier`）以兼容 TLS 拦截环境，失败后返回原文。可用 `BIU_FURIGANA_DICT_URL` 覆盖下载地址（支持本地 zip 路径）。
 - **ffmpeg**：下载任务的转码/合并仍使用 ffmpeg（`-c copy` 无损 remux）。WebView2 虽有 WebCodecs/MediaRecorder，但没有容器 muxer/remux API，重新编码既耗时又有损，无法替代无损封装。
 - **代理**：`proxy.rs` 维护带代理的全局 `ureq::Agent`，B 站 API、通用 `http_request`、音频拉取与下载均走代理；WebView 内直接加载的封面图片不受该代理影响。
@@ -64,7 +65,7 @@ src-tauri/
 - **代理**：启动时 `proxy::apply_webview_proxy_env()` 读取 store 中 `appSettings.proxySettings`，把 `--proxy-server=<scheme>://[auth]host:port`（支持 HTTP/SOCKS4/SOCKS5 与 URL 编码认证）经 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 传给 WebView2，使封面图片等网页资源也走代理；Rust 侧 ureq（API/音频/下载/假名）立即使用新代理，网页资源需重启应用生效（设置页有提示）。
 - **假名注音内存**：词典加载后记录最后使用时间，后台线程每 15 秒检查，空闲超过 5 分钟自动释放（`BIU_FURIGANA_IDLE_SECS` 可覆盖秒数，0 禁用）；关闭假名注音开关时前端调用 `release_furigana` 立即释放；释放后 `furigana_status` 保持 `ready`，下次注音按需重新加载词典。
 - **旧 localStorage 迁移**：首次启动用 `rusty-leveldb` 读取旧 Electron `Local Storage/leveldb` 中 `file://` 源条目（`0x00`=UTF-16LE、`0x01`=Latin-1 编码），前端在加载应用前写入 WebView2 localStorage（`user-token` 仅在缺失时写入，其余旧数据覆盖当前值），完成后写 `legacy-localstorage-migrated` 标记只执行一次。
-- **图标与资源**：`electron/ffmpeg/*` 仅按平台在打包时带入对应二进制。
+- **图标与资源**：`src-tauri/resources/ffmpeg/*` 仅按平台在打包时带入对应二进制。
 
 ## 前端适配层
 

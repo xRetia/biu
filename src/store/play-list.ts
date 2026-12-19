@@ -1,5 +1,4 @@
 import { addToast } from "@heroui/react";
-import log from "electron-log/renderer";
 import { shuffle } from "es-toolkit/array";
 import { remove } from "es-toolkit/array";
 import { uniqueId } from "es-toolkit/compat";
@@ -9,6 +8,7 @@ import { immer } from "zustand/middleware/immer";
 
 import { getPlayModeList, PlayMode } from "@/common/constants/audio";
 import { type AudioSource, getAudioUrl, getDashUrl, isAudioSourceSupported, isUrlValid } from "@/common/utils/audio";
+import log from "@/common/utils/log";
 import { beginPlayReport, endPlayReport, reportHeartbeat } from "@/common/utils/play-report";
 import { stripHtml } from "@/common/utils/str";
 import { formatUrlProtocol } from "@/common/utils/url";

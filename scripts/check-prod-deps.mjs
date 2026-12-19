@@ -1,21 +1,6 @@
 import { execSync } from "node:child_process";
 
-const expected = [
-  "cookie",
-  "electron-is-dev",
-  "electron-log",
-  "electron-store",
-  "electron-updater",
-  "es-toolkit",
-  "fluent-ffmpeg",
-  "font-list",
-  "got",
-  "kuromoji",
-  "kuroshiro",
-  "kuroshiro-analyzer-kuromoji",
-  "music-metadata",
-  "p-queue",
-];
+const expected = ["@tauri-apps/api", "es-toolkit"];
 
 const raw = execSync("pnpm list --prod --depth=0 --json", { encoding: "utf8" });
 const [root] = JSON.parse(raw);

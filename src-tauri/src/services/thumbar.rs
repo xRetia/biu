@@ -33,19 +33,19 @@ mod platform {
 
     const ICON_PREV: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../electron/icons/win/prev.png"
+        "/icons/win/prev.png"
     ));
     const ICON_NEXT: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../electron/icons/win/next.png"
+        "/icons/win/next.png"
     ));
     const ICON_PLAY: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../electron/icons/win/play.png"
+        "/icons/win/play.png"
     ));
     const ICON_PAUSE: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../electron/icons/win/pause.png"
+        "/icons/win/pause.png"
     ));
 
     static APP: OnceLock<AppHandle> = OnceLock::new();

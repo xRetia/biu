@@ -4,7 +4,7 @@ Biu 音乐播放器 — AI Agent 工作指南
 
 ## 项目概述
 
-Biu 是基于哔哩哔哩（B 站）公开接口的跨平台桌面音乐播放器，使用 Electron + React + TypeScript 构建。
+Biu 是基于哔哩哔哩（B 站）公开接口的跨平台桌面音乐播放器，使用 Tauri 2 + Rust + React + TypeScript 构建。
 
 - **仓库**: `https://github.com/xRetia/biu`
 - **许可**: PolyForm Noncommercial 1.0.0
@@ -15,8 +15,8 @@ Biu 是基于哔哩哔哩（B 站）公开接口的跨平台桌面音乐播放�
 
 | 层级 | 技术 |
 |------|------|
-| 框架 | Electron 38 + React 19 |
-| 语言 | TypeScript 5.9 (strict) |
+| 框架 | Tauri 2 + React 19 |
+| 语言 | TypeScript 5.9 (strict) + Rust |
 | 构建 | Rsbuild 1.7 |
 | 样式 | Tailwind CSS 4 + tailwind-merge |
 | UI 库 | HeroUI (Heroui React) 2.8 |
@@ -46,21 +46,21 @@ biu/
 │   │   ├── hooks/          # 自定义 hooks
 │   │   └── utils/          # 工具函数
 │   ├── types/             # 类型定义
+│   ├── tauri/             # Tauri 适配层（bridge / axios-adapter / audio-proxy）
 │   └── app.css            # 全局 CSS（含 @keyframes）
-├── electron/              # 主进程
-│   ├── ipc/               # IPC 通道定义与处理器
-│   ├── windows/           # 窗口管理
-│   ├── network/           # 网络层
-│   ├── store.ts           # Electron Store 持久化
-│   ├── preload.ts         # 预加载脚本（暴露 IPC API）
-│   ├── main.ts            # 主进程入口
-│   └── mini-player.ts     # 迷你播放器窗口
-├── shared/                # 主进程与渲染进程共享
+├── src-tauri/             # Tauri 后端（Rust）
+│   ├── src/commands/      # Tauri command 薄封装
+│   ├── src/services/      # 业务实现（B 站接口、音频代理、下载、多窗口、假名注音等）
+│   ├── resources/ffmpeg/  # 各平台 ffmpeg 二进制（打包资源）
+│   ├── icons/             # 应用图标与 Windows 任务栏缩略按钮图标
+│   ├── capabilities/      # 窗口权限
+│   └── tauri*.conf.json   # 窗口、打包与平台覆盖配置
+├── shared/                # 前后端共享
 │   ├── types/             # 全局类型声明（.d.ts）
 │   ├── settings/          # 默认设置
 │   └── store.ts           # Store 名称映射
 ├── tests/                 # 测试文件
-└── plugins/               # Rsbuild 插件
+└── frontend/              # 新版实验前端（不参与当前构建）
 ```
 
 ## 路径别名
@@ -72,8 +72,10 @@ biu/
 
 ```bash
 pnpm install          # 安装依赖
-pnpm dev              # 启动开发服务器
-pnpm build            # 构建生产版本
+pnpm dev              # 启动 Tauri 开发模式（tauri dev）
+pnpm dev:frontend     # 只启动前端开发服务器
+pnpm build            # 构建 Tauri 安装包（tauri build）
+pnpm build:web        # 只构建旧 src/ 前端到 dist/web
 pnpm test             # 运行测试 (Vitest)
 pnpm knip             # 检查未使用的代码
 ```
@@ -102,17 +104,17 @@ pnpm knip             # 检查未使用的代码
 |-------|------|------|
 | `usePlayList` | `src/store/play-list.ts` | 播放器核心：audio 元素、播放控制、播放列表、切歌 |
 | `usePlayProgress` | `src/store/play-progress.ts` | 播放进度（currentTime） |
-| `useSettings` | `src/store/settings.ts` | 应用设置（持久化到 Electron Store） |
+| `useSettings` | `src/store/settings.ts` | 应用设置（持久化到 Tauri 后端 store） |
 | `useFullScreenPlayerSettings` | `src/store/full-screen-player-settings.ts` | 全屏播放器显示设置 |
 
 ### IPC 通信
 
-主进程与渲染进程通过 `ipcMain.handle` / `ipcRenderer.invoke` 通信：
+渲染进程通过 `window.electron.*` 兼容层调用 Rust 后端（Tauri command）：
 
-- 通道定义：`electron/ipc/channel.ts`
-- 处理器注册：`electron/ipc/*.ts`
-- 渲染进程 API：`window.electron.*`（通过 `electron/preload.ts` 暴露）
-- 类型声明：`shared/types/renderer.d.ts` 中的 `ElectronAPI` 接口
+- 命令注册：`src-tauri/src/lib.rs`（`generate_handler!`）
+- 命令封装：`src-tauri/src/commands/*.rs`，业务实现在 `src-tauri/src/services/*.rs`
+- 前端适配层：`src/tauri/bridge.ts` 把 `window.electron` 映射到 `invoke(...)` 与 Tauri 事件
+- 类型声明：`shared/types/renderer.d.ts` 中的 `ElectronAPI` 接口（沿用旧命名）
 
 ### CSS
 
@@ -136,7 +138,7 @@ pnpm knip             # 检查未使用的代码
 
 - **歌词组件**: `src/components/lyrics/index.tsx`（核心）+ 子组件（字号控制、偏移控制等）
 - **歌词获取**: `src/components/lyrics/get-lyrics.ts` 自动搜索 + 缓存
-- **假名注音**: 通过 IPC 调用主进程 kuroshiro + kuromoji 引擎（`electron/ipc/furigana.ts`）
+- **假名注音**: 通过 IPC 调用 Rust 后端 lindera 引擎（`src-tauri/src/services/furigana.rs`，词典首次使用时下载）
 - **日语检测**: 歌词假名占比 < 15% 时判定为非日语，禁用假名注音开关
 - **翻译**: 独立开关，支持字号调节和时间偏移
 
@@ -153,7 +155,7 @@ pnpm knip             # 检查未使用的代码
 
 ### 桌面歌词
 
-- 窗口：`electron/desktop-lyrics.ts`，1024×132 无边框置顶透明窗，默认整体鼠标穿透
+- 窗口：`src-tauri/src/services/windows.rs`，无边框置顶透明窗，默认整体鼠标穿透
 - 状态：走独立通道 `BroadcastChannel("desktop-lyrics-sync-channel")`，不与小窗共用，避免同一状态被推送两次
 - 归属：主窗口是设置的唯一写入方（多窗口各持一份内存 settings，歌词条直接写盘会互相覆盖）；歌词条只发命令 + 乐观更新本地 UI
 - 控制器：`startDesktopLyricsController()`（`src/common/utils/desktop-lyrics.ts`）在主窗口按 `desktopLyricsEnabled/Locked` 驱动窗口创建、销毁与穿透切换
@@ -165,7 +167,7 @@ pnpm knip             # 检查未使用的代码
 - 发布补丁时，在上一版家族条目上追加新变更，保留原有全部记录，把标题改成最新版本并删除旧补丁标题；同家族禁止并存 `v3.2.0-xretia` 与 `v3.2.1-xretia` 两条。
 - 家族的 compare 链接从上一家族最新 tag 指向当前家族最新 tag（如 `v3.1.0-xretia...v3.2.1-xretia`）。
 - 发版必须同步所有版本号：`package.json`、`docs/index.html` 的 aria-label、下载 `VERSION`、滚动 `target`，以及 `CHANGELOG.md` 标题。tag 名必须与 CHANGELOG 的 `##` 标题逐字符一致。
-- 发布流程：版本变更提交到 `master` 并推送，再推送 `vX.Y.Z-xretia` tag，由 Release workflow 构建并发布全平台产物。
+- 发布流程：版本变更提交到发布分支并推送，再推送 `vX.Y.Z-xretia` tag；由 Tauri Build workflow（手动触发）或本地 `pnpm build` 构建并上传全平台产物。
 
 ## 修改记录
 

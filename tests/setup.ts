@@ -1,5 +1,3 @@
-import { vi } from "vitest";
-
 import "@testing-library/jest-dom";
 
 class FakeMediaSession {
@@ -83,15 +81,3 @@ g.localStorage = {
   removeItem: (key: string) => localStorageData.delete(key),
   setItem: (key: string, value: string) => localStorageData.set(key, String(value)),
 };
-
-vi.mock("electron-log/renderer", () => {
-  const logger = {
-    error: vi.fn(),
-    warn: vi.fn(),
-    info: vi.fn(),
-    debug: vi.fn(),
-    verbose: vi.fn(),
-    log: vi.fn(),
-  };
-  return { default: logger };
-});

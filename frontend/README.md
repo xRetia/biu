@@ -5,7 +5,7 @@
 ## 许可
 
 - 本目录下的前端源码以 **GNU General Public License v3.0 or later（GPL-3.0-or-later）** 授权，全文见 [LICENSE](./LICENSE)。
-- 项目其余部分（`electron/` 主进程、`shared/` 共享类型、`plugins/` 构建插件等）仍沿用原项目的 **PolyForm Noncommercial 1.0.0** 许可，不属于本目录 GPL 授权的范围。
+- 项目其余部分（`src-tauri/` 后端、`shared/` 共享类型等）仍沿用原项目的 **PolyForm Noncommercial 1.0.0** 许可，不属于本目录 GPL 授权的范围。
 - 分发包含前后端的完整应用时，需要同时满足上述两份许可的要求。
 
 ## 技术栈
@@ -32,7 +32,7 @@ frontend/
 
 ## 与主进程的接口
 
-前端通过 `window.electron`（`electron/preload.ts`）与主进程通信，设置读写使用 `shared/store` 中的 `StoreNameMap.AppSettings`，与现有后端保持兼容。
+前端通过 `window.electron`（`src/tauri/bridge.ts`）与后端通信，设置读写使用 `shared/store` 中的 `StoreNameMap.AppSettings`，与现有后端保持兼容。
 
 ## 当前阶段已实现
 

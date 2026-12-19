@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import { Card, Spinner, addToast } from "@heroui/react";
 import { RiArrowLeftSLine, RiArrowRightSLine, RiMusic2Line, RiPlayFill } from "@remixicon/react";
-import log from "electron-log/renderer";
 
+import log from "@/common/utils/log";
 import { formatNumber } from "@/common/utils/number";
 import IconButton from "@/components/icon-button";
 import Image from "@/components/image";

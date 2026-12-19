@@ -14,7 +14,7 @@ import unusedImports from "eslint-plugin-unused-imports";
 import eslintReact from "@eslint-react/eslint-plugin";
 
 export default defineConfig([
-  globalIgnores(["dist", ".electron"]),
+  globalIgnores(["dist"]),
   {
     files: ["**/*.{ts,tsx}"],
     extends: [
@@ -43,54 +43,6 @@ export default defineConfig([
       "jsx-a11y/no-static-element-interactions": 0,
       "jsx-a11y/click-events-have-key-events": 0,
       indent: 0,
-    },
-  },
-  {
-    files: ["electron/**/*.{ts,tsx,mjs,cjs}"],
-    rules: {
-      "no-restricted-imports": [
-        "error",
-        {
-          patterns: [
-            {
-              group: [
-                "@dnd-kit/*",
-                "@heroui/react",
-                "@hookform/resolvers",
-                "@internationalized/date",
-                "@remixicon/react",
-                "@tanstack/react-virtual",
-                "ahooks",
-                "axios",
-                "classnames",
-                "color2k",
-                "filesize",
-                "fractional-indexing",
-                "framer-motion",
-                "immer",
-                "jsencrypt",
-                "moment",
-                "moment-duration-format",
-                "overlayscrollbars",
-                "overlayscrollbars-react",
-                "qrcode.react",
-                "react",
-                "react-colorful",
-                "react-dom",
-                "react-error-boundary",
-                "react-hook-form",
-                "react-image-crop",
-                "react-router",
-                "spark-md5",
-                "tailwind-merge",
-                "zod",
-                "zustand",
-              ],
-              message: "electron/ 主进程不能 import 渲染层依赖；这些包已移到 devDependencies，运行时不会被打包。",
-            },
-          ],
-        },
-      ],
     },
   },
   {

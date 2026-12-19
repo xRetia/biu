@@ -497,7 +497,7 @@ const DesktopLyrics = () => {
   const titleLabel = title ? (ownerName ? `${title} - ${ownerName}` : title) : "";
 
   /**
-   * 假名注音：跟主界面同一个开关（镜像推过来），转换走主进程那个 kuroshiro 子进程。
+   * 假名注音：跟主界面同一个开关（镜像推过来），转换走 Rust 后端 lindera 引擎。
    * 只取当前句和下一句，按行文本缓存在本窗口；空串表示「转换失败」，不再重试。
    */
   const isJapanese = useMemo(() => isJapaneseLyrics(lyrics), [lyrics]);

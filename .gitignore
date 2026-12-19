@@ -104,11 +104,6 @@ test-userdata/
 # TernJS port file
 .tern-port
 
-# electron-builder cache
-electron-builder
-api.example.json
-.electron
-
 .trae
 .vscode/mcp.json
 .github/instructions

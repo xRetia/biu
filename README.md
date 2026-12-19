@@ -405,7 +405,7 @@
 非常欢迎社区贡献！你可以按以下流程参与：
 
 1. Fork 本仓库并创建分支：`feature/your-feature` / `fix/your-fix`
-2. 开发并通过本地构建与基本自测（如：`pnpm dev`、`pnpm build`）
+2. 开发并通过本地构建与基本自测（如：`pnpm dev`、`pnpm build:web`）
 3. 提交 PR，详述改动点与影响范围
 4. 通过 CI 的构建与审查后合入主分支
 
@@ -416,15 +416,13 @@
 
 ### 依赖归属与安装
 
-本项目将渲染层依赖放在 `devDependencies`，主进程运行依赖放在 `dependencies`。拉取本次依赖迁移后，请执行**完整安装**：
+本项目将渲染层依赖放在 `devDependencies`，运行时依赖放在 `dependencies`（`@tauri-apps/api`、`es-toolkit`）。拉取依赖变更后请执行**完整安装**：
 
 ```bash
 pnpm install
 ```
 
-不要只执行 `pnpm install --lockfile-only`，否则 `node_modules` 的 prod/dev 状态不会更新，electron-builder 可能把渲染层依赖重新打进 `app.asar`。
-
-安装后确认生产依赖恰好为 14 个：
+安装后确认生产依赖恰好为 2 个：
 
 ```bash
 pnpm list --prod --depth=0
@@ -432,7 +430,7 @@ pnpm list --prod --depth=0
 node scripts/check-prod-deps.mjs
 ```
 
-如果数量不是 14 个，请检查 `package.json` 的依赖归属和 `pnpm-lock.yaml` 是否同步。
+如果数量不是 2 个，请检查 `package.json` 的依赖归属和 `pnpm-lock.yaml` 是否同步。
 
 ## ♥️ Contributors
 

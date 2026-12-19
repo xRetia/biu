@@ -61,12 +61,11 @@
       "labels": ["deps:eslint"]
     },
     {
-      "matchPackagePatterns": ["^electron"],
-      "groupName": "electron ecosystem",
+      "matchPackagePatterns": ["^@tauri-apps/"],
+      "groupName": "tauri ecosystem",
       "automerge": false,
       "stabilityDays": 7,
-      "schedule": ["before 6am on monday"],
-      "labels": ["deps:electron"]
+      "labels": ["deps:tauri"]
     },
     {
       "matchPackagePatterns": ["^react", "^@types/react"],
