@@ -24,6 +24,7 @@ const LayoutNavbar = ({ covered = false }: { covered?: boolean }) => {
 
   return (
     <div
+      data-tauri-drag-region
       className={clx(
         "flex h-full items-center justify-between pr-2 pl-4",
         "bg-background/70 border-b border-white/10 dark:border-white/5",

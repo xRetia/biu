@@ -1,0 +1,302 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import axios from "axios";
+
+import { tauriAdapter } from "@/tauri/axios-adapter";
+
+function detectPlatform(): AppPlatForm {
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  if (ua.includes("Mac")) return "macos";
+  if (ua.includes("Win")) return "windows";
+  return "linux";
+}
+
+function subscribeEvent<T>(event: string, callback: (payload: T) => void): () => void {
+  let unlisten: UnlistenFn | undefined;
+  let disposed = false;
+
+  void listen<T>(event, payload => {
+    if (!disposed) callback(payload.payload);
+  })
+    .then(off => {
+      if (disposed) off();
+      else unlisten = off;
+    })
+    .catch(() => {});
+
+  return () => {
+    disposed = true;
+    try {
+      unlisten?.();
+    } catch {
+      // 忽略取消订阅失败
+    }
+  };
+}
+
+interface RawHttpResponse {
+  status: number;
+  headers: Array<[string, string]>;
+  body: string;
+}
+
+function buildQuery(params: Record<string, unknown>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null) continue;
+    search.append(key, String(value));
+  }
+  const query = search.toString();
+  return query ? `?${query}` : "";
+}
+
+interface HttpJsonOptions {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+}
+
+async function httpJson<T>(url: string, options?: HttpJsonOptions): Promise<T> {
+  const headers: Array<[string, string]> = Object.entries(options?.headers ?? {});
+  let body: string | null = null;
+  if (options?.body !== undefined) {
+    body = typeof options.body === "string" ? options.body : JSON.stringify(options.body);
+    if (!headers.some(([key]) => key.toLowerCase() === "content-type")) {
+      headers.push(["Content-Type", "application/json"]);
+    }
+  }
+  const response = await invoke<RawHttpResponse>("http_request", {
+    request: { method: options?.method ?? "GET", url, headers, body },
+  });
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  return JSON.parse(response.body) as T;
+}
+
+const NETEASE_HEADERS = {
+  Referer: "https://music.163.com/",
+  Origin: "https://music.163.com",
+};
+
+interface TranslateTextResponseItem {
+  translations?: Array<{ text?: string }>;
+}
+
+const TRANSLATE_MAX_ITEMS = 20;
+const TRANSLATE_MAX_CHARS = 3000;
+
+function splitChunks(texts: string[]): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let chars = 0;
+
+  for (const text of texts) {
+    if (current.length >= TRANSLATE_MAX_ITEMS || (current.length && chars + text.length > TRANSLATE_MAX_CHARS)) {
+      chunks.push(current);
+      current = [];
+      chars = 0;
+    }
+    current.push(text);
+    chars += text.length;
+  }
+  if (current.length) chunks.push(current);
+
+  return chunks;
+}
+
+async function translateTextsToZh(texts: string[]): Promise<string[]> {
+  const results: string[] = [];
+
+  for (const chunk of splitChunks(texts)) {
+    const responses = await httpJson<TranslateTextResponseItem[]>(
+      "https://edge.microsoft.com/translate/translatetext?from=&to=zh-Hans&isEnterpriseClient=false",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: chunk },
+    );
+
+    if (!Array.isArray(responses) || responses.length !== chunk.length) {
+      throw new Error(`翻译结果数量不匹配：期望 ${chunk.length}，实际 ${responses?.length ?? 0}`);
+    }
+
+    for (const response of responses) {
+      results.push(response.translations?.[0]?.text ?? "");
+    }
+  }
+
+  return results;
+}
+
+const noopAsync = async (): Promise<void> => {};
+const noopUnsubscribe = (): (() => void) => () => {};
+
+let systemVersion = "";
+void invoke<string>("system_version")
+  .then(value => {
+    if (typeof value === "string" && value) systemVersion = value;
+  })
+  .catch(() => {});
+
+const tauriElectron = {
+  getStore: (name: string) => invoke("store_get", { name }),
+  setStore: (name: string, value: unknown) => invoke("store_set", { name, value }),
+  clearStore: (name: string) => invoke("store_clear", { name }),
+
+  getPlatform: () => detectPlatform(),
+  getSystemVersion: () => systemVersion,
+  getAppVersion: () => invoke<string>("app_version"),
+  isDev: () => Promise.resolve(false),
+  getFonts: () => invoke<IFontInfo[]>("get_fonts"),
+
+  getCookie: (key: string) => invoke<string | null>("cookie_get", { name: key }).then(value => value ?? undefined),
+  setCookie: (name: string, value: string) => invoke("cookie_set", { name, value }),
+  openExternal: (url: string) =>
+    invoke("open_external", { url })
+      .then(() => true)
+      .catch(() => false),
+
+  selectDirectory: (title?: string) => invoke<string | null>("select_directory", { title: title ?? null }),
+  selectFile: () => invoke<string | null>("select_file"),
+  openDirectory: (path?: string) => invoke<boolean>("open_directory", { path: path ?? null }),
+  showFileInFolder: (filePath: string) => invoke<boolean>("show_file_in_folder", { filePath }),
+
+  navigate: (cb: (path: string) => void) => subscribeEvent<string>("navigate", cb),
+  onPlayerCommand: (cb: (cmd: "prev" | "next" | "toggle") => void) =>
+    subscribeEvent<"prev" | "next" | "toggle">("player-command", cb),
+  onShortcutCommand: (cb: (cmd: ShortcutCommand) => void) => subscribeEvent<ShortcutCommand>("shortcut-command", cb),
+  updatePlaybackState: (isPlaying: boolean) => {
+    void invoke("update_playback_state", { isPlaying });
+  },
+
+  minimizeWindow: () => {
+    void invoke("window_minimize");
+  },
+  toggleMaximizeWindow: () => {
+    void invoke("window_toggle_maximize");
+  },
+  closeWindow: () => {
+    void invoke("window_close");
+  },
+  isMaximized: () => invoke<boolean>("window_is_maximized"),
+  onWindowMaximizeChange: (cb: (isMaximized: boolean) => void) => {
+    let disposed = false;
+    let last: boolean | undefined;
+
+    const check = async () => {
+      if (disposed) return;
+      try {
+        const value = await invoke<boolean>("window_is_maximized");
+        if (!disposed && value !== last) {
+          last = value;
+          cb(value);
+        }
+      } catch {
+        // 忽略查询失败
+      }
+    };
+
+    void check();
+    const timer = window.setInterval(() => void check(), 400);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  },
+  isFullScreen: () => invoke<boolean>("window_is_fullscreen"),
+  onWindowFullScreenChange: (cb: (isFullScreen: boolean) => void) => {
+    let disposed = false;
+    let last: boolean | undefined;
+
+    const check = async () => {
+      if (disposed) return;
+      try {
+        const value = await invoke<boolean>("window_is_fullscreen");
+        if (!disposed && value !== last) {
+          last = value;
+          cb(value);
+        }
+      } catch {
+        // 忽略查询失败
+      }
+    };
+
+    void check();
+    const timer = window.setInterval(() => void check(), 400);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  },
+  toggleDevTools: () => {
+    void invoke("window_toggle_devtools");
+  },
+
+  registerShortcut: ({ id, accelerator }: { id: ShortcutCommand; accelerator: string }) =>
+    invoke<boolean>("shortcut_register", { id, accelerator }),
+  unregisterShortcut: (id: ShortcutCommand) => invoke("shortcut_unregister", { id }),
+  registerAllShortcuts: () => invoke("shortcut_register_all"),
+  unregisterAllShortcuts: () => invoke("shortcut_unregister_all"),
+
+  isSupportAutoUpdate: () => false,
+  checkAppUpdate: async () => ({ isUpdateAvailable: false }),
+  onUpdateAvailable: noopUnsubscribe,
+  downloadAppUpdate: noopAsync,
+  onDownloadAppProgress: noopUnsubscribe,
+  quitAndInstall: noopAsync,
+
+  setProxySettings: (proxySettings: ProxySettings) =>
+    invoke("set_proxy_settings", { settings: proxySettings }).then(() => undefined),
+  toggleMiniPlayer: () => invoke("toggle_mini_player").then(() => undefined),
+  setDesktopLyricsVisible: (visible: boolean) =>
+    invoke("desktop_lyrics_set_visible", { visible }).then(() => undefined),
+  setDesktopLyricsLocked: (locked: boolean) => invoke("desktop_lyrics_set_locked", { locked }).then(() => undefined),
+  setDesktopLyricsWidth: (percent: number) => invoke("desktop_lyrics_set_width", { percent }).then(() => undefined),
+  setDesktopLyricsHitRect: (rect: DesktopLyricsHitRect | null) =>
+    invoke("desktop_lyrics_set_hit_rect", { rect }).then(() => undefined),
+  onDesktopLyricsHit: (cb: (hit: boolean) => void) => subscribeEvent<boolean>("desktop-lyrics-hit", cb),
+
+  addMediaDownloadTask: (task: MediaDownloadInfo) => invoke("download_add", { task }),
+  addMediaDownloadTaskList: (tasks: MediaDownloadInfo[]) => invoke("download_add_list", { tasks }),
+  cancelMediaDownloadTask: (id: string) => invoke("download_cancel", { id }),
+  pauseMediaDownloadTask: (id: string) => invoke("download_pause", { id }),
+  resumeMediaDownloadTask: (id: string) => invoke("download_resume", { id }),
+  retryMediaDownloadTask: (id: string) => invoke("download_retry", { id }),
+  clearMediaDownloadTaskList: () => invoke("download_clear"),
+  syncMediaDownloadTaskList: (cb: (payload: MediaDownloadBroadcastPayload) => void) =>
+    subscribeEvent<MediaDownloadBroadcastPayload>("download-sync", cb),
+  getMediaDownloadTaskList: () => invoke<MediaDownloadTask[]>("download_list"),
+
+  scanLocalMusic: (dirs: string[]) => invoke<LocalMusicItem[]>("scan_local_music", { dirs }),
+  deleteLocalMusicFile: (filePath: string) => invoke<boolean>("delete_local_music_file", { filePath }),
+
+  searchNeteaseSongs: (params: SearchSongByNeteaseParams) =>
+    httpJson<SearchSongByNeteaseResponse>(
+      `https://interface.music.163.com/api/search/get${buildQuery({ ...params })}`,
+      { headers: NETEASE_HEADERS },
+    ),
+  getNeteaseLyrics: (params: GetLyricsByNeteaseParams) =>
+    httpJson<GetLyricsByNeteaseResponse>(
+      `https://interface.music.163.com/api/song/lyric${buildQuery({
+        ...params,
+        tv: -1,
+        lv: -1,
+        rv: -1,
+        kv: -1,
+        _nmclfl: 1,
+      })}`,
+      { headers: NETEASE_HEADERS },
+    ),
+  searchLrclibLyrics: (params: SearchSongByLrclibParams) =>
+    httpJson<SearchSongByLrclibResponse[]>(`https://lrclib.net/api/search${buildQuery({ ...params })}`),
+  translateLyrics: (texts: string[]) => translateTextsToZh(texts),
+  addFurigana: (text: string) => invoke<string>("add_furigana", { text }).catch(() => text),
+  prepareFurigana: () => invoke("prepare_furigana").then(() => undefined),
+  getFuriganaStatus: () => invoke<FuriganaDictStatusInfo>("furigana_status"),
+  releaseFurigana: () => invoke("release_furigana").then(() => undefined),
+  onFuriganaStatus: (cb: (status: FuriganaDictStatusInfo) => void) =>
+    subscribeEvent<FuriganaDictStatusInfo>("furigana-dict-status", cb),
+} as unknown as ElectronAPI;
+
+if (isTauri() && typeof window !== "undefined") {
+  window.electron = tauriElectron;
+  axios.defaults.adapter = tauriAdapter;
+}

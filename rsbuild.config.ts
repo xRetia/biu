@@ -5,6 +5,11 @@ import { pluginSvgr } from "@rsbuild/plugin-svgr";
 import { pluginElectron } from "./plugins/rsbuild-plugin-electron";
 
 export default defineConfig({
+  source: {
+    entry: {
+      index: "./frontend/src/main.tsx",
+    },
+  },
   output: {
     distPath: {
       root: "./dist/web",
@@ -17,7 +22,7 @@ export default defineConfig({
     removeMomentLocale: true,
   },
   html: {
-    template: "./src/index.html",
+    template: "./frontend/index.html",
   },
   plugins: [
     pluginReact(),

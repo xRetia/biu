@@ -36,9 +36,12 @@
     "knip": "knip --no-exit-code --max-show-issues 5 --reporter github-actions",
     "release": "git fetch --tags --force && changelogen --release --push --hideAuthorEmail",
     "release:beta": "git fetch --tags --force && changelogen --release --push --hideAuthorEmail --prerelease beta",
-    "release:alpha": "git fetch --tags --force && changelogen --release --push --hideAuthorEmail --prerelease alpha"
+    "release:alpha": "git fetch --tags --force && changelogen --release --push --hideAuthorEmail --prerelease alpha",
+    "build:web": "rsbuild build --config rsbuild.tauri.config.ts",
+    "tauri": "tauri"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
     "cookie": "^1.1.1",
     "electron-is-dev": "^3.0.1",
     "electron-log": "^5.1.2",
@@ -73,6 +76,7 @@
     "@tailwindcss/postcss": "^4.1.18",
     "@tailwindcss/typography": "^0.5.19",
     "@tanstack/react-virtual": "^3.13.18",
+    "@tauri-apps/cli": "^2.13.1",
     "@testing-library/jest-dom": "^6.9.1",
     "@total-typescript/ts-reset": "^0.6.1",
     "@types/fluent-ffmpeg": "^2.1.28",

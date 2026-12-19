@@ -8,6 +8,7 @@
     "moduleResolution": "bundler",
     "paths": {
       "@/*": ["./src/*"],
+      "@app/*": ["./frontend/src/*"],
       "@shared/*": ["./shared/*"]
     },
     "resolveJsonModule": true,
@@ -20,6 +21,15 @@
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": false
   },
-  "include": ["src", "shared", "plugins", "electron", "tests", "rsbuild.config.ts"],
+  "include": [
+    "src",
+    "frontend/src",
+    "shared",
+    "plugins",
+    "electron",
+    "tests",
+    "rsbuild.config.ts",
+    "rsbuild.tauri.config.ts"
+  ],
   "exclude": ["node_modules", "dist", "public", ".electron"]
 }

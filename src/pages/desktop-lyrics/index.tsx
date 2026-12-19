@@ -503,6 +503,10 @@ const DesktopLyrics = () => {
   const isJapanese = useMemo(() => isJapaneseLyrics(lyrics), [lyrics]);
   const furiganaRef = useRef<Record<string, string>>({});
   const [furiganaMap, setFuriganaMap] = useState<Record<string, string>>({});
+  const [furiganaDictStatus, setFuriganaDictStatus] = useState<
+    "unknown" | "ready" | "missing" | "downloading" | "failed"
+  >("unknown");
+  const [furiganaReadyToken, setFuriganaReadyToken] = useState(0);
 
   useEffect(() => {
     furiganaRef.current = {};
@@ -511,6 +515,39 @@ const DesktopLyrics = () => {
 
   useEffect(() => {
     if (!furigana || !isJapanese) return;
+    const api = window.electron;
+    if (!api.prepareFurigana || !api.getFuriganaStatus) {
+      setFuriganaDictStatus("ready");
+      return;
+    }
+    let disposed = false;
+    const off = api.onFuriganaStatus?.(next => {
+      if (disposed) return;
+      setFuriganaDictStatus(next.status);
+      if (next.status === "ready") setFuriganaReadyToken(token => token + 1);
+    });
+    void api
+      .getFuriganaStatus()
+      .then(status => {
+        if (disposed) return;
+        setFuriganaDictStatus(status.status);
+        if (status.status === "ready") {
+          setFuriganaReadyToken(token => token + 1);
+          return;
+        }
+        if (status.status !== "downloading") void api.prepareFurigana?.();
+      })
+      .catch(() => {
+        if (!disposed) setFuriganaDictStatus("ready");
+      });
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  }, [furigana, isJapanese]);
+
+  useEffect(() => {
+    if (!furigana || !isJapanese || furiganaDictStatus !== "ready") return;
     const missing = [activeLine, nextLine].filter(line => line && !(line in furiganaRef.current));
     if (!missing.length) return;
     let cancelled = false;
@@ -531,7 +568,7 @@ const DesktopLyrics = () => {
     return () => {
       cancelled = true;
     };
-  }, [furigana, isJapanese, activeLine, nextLine]);
+  }, [furigana, isJapanese, activeLine, nextLine, furiganaDictStatus, furiganaReadyToken]);
 
   // 双行：当前句与下一句各占一行，行位置由当前句序号的奇偶决定。
   // 换行时高亮只是从一行移到另一行，下一句原地变成当前句，文字不会上下跳动。
@@ -559,6 +596,7 @@ const DesktopLyrics = () => {
     <div className="relative flex h-screen w-screen items-end justify-center overflow-hidden select-none">
       <div
         ref={pillRef}
+        data-tauri-drag-region={!locked && isPointerInside ? "deep" : undefined}
         className={clx(
           // mb-10：给文字下那圈柔光投影（约 30px）留出窗口内的绘制空间，贴边会被窗口边缘切掉
           // w-fit：短歌词时这条只包住字，命中判定不摊满整屏；min-w-0 才允许被裁切框夹住
@@ -570,7 +608,10 @@ const DesktopLyrics = () => {
           // relative z-10：.desktop-lyrics-row 用 margin-top:-32px 把投影纳进遮罩盒子里，
           // 于是每一行的盒子会向上盖住工具条这一条（实测点击落在 row 上而不是按钮上）。
           // 工具条必须显式抬一层，才打得中按钮。
-          <div className="desktop-lyrics-toolbar window-no-drag relative z-10 flex items-center gap-0.5 px-2">
+          <div
+            className="desktop-lyrics-toolbar window-no-drag relative z-10 flex items-center gap-0.5 px-2"
+            data-tauri-drag-region="false"
+          >
             {/* 歌名不缩写，超长交给跑马灯；220px 是标题区上限，再宽会把按钮推出可视区 */}
             <div className="max-w-[220px] min-w-0 shrink-0 overflow-hidden px-1">
               <MarqueeText active className="text-[12px] leading-none font-semibold text-white/85" title={titleLabel}>

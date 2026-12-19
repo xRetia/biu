@@ -17,7 +17,7 @@ export default {
     "at-rule-no-unknown": [
       true,
       {
-        ignoreAtRules: ["extends", "tailwind", "plugin", "source", "custom-variant", "utility"],
+        ignoreAtRules: ["extends", "tailwind", "plugin", "source", "custom-variant", "utility", "theme"],
       },
     ],
   },

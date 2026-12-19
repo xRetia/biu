@@ -349,7 +349,7 @@ const MiniPlayer = () => {
   }, [currentTime, lyrics, lyricOffset]);
 
   return (
-    <div className="window-drag h-screen w-screen overflow-hidden select-none">
+    <div className="window-drag h-screen w-screen overflow-hidden select-none" data-tauri-drag-region="deep">
       <div className="h-full w-full" style={{ padding: `${GUTTER_TOP}px ${GUTTER_X}px ${GUTTER_BOTTOM}px` }}>
         {/* 光带贴着胶囊面板边缘游走 */}
         <MarqueeLights

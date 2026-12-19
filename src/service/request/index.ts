@@ -1,3 +1,4 @@
+import { isTauri } from "@tauri-apps/api/core";
 import axios, {
   type AxiosError,
   type AxiosResponse,
@@ -6,6 +7,7 @@ import axios, {
 } from "axios";
 
 import { useBBPTokenStore } from "@/store/bbp-token";
+import { tauriAdapter } from "@/tauri/axios-adapter";
 
 import { requestInterceptors } from "./request-interceptors";
 import { geetestInterceptors } from "./response-interceptors";
@@ -13,6 +15,7 @@ import { geetestInterceptors } from "./response-interceptors";
 const axiosConfig: CreateAxiosDefaults = {
   timeout: 30000,
   withCredentials: true,
+  ...(isTauri() ? { adapter: tauriAdapter } : {}),
 };
 
 export const axiosInstance = axios.create(axiosConfig);

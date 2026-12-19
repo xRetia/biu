@@ -1,0 +1,53 @@
+[package]
+name = "biu"
+version = "3.2.1"
+description = "Biu music player"
+authors = ["Biu"]
+edition = "2021"
+
+[lib]
+name = "biu_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3.6.0", features = ["json", "socks-proxy", "platform-verifier"] }
+md-5 = "0.11.0"
+rodio = "0.23.0"
+symphonia = { version = "0.5.5", default-features = false, features = ["flac", "mp3", "aac", "isomp4", "ogg", "vorbis", "wav", "pcm", "aiff"] }
+rfd = "0.18"
+tauri-plugin-global-shortcut = "2.4.1"
+tauri-plugin-single-instance = "2"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+hmac = "0.12"
+sha2 = "0.10"
+pbkdf2 = "0.12"
+fontdb = "0.24"
+os_info = "3"
+lindera = { version = "7.4.2" }
+rusqlite = { version = "0.44", features = ["bundled"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+rusty-leveldb = "4.0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

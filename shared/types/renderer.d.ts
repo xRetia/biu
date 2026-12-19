@@ -3,6 +3,12 @@ declare global {
 
   type StoreName = keyof StoreDataMap;
 
+  /** 假名注音词典模块状态 */
+  interface FuriganaDictStatusInfo {
+    status: "unknown" | "ready" | "missing" | "downloading" | "failed";
+    error?: string | null;
+  }
+
   interface LocalMusicItem {
     id: string;
     path: string;
@@ -55,6 +61,14 @@ declare global {
     searchLrclibLyrics: (params: SearchSongByLrclibParams) => Promise<SearchSongByLrclibResponse[]>;
     /** 为日文歌词添加假名注音（返回带 ruby 标记的 HTML 片段） */
     addFurigana: (text: string) => Promise<string>;
+    /** 准备假名注音词典模块（缺失时后台下载） */
+    prepareFurigana?: () => Promise<void>;
+    /** 获取假名注音词典模块状态 */
+    getFuriganaStatus?: () => Promise<FuriganaDictStatusInfo>;
+    /** 释放假名注音词典以回收内存（下次注音时按需重新加载） */
+    releaseFurigana?: () => Promise<void>;
+    /** 订阅假名注音词典模块状态变化 */
+    onFuriganaStatus?: (cb: (status: FuriganaDictStatusInfo) => void) => VoidFunction;
     /** 机器翻译歌词文本为简体中文（按传入顺序返回结果，失败条目为空字符串） */
     translateLyrics: (texts: string[]) => Promise<string[]>;
     /** 获取当前应用平台：macos | windows | linux */

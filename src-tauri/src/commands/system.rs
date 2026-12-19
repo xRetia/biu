@@ -1,0 +1,81 @@
+use tauri::{AppHandle, Manager};
+
+use crate::services::font::{self, FontInfo};
+use crate::services::proxy::{self, ProxySettings};
+use crate::services::system;
+
+#[tauri::command]
+pub fn app_version() -> String {
+    String::from(env!("CARGO_PKG_VERSION"))
+}
+
+#[tauri::command]
+pub fn system_version() -> String {
+    os_info::get().version().to_string()
+}
+
+#[tauri::command]
+pub fn get_fonts() -> Vec<FontInfo> {
+    font::get_fonts()
+}
+
+#[tauri::command]
+pub fn set_proxy_settings(settings: ProxySettings) {
+    proxy::set(&settings);
+}
+
+#[tauri::command]
+pub async fn add_furigana(text: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::services::furigana::add_furigana(&text))
+        .await
+        .map_err(|error| format!("后台任务失败: {:?}", error))
+}
+
+#[tauri::command]
+pub fn prepare_furigana() {
+    crate::services::furigana::prepare();
+}
+
+#[tauri::command]
+pub fn furigana_status() -> crate::services::furigana::FuriganaStatus {
+    crate::services::furigana::status()
+}
+
+#[tauri::command]
+pub fn release_furigana() {
+    crate::services::furigana::release();
+}
+
+#[tauri::command]
+pub fn open_external(url: String) -> Result<(), String> {
+    system::open_external(&url)
+}
+
+#[tauri::command]
+pub fn select_directory(title: Option<String>) -> Option<String> {
+    system::select_directory(title)
+}
+
+#[tauri::command]
+pub fn select_file() -> Option<String> {
+    system::select_file()
+}
+
+#[tauri::command]
+pub fn open_directory(app: AppHandle, path: Option<String>) -> bool {
+    let target = path.or_else(|| {
+        app.path()
+            .download_dir()
+            .ok()
+            .map(|dir| dir.to_string_lossy().to_string())
+    });
+    match target {
+        Some(target) => system::open_path(&target).is_ok(),
+        None => false,
+    }
+}
+
+#[tauri::command]
+pub fn show_file_in_folder(file_path: String) -> bool {
+    system::show_file_in_folder(&file_path)
+}

@@ -1,7 +1,3 @@
-<p align="right">
-  <img src="./screenshots/ta-logo.svg" alt="TeleAgent" width="120" />
-</p>
-
 <h1 align="center">Biu 音乐播放器</h1>
 <p align="center">
   <img src="./screenshots/logo.svg" alt="Biu logo" width="120" />
@@ -356,15 +352,6 @@
 
 ## 📄 许可证
 本项目以 PolyForm Noncommercial License 1.0.0（非商业许可）发布，禁止任何商业用途。详情参见 [`LICENSE`](LICENSE)（SPDX：`PolyForm-Noncommercial-1.0.0`）。
-
----
-
-<p align="center">
-  <img src="./screenshots/ta-logo.svg" alt="TeleAgent" width="200" />
-</p>
-<p align="center">
-  xRetia 二次修改版由 TeleAgent 星辰超级智能体创作
-</p>
 
 ---
 

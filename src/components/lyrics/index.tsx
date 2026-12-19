@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { addToast, useDisclosure } from "@heroui/react";
+import { addToast, Spinner, useDisclosure } from "@heroui/react";
 import { RiCharacterRecognitionLine, RiTBoxLine, RiTranslate } from "@remixicon/react";
 import clsx from "classnames";
 import { debounce } from "es-toolkit";
@@ -120,6 +120,53 @@ const Lyrics = ({
 
   /** 当前歌词是否为日语（假名占比 ≥ 15%） */
   const isJapanese = useMemo(() => isJapaneseLyrics(lyrics), [lyrics]);
+
+  const [furiganaDictStatus, setFuriganaDictStatus] = useState<
+    "unknown" | "ready" | "missing" | "downloading" | "failed"
+  >("unknown");
+  const [furiganaReadyToken, setFuriganaReadyToken] = useState(0);
+
+  // 开启假名注音时确保词典模块已就绪；缺失时由后端下载并提示「正在下载假名模块中」
+  useEffect(() => {
+    if (!showFurigana || !isJapanese) return;
+
+    const api = window.electron;
+    if (!api.prepareFurigana || !api.getFuriganaStatus) {
+      setFuriganaDictStatus("ready");
+      return;
+    }
+
+    let disposed = false;
+    const off = api.onFuriganaStatus?.(next => {
+      if (disposed) return;
+      setFuriganaDictStatus(next.status);
+      if (next.status === "ready") {
+        setFuriganaReadyToken(token => token + 1);
+      } else if (next.status === "failed") {
+        addToast({ color: "danger", title: "假名模块下载失败", description: next.error ?? undefined });
+      }
+    });
+
+    void api
+      .getFuriganaStatus()
+      .then(status => {
+        if (disposed) return;
+        setFuriganaDictStatus(status.status);
+        if (status.status === "downloading") return;
+        if (status.status === "ready") {
+          setFuriganaReadyToken(token => token + 1);
+        }
+        void api.prepareFurigana?.();
+      })
+      .catch(() => {
+        if (!disposed) setFuriganaDictStatus("ready");
+      });
+
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  }, [showFurigana, isJapanese]);
 
   const {
     isOpen: isSearchOpen,
@@ -399,8 +446,11 @@ const Lyrics = ({
 
   const handleToggleFurigana = useCallback(() => {
     if (!isJapanese) return;
+    if (!showFurigana && furiganaDictStatus !== "ready") {
+      setFuriganaDictStatus("downloading");
+    }
     updateSettings({ showLyricsFurigana: !showFurigana });
-  }, [isJapanese, showFurigana, updateSettings]);
+  }, [isJapanese, showFurigana, furiganaDictStatus, updateSettings]);
 
   // 注意：不要在非日语歌词时把 showLyricsFurigana 写回 false。
   // 切歌瞬间 lyrics 尚未加载，isJapanese 一定为 false，若在此处持久化关闭，
@@ -411,6 +461,7 @@ const Lyrics = ({
   // 注音开启后，歌词加载完成或切歌时自动补齐注音
   useEffect(() => {
     if (!showFurigana || !lyrics.length || !isJapanese) return;
+    if (furiganaDictStatus !== "ready") return;
 
     const pending = lyrics.map(line => line.text).filter(text => !furiganaMapRef.current[text]);
     if (!pending.length) return;
@@ -427,7 +478,7 @@ const Lyrics = ({
           setFuriganaMap({ ...furiganaMapRef.current });
         });
     });
-  }, [lyrics, showFurigana, isJapanese]);
+  }, [lyrics, showFurigana, isJapanese, furiganaDictStatus, furiganaReadyToken]);
 
   const updateCenterPadding = useCallback(() => {
     if (activeIndex < 0) {
@@ -584,6 +635,14 @@ const Lyrics = ({
   return (
     <>
       <div className="group/lyrics relative flex h-full w-full items-center justify-center overflow-hidden">
+        {showFurigana && isJapanese && furiganaDictStatus === "downloading" && (
+          <div className="pointer-events-none absolute top-4 left-1/2 z-50 -translate-x-1/2">
+            <div className="bg-background/80 text-foreground/90 flex items-center gap-2 rounded-full border border-white/10 px-4 py-1.5 text-xs shadow-lg backdrop-blur-xl">
+              <Spinner size="sm" />
+              <span>正在下载假名模块中，请稍后</span>
+            </div>
+          </div>
+        )}
         <div
           ref={containerRef}
           className="no-scrollbar relative h-full w-full max-w-4xl overflow-y-auto"

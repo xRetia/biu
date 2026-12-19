@@ -101,7 +101,7 @@ export default defineConfig([
         {
           type: "alphabetical",
           order: "asc",
-          internalPattern: ["^~/.+", "^@/.+", "^@shared/.+"],
+          internalPattern: ["^~/.+", "^@/.+", "^@app/.+", "^@shared/.+"],
           sortSideEffects: false,
           groups: [
             "react",

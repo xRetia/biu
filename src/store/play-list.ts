@@ -14,6 +14,7 @@ import { stripHtml } from "@/common/utils/str";
 import { formatUrlProtocol } from "@/common/utils/url";
 import { getAudioSongInfo } from "@/service/audio-song-info";
 import { getWebInterfaceView } from "@/service/web-interface-view";
+import { resolvePlayableAudioUrl } from "@/tauri/audio-proxy";
 
 import { usePlayProgress } from "./play-progress";
 import { useSettings } from "./settings";
@@ -1484,8 +1485,15 @@ async function loadAndPlay(item: PlayData, mode: PlaybackMode, signal: AbortSign
       (premium || (!item.isLossless && !item.isDolby)));
 
   const start = async (url: string) => {
-    if (mode !== "resume" || audio.src !== url || audio.error) {
-      audio.src = url;
+    let playableUrl: string;
+    try {
+      playableUrl = await resolvePlayableAudioUrl(url);
+    } catch (cause) {
+      log.warn("[play] 音频代理失败", { url: url.slice(0, 80), error: String(cause).slice(0, 120) });
+      return "failed";
+    }
+    if (mode !== "resume" || audio.src !== playableUrl || audio.error) {
+      audio.src = playableUrl;
       audio.load();
       audio.currentTime = offset;
     }

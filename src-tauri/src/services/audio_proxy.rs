@@ -1,0 +1,456 @@
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use md5::{Digest, Md5};
+
+const MAX_UPSTREAM_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_REGISTERED_SOURCES: usize = 4096;
+const COMMON_HEADERS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n";
+
+struct Inner {
+    token_to_source: HashMap<String, String>,
+    source_to_token: HashMap<String, String>,
+}
+
+struct AudioProxy {
+    port: u16,
+    inner: Mutex<Inner>,
+    counter: AtomicU64,
+}
+
+static PROXY: OnceLock<AudioProxy> = OnceLock::new();
+
+/// 启动仅监听 127.0.0.1 的流式音频代理，供 WebView 音频元素按 Range 请求边下边播。
+pub fn start() -> Result<(), String> {
+    if PROXY.get().is_some() {
+        return Ok(());
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| format!("绑定音频代理端口失败: {error:?}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| format!("读取音频代理端口失败: {error:?}"))?
+        .port();
+    let proxy = AudioProxy {
+        port,
+        inner: Mutex::new(Inner {
+            token_to_source: HashMap::new(),
+            source_to_token: HashMap::new(),
+        }),
+        counter: AtomicU64::new(0),
+    };
+    PROXY
+        .set(proxy)
+        .map_err(|_| String::from("音频代理已启动"))?;
+    std::thread::Builder::new()
+        .name(String::from("biu-audio-proxy"))
+        .spawn(move || {
+            for stream in listener.incoming() {
+                if let Ok(stream) = stream {
+                    std::thread::spawn(move || handle_connection(stream));
+                }
+            }
+        })
+        .map_err(|error| format!("启动音频代理线程失败: {error:?}"))?;
+    Ok(())
+}
+
+/// 为用户或本地路径登记流式音频地址，同一来源复用同一 token。
+pub fn stream_url(source: &str) -> Result<String, String> {
+    let proxy = PROXY
+        .get()
+        .ok_or_else(|| String::from("音频代理未启动"))?;
+    let normalized = normalize_source(source)?;
+    let token = {
+        let mut guard = proxy
+            .inner
+            .lock()
+            .map_err(|_| String::from("音频代理状态异常"))?;
+        if guard.source_to_token.len() >= MAX_REGISTERED_SOURCES {
+            let token_to_source: HashMap<String, String> = guard
+                .source_to_token
+                .iter()
+                .skip(MAX_REGISTERED_SOURCES / 2)
+                .map(|(source, token)| (token.clone(), source.clone()))
+                .collect();
+            let source_to_token: HashMap<String, String> = guard
+                .source_to_token
+                .iter()
+                .skip(MAX_REGISTERED_SOURCES / 2)
+                .map(|(source, token)| (source.clone(), token.clone()))
+                .collect();
+            guard.token_to_source = token_to_source;
+            guard.source_to_token = source_to_token;
+        }
+        if let Some(token) = guard.source_to_token.get(&normalized) {
+            token.clone()
+        } else {
+            let sequence = proxy.counter.fetch_add(1, Ordering::SeqCst);
+            let token = make_token(sequence, &normalized);
+            guard
+                .source_to_token
+                .insert(normalized.clone(), token.clone());
+            guard.token_to_source.insert(token.clone(), normalized);
+            token
+        }
+    };
+    Ok(format!("http://127.0.0.1:{}/stream/{}", proxy.port, token))
+}
+
+impl AudioProxy {
+    fn lookup(&self, token: &str) -> Option<String> {
+        self.inner.lock().ok()?.token_to_source.get(token).cloned()
+    }
+}
+
+fn make_token(sequence: u64, source: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let mut hasher = Md5::new();
+    hasher.update(format!("{}-{}-{}-{}", std::process::id(), nanos, sequence, source).as_bytes());
+    let digest = hasher.finalize();
+    let mut token = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        token.push_str(&format!("{byte:02x}"));
+    }
+    token
+}
+
+fn normalize_source(source: &str) -> Result<String, String> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return Err(String::from("无效的音频地址"));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Ok(String::from(trimmed));
+    }
+    let mut path = if lower.starts_with("file://") {
+        let rest = &trimmed["file://".len()..];
+        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+        percent_decode(rest)
+    } else {
+        String::from(trimmed)
+    };
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+    {
+        path.remove(0);
+    }
+    if !Path::new(&path).is_absolute() {
+        return Err(String::from("不支持的音频地址"));
+    }
+    Ok(path)
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
+            if let Some(byte) = hex.and_then(|text| u8::from_str_radix(text, 16).ok()) {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn handle_connection(mut stream: TcpStream) {
+    let Ok(reader_stream) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(reader_stream);
+    let Some((method, target, headers)) = read_request(&mut reader) else {
+        let _ = write_simple(&mut stream, 400, "Bad Request");
+        return;
+    };
+    let method_upper = method.to_ascii_uppercase();
+    if method_upper == "OPTIONS" {
+        let _ = write_preflight(&mut stream);
+        return;
+    }
+    if method_upper != "GET" && method_upper != "HEAD" {
+        let _ = write_simple(&mut stream, 405, "Method Not Allowed");
+        return;
+    }
+    let path = target.split('?').next().unwrap_or("");
+    let Some(token) = path.strip_prefix("/stream/") else {
+        let _ = write_simple(&mut stream, 404, "Not Found");
+        return;
+    };
+    let Some(source) = PROXY.get().and_then(|proxy| proxy.lookup(token)) else {
+        let _ = write_simple(&mut stream, 404, "Not Found");
+        return;
+    };
+    let range = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("range"))
+        .map(|(_, value)| value.as_str());
+    let head_only = method_upper == "HEAD";
+    if source.starts_with("http://") || source.starts_with("https://") {
+        serve_remote(&mut stream, &source, range, head_only);
+    } else {
+        serve_local(&mut stream, Path::new(&source), range, head_only);
+    }
+}
+
+fn read_request(reader: &mut BufReader<TcpStream>) -> Option<(String, String, Vec<(String, String)>)> {
+    let mut line = String::new();
+    if reader.read_line(&mut line).ok()? == 0 {
+        return None;
+    }
+    let mut parts = line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+    let mut headers = Vec::new();
+    let mut total = 0usize;
+    loop {
+        let mut header = String::new();
+        let read = reader.read_line(&mut header).ok()?;
+        if read == 0 {
+            break;
+        }
+        total += read;
+        if total > 32 * 1024 {
+            return None;
+        }
+        let trimmed = header.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = trimmed.split_once(':') {
+            headers.push((name.trim().to_string(), value.trim().to_string()));
+        }
+    }
+    Some((method, target, headers))
+}
+
+fn write_simple(stream: &mut TcpStream, status: u16, reason: &str) -> std::io::Result<()> {
+    let response = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\n{COMMON_HEADERS}Connection: close\r\n\r\n"
+    );
+    stream.write_all(response.as_bytes())?;
+    stream.flush()
+}
+
+fn write_preflight(stream: &mut TcpStream) -> std::io::Result<()> {
+    let response = format!(
+        "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Max-Age: 86400\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(response.as_bytes())?;
+    stream.flush()
+}
+
+fn parse_range(header: &str, total: u64) -> Result<(u64, u64), ()> {
+    if total == 0 {
+        return Err(());
+    }
+    let value = header.trim();
+    let spec = value.strip_prefix("bytes=").ok_or(())?;
+    let first = spec.split(',').next().ok_or(())?.trim();
+    let (start_text, end_text) = first.split_once('-').ok_or(())?;
+    let start_text = start_text.trim();
+    let end_text = end_text.trim();
+    if start_text.is_empty() {
+        let suffix: u64 = end_text.parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let length = suffix.min(total);
+        return Ok((total - length, total - 1));
+    }
+    let start: u64 = start_text.parse().map_err(|_| ())?;
+    if start >= total {
+        return Err(());
+    }
+    let end = if end_text.is_empty() {
+        total - 1
+    } else {
+        end_text.parse::<u64>().map_err(|_| ())?.min(total - 1)
+    };
+    if end < start {
+        return Err(());
+    }
+    Ok((start, end))
+}
+
+fn serve_local(stream: &mut TcpStream, path: &Path, range: Option<&str>, head_only: bool) {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        let _ = write_simple(stream, 404, "Not Found");
+        return;
+    };
+    if !metadata.is_file() {
+        let _ = write_simple(stream, 404, "Not Found");
+        return;
+    }
+    let total = metadata.len();
+    let mime = mime_for_path(path);
+    if let Some(range_header) = range {
+        match parse_range(range_header, total) {
+            Ok((start, end)) => {
+                let length = end - start + 1;
+                let header = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nContent-Length: {length}\r\nContent-Range: bytes {start}-{end}/{total}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\n{COMMON_HEADERS}Connection: close\r\n\r\n"
+                );
+                if stream.write_all(header.as_bytes()).is_err() {
+                    return;
+                }
+                if head_only {
+                    let _ = stream.flush();
+                    return;
+                }
+                if let Ok(mut file) = File::open(path) {
+                    if file.seek(SeekFrom::Start(start)).is_ok() {
+                        let _ = std::io::copy(&mut file.take(length), stream);
+                    }
+                }
+                let _ = stream.flush();
+                return;
+            }
+            Err(()) => {
+                let header = format!(
+                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\n{COMMON_HEADERS}Connection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.flush();
+                return;
+            }
+        }
+    }
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {total}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\n{COMMON_HEADERS}Connection: close\r\n\r\n"
+    );
+    if stream.write_all(header.as_bytes()).is_err() {
+        return;
+    }
+    if head_only {
+        let _ = stream.flush();
+        return;
+    }
+    if let Ok(file) = File::open(path) {
+        let _ = std::io::copy(&mut file.take(total), stream);
+    }
+    let _ = stream.flush();
+}
+
+fn is_bilibili_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    ["bilibili.com", "bilivideo.com", "hdslb.com", "biliapi.net", "bilivideo.cn", "mountaintoys.cn"]
+        .iter()
+        .any(|host| lower.contains(host))
+}
+
+fn serve_remote(stream: &mut TcpStream, source: &str, range: Option<&str>, head_only: bool) {
+    let agent = crate::services::proxy::agent();
+    let mut builder = if head_only {
+        agent.head(source)
+    } else {
+        agent.get(source)
+    };
+    builder = builder.header("User-Agent", crate::services::bili::USER_AGENT);
+    if is_bilibili_url(source) {
+        builder = builder.header("Referer", "https://www.bilibili.com/");
+        builder = builder.header("Origin", "https://www.bilibili.com");
+    }
+    if let Some(range_value) = range {
+        builder = builder.header("Range", range_value);
+    }
+    let response = match builder.call() {
+        Ok(response) => response,
+        Err(ureq::Error::StatusCode(code)) => {
+            let _ = write_simple(stream, code, "Upstream Error");
+            return;
+        }
+        Err(_) => {
+            let _ = write_simple(stream, 502, "Bad Gateway");
+            return;
+        }
+    };
+    let status = response.status();
+    let mut header_block = format!(
+        "HTTP/1.1 {} {}\r\n",
+        status.as_u16(),
+        status.canonical_reason().unwrap_or("OK")
+    );
+    let mut has_content_type = false;
+    for (name, value) in response.headers() {
+        let name_lower = name.as_str().to_ascii_lowercase();
+        if !matches!(
+            name_lower.as_str(),
+            "content-type" | "content-length" | "content-range" | "accept-ranges" | "last-modified" | "etag"
+        ) {
+            continue;
+        }
+        let Ok(value_text) = value.to_str() else {
+            continue;
+        };
+        if name_lower == "content-type" {
+            has_content_type = true;
+        }
+        header_block.push_str(&format!("{}: {}\r\n", name.as_str(), value_text));
+    }
+    if !has_content_type {
+        header_block.push_str(&format!("Content-Type: {}\r\n", mime_for_url(source)));
+    }
+    header_block.push_str(COMMON_HEADERS);
+    header_block.push_str("Connection: close\r\n\r\n");
+    if stream.write_all(header_block.as_bytes()).is_err() {
+        return;
+    }
+    if head_only {
+        let _ = stream.flush();
+        return;
+    }
+    let body = response.into_body();
+    let mut reader = body.into_with_config().limit(MAX_UPSTREAM_BYTES).reader();
+    let _ = std::io::copy(&mut reader, stream);
+    let _ = stream.flush();
+}
+
+fn mime_for_path(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase());
+    mime_for_ext(ext.as_deref())
+}
+
+fn mime_for_url(url: &str) -> &'static str {
+    let clean = url.split(['?', '#']).next().unwrap_or(url);
+    let ext = clean
+        .rsplit('.')
+        .next()
+        .map(|value| value.to_ascii_lowercase());
+    mime_for_ext(ext.as_deref())
+}
+
+fn mime_for_ext(ext: Option<&str>) -> &'static str {
+    match ext {
+        Some("flac") => "audio/flac",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg") | Some("oga") => "audio/ogg",
+        Some("m4a") | Some("mp4") | Some("aac") => "audio/mp4",
+        Some("wma") => "audio/x-ms-wma",
+        Some("aiff") | Some("aif") => "audio/aiff",
+        _ => "audio/mp4",
+    }
+}

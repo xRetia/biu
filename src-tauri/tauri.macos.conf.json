@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "../electron/ffmpeg/ffmpeg-mac-arm64": "ffmpeg-arm64",
+      "../electron/ffmpeg/ffmpeg-mac-x64": "ffmpeg-x64"
+    }
+  }
+}

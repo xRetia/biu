@@ -22,6 +22,9 @@ export const useSettings = create<AppSettings & SettingsActions>()(
       },
       update: (patch: Partial<AppSettings>) => {
         set(patch);
+        if (patch.showLyricsFurigana === false) {
+          window.electron?.releaseFurigana?.().catch(() => {});
+        }
       },
       reset: () => {
         set(defaultAppSettings);
