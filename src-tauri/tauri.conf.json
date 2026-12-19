@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Biu",
-  "version": "3.2.1-xretia",
+  "version": "3.2.1",
   "identifier": "com.biu.music",
   "build": {
     "frontendDist": "../dist/web",
