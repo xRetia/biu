@@ -130,11 +130,20 @@ const noopAsync = async (): Promise<void> => {};
 const noopUnsubscribe = (): (() => void) => () => {};
 
 let systemVersion = "";
-void invoke<string>("system_version")
-  .then(value => {
-    if (typeof value === "string" && value) systemVersion = value;
-  })
-  .catch(() => {});
+let resolveBridgeReady: () => void = () => {};
+export const bridgeReady: Promise<void> = new Promise<void>(resolve => {
+  resolveBridgeReady = resolve;
+});
+if (isTauri()) {
+  void invoke<string>("system_version")
+    .then(value => {
+      if (typeof value === "string" && value) systemVersion = value;
+    })
+    .catch(() => {})
+    .finally(() => resolveBridgeReady());
+} else {
+  resolveBridgeReady();
+}
 
 const tauriElectron = {
   getStore: (name: string) => invoke("store_get", { name }),
@@ -158,6 +167,9 @@ const tauriElectron = {
   selectFile: () => invoke<string | null>("select_file"),
   openDirectory: (path?: string) => invoke<boolean>("open_directory", { path: path ?? null }),
   showFileInFolder: (filePath: string) => invoke<boolean>("show_file_in_folder", { filePath }),
+  saveTextFile: (fileName: string, content: string) => invoke<string | null>("save_text_file", { fileName, content }),
+  downloadRemoteFile: (url: string, fileName: string) =>
+    invoke<string | null>("download_remote_file", { url, fileName }),
 
   navigate: (cb: (path: string) => void) => subscribeEvent<string>("navigate", cb),
   onPlayerCommand: (cb: (cmd: "prev" | "next" | "toggle") => void) =>
@@ -237,7 +249,10 @@ const tauriElectron = {
   unregisterAllShortcuts: () => invoke("shortcut_unregister_all"),
 
   isSupportAutoUpdate: () => false,
-  checkAppUpdate: async () => ({ isUpdateAvailable: false }),
+  checkAppUpdate: async () => ({
+    isUpdateAvailable: false,
+    error: "Tauri 版暂未接入自动更新，请前往 GitHub Releases 手动下载安装包",
+  }),
   onUpdateAvailable: noopUnsubscribe,
   downloadAppUpdate: noopAsync,
   onDownloadAppProgress: noopUnsubscribe,

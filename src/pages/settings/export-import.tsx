@@ -16,13 +16,24 @@ const ImportExport = () => {
   const handleExport = async () => {
     try {
       const settingStore = await window.electron.getStore(StoreNameMap.AppSettings);
-      const blob = new Blob([JSON.stringify(settingStore?.appSettings ?? defaultAppSettings, null, 2)], {
+      const content = JSON.stringify(settingStore?.appSettings ?? defaultAppSettings, null, 2);
+      const fileName = `biu-settings-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
+
+      if (window.electron.saveTextFile) {
+        const saved = await window.electron.saveTextFile(fileName, content);
+        if (saved) {
+          addToast({ title: "已导出配置", description: saved, color: "success" });
+        }
+        return;
+      }
+
+      const blob = new Blob([content], {
         type: "application/json",
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `biu-settings-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
+      a.download = fileName;
       document.body.appendChild(a);
       a.click();
       a.remove();

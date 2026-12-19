@@ -1,14 +1,52 @@
+use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
 
+use md5::{Digest, Md5};
 use rusty_leveldb::{LdbIterator, Options, DB};
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-const MARKER_FILE: &str = "legacy-localstorage-migrated";
 const LEGACY_ORIGIN: &str = "file://";
+const SYNC_STATE_FILE: &str = "legacy-ls-sync.json";
 
-static MIGRATE_LOCK: Mutex<()> = Mutex::new(());
+/// 与 Electron 版双向同步的 localStorage 键（排除登录 token 等会话密钥）。
+pub const SYNC_KEYS: [&str; 7] = [
+    "play-list-store",
+    "play-current-time",
+    "search-history",
+    "favorites-cache",
+    "fav-folder-items-cache",
+    "bbp-playlist-cache",
+    "full-screen-player-settings",
+];
+
+static SYNC_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Serialize, Default)]
+pub struct SyncResult {
+    pub apply: Vec<[String; 2]>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct SyncState {
+    #[serde(default)]
+    keys: HashMap<String, SyncSnapshot>,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Eq)]
+struct SyncSnapshot {
+    electron: String,
+    tauri: String,
+}
+
+enum SyncAction {
+    Import,
+    Push,
+    Done,
+}
 
 /// 解码 Chromium localStorage 的字符串编码：0x00 为 UTF-16LE，0x01 为 Latin-1。
 fn decode_string(bytes: &[u8]) -> Option<String> {
@@ -29,6 +67,25 @@ fn decode_string(bytes: &[u8]) -> Option<String> {
     }
 }
 
+/// 按 Chromium localStorage 的编码规则写出字符串。
+fn encode_string(text: &str) -> Vec<u8> {
+    if text.chars().all(|ch| (ch as u32) <= 0xFF) {
+        let mut out = Vec::with_capacity(text.len() + 1);
+        out.push(1);
+        for ch in text.chars() {
+            out.push(ch as u8);
+        }
+        out
+    } else {
+        let mut out = Vec::with_capacity(text.len() * 2 + 1);
+        out.push(0);
+        for unit in text.encode_utf16() {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        out
+    }
+}
+
 /// 解析本地存储条目 key：`_` + origin + `\0` + 编码字符串。
 fn decode_entry_key(bytes: &[u8]) -> Option<(&str, String)> {
     let rest = bytes.strip_prefix(b"_")?;
@@ -36,6 +93,26 @@ fn decode_entry_key(bytes: &[u8]) -> Option<(&str, String)> {
     let origin = std::str::from_utf8(&rest[..separator]).ok()?;
     let name = decode_string(&rest[separator + 1..])?;
     Some((origin, name))
+}
+
+fn encode_entry_key(name: &str) -> Vec<u8> {
+    let mut key = Vec::with_capacity(16 + name.len() * 2);
+    key.extend_from_slice(b"_");
+    key.extend_from_slice(LEGACY_ORIGIN.as_bytes());
+    key.push(0);
+    key.extend_from_slice(&encode_string(name));
+    key
+}
+
+fn hash_text(text: &str) -> String {
+    let mut hasher = Md5::new();
+    hasher.update(text.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
 }
 
 fn legacy_leveldb_dir() -> Option<PathBuf> {
@@ -48,7 +125,52 @@ fn legacy_leveldb_dir() -> Option<PathBuf> {
     None
 }
 
-fn copy_leveldb(source: &PathBuf, target: &PathBuf) -> bool {
+fn webview_leveldb_dir(app: &AppHandle) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")?;
+        let identifier = app.config().identifier.clone();
+        let dir = PathBuf::from(base)
+            .join(identifier)
+            .join("EBWebView")
+            .join("Default")
+            .join("Local Storage")
+            .join("leveldb");
+        if dir.join("CURRENT").is_file() {
+            return Some(dir);
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        None
+    }
+}
+
+fn latest_mtime_ms(dir: &Path) -> u64 {
+    let mut latest = 0u64;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+                continue;
+            }
+            if entry.file_name() == "LOCK" {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(duration) = modified.duration_since(UNIX_EPOCH) {
+                        latest = latest.max(duration.as_millis() as u64);
+                    }
+                }
+            }
+        }
+    }
+    latest
+}
+
+fn copy_leveldb(source: &Path, target: &Path) -> bool {
     let _ = fs::remove_dir_all(target);
     if fs::create_dir_all(target).is_err() {
         return false;
@@ -72,7 +194,7 @@ fn copy_leveldb(source: &PathBuf, target: &PathBuf) -> bool {
     copied
 }
 
-fn read_entries_from_dir(dir: &PathBuf) -> Option<Vec<[String; 2]>> {
+fn read_entries_from_dir(dir: &Path) -> Option<Vec<[String; 2]>> {
     let mut options = Options::default();
     options.create_if_missing = false;
     let mut db = DB::open(dir, options).ok()?;
@@ -92,42 +214,292 @@ fn read_entries_from_dir(dir: &PathBuf) -> Option<Vec<[String; 2]>> {
     Some(entries)
 }
 
-/// 首次启动时读取旧 Electron 版（`file://` 源）的 localStorage 并返回给前端写入。
-/// 迁移完成后写标记文件，只执行一次；解析失败时不写标记，下次启动重试。
-pub fn read_legacy_entries(app: &AppHandle) -> Vec<[String; 2]> {
-    let _guard = match MIGRATE_LOCK.lock() {
+fn read_electron_entries(app_data: &Path) -> Option<HashMap<String, String>> {
+    let source = legacy_leveldb_dir()?;
+    let copy_dir = app_data.join("legacy-ls-copy");
+    if !copy_leveldb(&source, &copy_dir) {
+        let _ = fs::remove_dir_all(&copy_dir);
+        return None;
+    }
+    let entries = read_entries_from_dir(&copy_dir);
+    let _ = fs::remove_dir_all(&copy_dir);
+    let mut map = HashMap::new();
+    for [key, value] in entries? {
+        if SYNC_KEYS.contains(&key.as_str()) {
+            map.insert(key, value);
+        }
+    }
+    Some(map)
+}
+
+fn restore_dir(backup: &Path, target: &Path) {
+    if let Ok(entries) = fs::read_dir(target) {
+        for entry in entries.flatten() {
+            if entry.file_name() == "LOCK" {
+                continue;
+            }
+            if entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(backup) {
+        for entry in entries.flatten() {
+            if entry.file_name() == "LOCK" {
+                continue;
+            }
+            if entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+                let _ = fs::copy(entry.path(), target.join(entry.file_name()));
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn electron_process_running() -> bool {
+    let mut spawned = false;
+    for name in ["Biu", "biu", "electron"] {
+        if let Ok(status) = std::process::Command::new("pgrep")
+            .args(["-x", name])
+            .status()
+        {
+            spawned = true;
+            if status.success() {
+                return true;
+            }
+        }
+    }
+    !spawned
+}
+
+fn write_electron_entries(app_data: &Path, updates: &[(String, String)]) -> Result<(), String> {
+    #[cfg(not(windows))]
+    if electron_process_running() {
+        return Err(String::from("electron-running"));
+    }
+
+    let source = legacy_leveldb_dir().ok_or_else(|| String::from("未找到 Electron 数据目录"))?;
+    let mut options = Options::default();
+    options.create_if_missing = false;
+    // DB::open 会抢占 LevelDB 的 LOCK 文件；Electron 正在运行时打开失败，跳过写回。
+    let mut db = match DB::open(&source, options) {
+        Ok(db) => db,
+        Err(error) => {
+            let text = format!("{error:?}");
+            if text.to_lowercase().contains("lock") {
+                return Err(String::from("electron-running"));
+            }
+            return Err(format!("打开 Electron 存储失败: {text}"));
+        }
+    };
+
+    let backup = app_data.join("legacy-ls-backup");
+    let _ = fs::remove_dir_all(&backup);
+    if !copy_leveldb(&source, &backup) {
+        let _ = db.close();
+        return Err(String::from("备份 Electron 存储失败"));
+    }
+
+    let outcome = (|| -> Result<(), String> {
+        for (name, value) in updates {
+            db.put(&encode_entry_key(name), &encode_string(value))
+                .map_err(|error| format!("写入 Electron 存储失败: {error:?}"))?;
+        }
+        db.flush()
+            .map_err(|error| format!("刷新 Electron 存储失败: {error:?}"))?;
+        Ok(())
+    })();
+    let _ = db.close();
+
+    if outcome.is_err() {
+        restore_dir(&backup, &source);
+    }
+    outcome
+}
+
+fn decide_action(
+    previous: Option<&SyncSnapshot>,
+    electron: Option<&String>,
+    tauri: Option<&String>,
+    electron_hash: &str,
+    tauri_hash: &str,
+    electron_is_newer: bool,
+) -> SyncAction {
+    match previous {
+        None => {
+            if electron.is_none() {
+                if tauri.is_some() {
+                    SyncAction::Push
+                } else {
+                    SyncAction::Done
+                }
+            } else if tauri.is_none() {
+                SyncAction::Import
+            } else if electron_hash == tauri_hash {
+                SyncAction::Done
+            } else if electron_is_newer {
+                SyncAction::Import
+            } else {
+                SyncAction::Push
+            }
+        }
+        Some(previous) => {
+            let electron_changed = previous.electron != electron_hash;
+            let tauri_changed = previous.tauri != tauri_hash;
+            if !electron_changed && !tauri_changed {
+                SyncAction::Done
+            } else if electron_changed && !tauri_changed {
+                if electron.is_none() {
+                    if tauri.is_some() {
+                        SyncAction::Push
+                    } else {
+                        SyncAction::Done
+                    }
+                } else {
+                    SyncAction::Import
+                }
+            } else if !electron_changed && tauri_changed {
+                if tauri.is_some() {
+                    SyncAction::Push
+                } else {
+                    SyncAction::Done
+                }
+            } else if electron_hash == tauri_hash {
+                SyncAction::Done
+            } else if electron_is_newer {
+                SyncAction::Import
+            } else {
+                SyncAction::Push
+            }
+        }
+    }
+}
+
+/// 与旧 Electron 版（`file://` 源的 localStorage）同步指定键：
+/// - `allow_apply = true`（启动时）：双向合并，返回需要写入当前 WebView 的条目；
+/// - `allow_apply = false`（运行期）：只把 Tauri 侧改动写回 Electron，不打断当前会话。
+pub fn sync_entries(
+    app: &AppHandle,
+    tauri_entries: Vec<[String; 2]>,
+    local_updated_at: Option<u64>,
+    allow_apply: bool,
+) -> SyncResult {
+    let _guard = match SYNC_LOCK.lock() {
         Ok(guard) => guard,
         Err(error) => error.into_inner(),
     };
+    let mut result = SyncResult::default();
     let Ok(app_data) = app.path().app_data_dir() else {
-        return Vec::new();
+        return result;
     };
-    let marker = app_data.join(MARKER_FILE);
-    if marker.exists() {
-        return Vec::new();
-    }
-
-    let Some(source) = legacy_leveldb_dir() else {
-        let _ = fs::write(&marker, b"1");
-        return Vec::new();
+    let electron_dir = match legacy_leveldb_dir() {
+        Some(dir) => dir,
+        None => return result,
+    };
+    let Some(electron_map) = read_electron_entries(&app_data) else {
+        return result;
     };
 
-    let copy_dir = app_data.join("legacy-ls-copy");
-    if !copy_leveldb(&source, &copy_dir) {
-        eprintln!("[legacy-ls] copy legacy local storage failed");
-        let _ = fs::remove_dir_all(&copy_dir);
-        return Vec::new();
-    }
-    let entries = match read_entries_from_dir(&copy_dir) {
-        Some(entries) => entries,
-        None => {
-            eprintln!("[legacy-ls] open legacy leveldb failed");
-            let _ = fs::remove_dir_all(&copy_dir);
-            return Vec::new();
+    let mut tauri_map: HashMap<String, String> = HashMap::new();
+    for [key, value] in tauri_entries {
+        if SYNC_KEYS.contains(&key.as_str()) {
+            tauri_map.insert(key, value);
         }
-    };
-    let _ = fs::remove_dir_all(&copy_dir);
-    let _ = fs::write(&marker, b"1");
-    eprintln!("[legacy-ls] migrated {} entries", entries.len());
-    entries
+    }
+
+    let state_path = app_data.join(SYNC_STATE_FILE);
+    let mut state: SyncState = fs::read_to_string(&state_path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+
+    let electron_mtime = latest_mtime_ms(&electron_dir);
+    let webview_mtime = webview_leveldb_dir(app)
+        .map(|dir| latest_mtime_ms(&dir))
+        .unwrap_or(0);
+    let tauri_time = webview_mtime.max(local_updated_at.unwrap_or(0));
+    let electron_is_newer = electron_mtime > tauri_time;
+
+    let mut snapshots = state.keys.clone();
+    let mut pushes: Vec<(String, String)> = Vec::new();
+
+    for key in SYNC_KEYS {
+        let electron_value = electron_map.get(key);
+        let tauri_value = tauri_map.get(key);
+        if electron_value.is_none() && tauri_value.is_none() {
+            snapshots.remove(key);
+            continue;
+        }
+        let electron_hash = electron_value.map(|value| hash_text(value)).unwrap_or_default();
+        let tauri_hash = tauri_value.map(|value| hash_text(value)).unwrap_or_default();
+        let action = decide_action(
+            state.keys.get(key),
+            electron_value,
+            tauri_value,
+            &electron_hash,
+            &tauri_hash,
+            electron_is_newer,
+        );
+        match action {
+            SyncAction::Import => {
+                if allow_apply {
+                    if let Some(value) = electron_value {
+                        result.apply.push([String::from(key), value.clone()]);
+                        snapshots.insert(
+                            String::from(key),
+                            SyncSnapshot {
+                                electron: electron_hash.clone(),
+                                tauri: electron_hash,
+                            },
+                        );
+                    }
+                }
+            }
+            SyncAction::Push => {
+                if let Some(value) = tauri_value {
+                    pushes.push((String::from(key), value.clone()));
+                }
+            }
+            SyncAction::Done => {
+                if !electron_hash.is_empty() && electron_hash == tauri_hash {
+                    snapshots.insert(
+                        String::from(key),
+                        SyncSnapshot {
+                            electron: electron_hash.clone(),
+                            tauri: tauri_hash,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    if !pushes.is_empty() {
+        match write_electron_entries(&app_data, &pushes) {
+            Ok(()) => {
+                for (key, value) in &pushes {
+                    let hash = hash_text(value);
+                    snapshots.insert(
+                        key.clone(),
+                        SyncSnapshot {
+                            electron: hash.clone(),
+                            tauri: hash,
+                        },
+                    );
+                }
+            }
+            Err(error) => {
+                if error != "electron-running" {
+                    eprintln!("[legacy-ls] 写回 Electron localStorage 失败: {error}");
+                }
+            }
+        }
+    }
+
+    state.keys = snapshots;
+    if let Ok(text) = serde_json::to_string(&state) {
+        let _ = fs::write(&state_path, text);
+    }
+    result
 }
+

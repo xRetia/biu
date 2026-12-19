@@ -56,6 +56,19 @@ const MusicDownloadButton = () => {
     }
 
     try {
+      if (window.electron.downloadRemoteFile) {
+        const name = (playItem?.pageTitle || playItem?.title || "cover").replace(/[\\/:*?"<>|]/g, "_");
+        const saved = await window.electron.downloadRemoteFile(coverUrl, `${name}-cover`);
+        if (saved) {
+          addToast({
+            title: "封面已保存",
+            description: saved,
+            color: "success",
+          });
+        }
+        return;
+      }
+
       const response = await fetch(coverUrl);
 
       if (!response.ok) {

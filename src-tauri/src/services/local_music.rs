@@ -43,8 +43,11 @@ pub fn scan(dirs: &[String]) -> Vec<Value> {
                 continue;
             }
             let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            let canonical_text = canonical.to_string_lossy().to_string();
-            let id = md5_hex(&canonical_text.to_lowercase());
+            let canonical_text = canonical.to_string_lossy();
+            let normalized = canonical_text
+                .strip_prefix(r"\\?\")
+                .unwrap_or_else(|| canonical_text.as_ref());
+            let id = md5_hex(&normalized.to_lowercase());
             let title = read_title(&path).unwrap_or_else(|| {
                 path.file_stem()
                     .and_then(|value| value.to_str())

@@ -79,3 +79,18 @@ pub fn open_directory(app: AppHandle, path: Option<String>) -> bool {
 pub fn show_file_in_folder(file_path: String) -> bool {
     system::show_file_in_folder(&file_path)
 }
+
+#[tauri::command]
+pub fn write_log(app: AppHandle, level: String, message: String) {
+    let _ = system::write_frontend_log(&app, &level, &message);
+}
+
+#[tauri::command]
+pub fn save_text_file(file_name: String, content: String) -> Result<Option<String>, String> {
+    system::save_text_file(&file_name, &content)
+}
+
+#[tauri::command]
+pub fn download_remote_file(url: String, file_name: String) -> Result<Option<String>, String> {
+    system::download_remote_file(&url, &file_name)
+}

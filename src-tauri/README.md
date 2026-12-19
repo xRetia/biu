@@ -40,7 +40,7 @@ src-tauri/
         ├── furigana.rs          # 日语假名注音（lindera + 首次使用时下载 IPADIC 词典，输出与 kuroshiro 一致的 <ruby> HTML）
         ├── font.rs              # 系统字体列表（fontdb）
         ├── storage.rs           # 应用数据 JSON 存储（首次读取自动迁移旧 Electron 明文/加密 store）
-        ├── legacy_ls.rs         # 旧 Electron localStorage 迁移（rusty-leveldb 解析 LevelDB，一次性写入 WebView2 localStorage）
+        ├── legacy_ls.rs         # 与旧 Electron localStorage 双向同步（rusty-leveldb 读写 LevelDB，含备份与冲突合并）
         ├── local_music.rs       # 本地音乐扫描（symphonia 标签标题 + rodio 时长）/删除与本地音频读取
         ├── shortcuts.rs         # 全局快捷键（tauri-plugin-global-shortcut）
         └── system.rs            # 跨平台打开路径/外部链接、原生文件对话框、定位文件
@@ -64,7 +64,7 @@ src-tauri/
 - **bili_ticket**：`ensure_session()` 每次先检查 `bili_ticket_expires`（提前 5 分钟视为过期），过期或缺失时重新生成并写回 cookie jar，失败后 60 秒冷却；有效期内不重复请求。
 - **代理**：启动时 `proxy::apply_webview_proxy_env()` 读取 store 中 `appSettings.proxySettings`，把 `--proxy-server=<scheme>://[auth]host:port`（支持 HTTP/SOCKS4/SOCKS5 与 URL 编码认证）经 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 传给 WebView2，使封面图片等网页资源也走代理；Rust 侧 ureq（API/音频/下载/假名）立即使用新代理，网页资源需重启应用生效（设置页有提示）。
 - **假名注音内存**：词典加载后记录最后使用时间，后台线程每 15 秒检查，空闲超过 5 分钟自动释放（`BIU_FURIGANA_IDLE_SECS` 可覆盖秒数，0 禁用）；关闭假名注音开关时前端调用 `release_furigana` 立即释放；释放后 `furigana_status` 保持 `ready`，下次注音按需重新加载词典。
-- **旧 localStorage 迁移**：首次启动用 `rusty-leveldb` 读取旧 Electron `Local Storage/leveldb` 中 `file://` 源条目（`0x00`=UTF-16LE、`0x01`=Latin-1 编码），前端在加载应用前写入 WebView2 localStorage（`user-token` 仅在缺失时写入，其余旧数据覆盖当前值），完成后写 `legacy-localstorage-migrated` 标记只执行一次。
+- **旧 localStorage 同步**：用 `rusty-leveldb` 读写旧 Electron `Local Storage/leveldb` 中 `file://` 源条目（`0x00`=UTF-16LE、`0x01`=Latin-1 编码），同步 `play-list-store`、`play-current-time`、`search-history`、`favorites-cache`、`fav-folder-items-cache`、`bbp-playlist-cache`、`full-screen-player-settings` 七个键（不含 `user-token`）。启动时按 `legacy-ls-sync.json` 快照和两端存储 mtime 做双向合并（Electron 较新的数据导入 WebView2，Tauri 较新的数据写回 Electron），运行期监听 Tauri 改动防抖写回；写回前校验 LevelDB LOCK（Electron 占用时跳过）并在 `app_data_dir/legacy-ls-backup` 保留备份。
 - **图标与资源**：`src-tauri/resources/ffmpeg/*` 仅按平台在打包时带入对应二进制。
 
 ## 前端适配层

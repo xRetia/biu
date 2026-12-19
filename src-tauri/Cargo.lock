@@ -324,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "biu"
-version = "3.2.1"
+version = "3.2.1-xretia"
 dependencies = [
  "aes",
  "cbc",

@@ -1,3 +1,94 @@
+use std::fs;
+
+use tauri::{AppHandle, Manager};
+
+fn append_frontend_log(app: &AppHandle, level: &str, message: &str) -> Result<(), String> {
+    use std::io::Write;
+
+    let dir = app
+        .path()
+        .app_log_dir()
+        .map_err(|error| format!("路径错误: {:?}", error))?;
+    fs::create_dir_all(&dir).map_err(|error| format!("创建日志目录失败: {:?}", error))?;
+    let file_path = dir.join("frontend.log");
+    if let Ok(meta) = fs::metadata(&file_path) {
+        if meta.len() > 5 * 1024 * 1024 {
+            let _ = fs::rename(&file_path, dir.join("frontend.old.log"));
+        }
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file_path)
+        .map_err(|error| format!("打开日志文件失败: {:?}", error))?;
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let text: String = message.chars().take(4000).collect();
+    writeln!(file, "[{millis}] [{}] {text}", level.to_uppercase())
+        .map_err(|error| format!("写入日志失败: {:?}", error))
+}
+
+pub fn write_frontend_log(app: &AppHandle, level: &str, message: &str) -> Result<(), String> {
+    append_frontend_log(app, level, message)
+}
+
+pub fn save_text_file(file_name: &str, content: &str) -> Result<Option<String>, String> {
+    let Some(path) = rfd::FileDialog::new().set_file_name(file_name).save_file() else {
+        return Ok(None);
+    };
+    fs::write(&path, content.as_bytes()).map_err(|error| format!("保存文件失败: {:?}", error))?;
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
+pub fn download_remote_file(url: &str, file_name: &str) -> Result<Option<String>, String> {
+    let agent = crate::services::proxy::agent();
+    let lower = url.to_ascii_lowercase();
+    let is_bilibili = ["bilibili.com", "bilivideo.com", "hdslb.com", "biliapi.net", "bilivideo.cn", "mountaintoys.cn"]
+        .iter()
+        .any(|host| lower.contains(host));
+    let mut builder = agent
+        .get(url)
+        .header("User-Agent", crate::services::bili::USER_AGENT);
+    if is_bilibili {
+        builder = builder
+            .header("Referer", "https://www.bilibili.com/")
+            .header("Origin", "https://www.bilibili.com");
+    }
+    let mut response = builder.call().map_err(|error| format!("下载失败: {:?}", error))?;
+    if response.status().as_u16() >= 400 {
+        return Err(format!("下载失败: HTTP {}", response.status().as_u16()));
+    }
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let extension = if content_type.contains("png") {
+        "png"
+    } else if content_type.contains("webp") {
+        "webp"
+    } else if content_type.contains("gif") {
+        "gif"
+    } else {
+        "jpg"
+    };
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|error| format!("读取下载内容失败: {:?}", error))?;
+    let suggested = format!("{file_name}.{extension}");
+    let Some(path) = rfd::FileDialog::new().set_file_name(&suggested).save_file() else {
+        return Ok(None);
+    };
+    fs::write(&path, &bytes).map_err(|error| format!("保存文件失败: {:?}", error))?;
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
 pub fn open_path(target: &str) -> Result<(), String> {
     if cfg!(target_os = "windows") {
         return windows_open(target);

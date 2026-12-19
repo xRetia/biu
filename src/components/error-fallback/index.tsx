@@ -9,7 +9,10 @@ const Fallback = ({ resetErrorBoundary }: FallbackProps) => {
   const navigate = useNavigate();
 
   return (
-    <div className="window-drag bg-content1 flex h-screen w-screen flex-col items-center justify-center space-y-4">
+    <div
+      data-tauri-drag-region
+      className="window-drag bg-content1 flex h-screen w-screen flex-col items-center justify-center space-y-4"
+    >
       <ErrorIllustration style={{ width: 480 }} />
       <div className="window-no-drag flex items-center space-x-2">
         <Button onPress={() => window.electron.openExternal("https://github.com/xRetia/biu/issues")}>反馈</Button>

@@ -157,6 +157,10 @@ declare global {
     scanLocalMusic: (dirs: string[]) => Promise<LocalMusicItem[]>;
     /** 删除本地音乐文件 */
     deleteLocalMusicFile: (filePath: string) => Promise<boolean>;
+    /** 弹出保存对话框写入文本文件，返回保存路径，取消时为 null（Tauri 适配） */
+    saveTextFile?: (fileName: string, content: string) => Promise<string | null>;
+    /** 下载远程文件并弹出保存对话框，返回保存路径，取消时为 null（Tauri 适配） */
+    downloadRemoteFile?: (url: string, fileName: string) => Promise<string | null>;
   }
 
   interface Window {

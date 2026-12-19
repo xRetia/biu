@@ -19,6 +19,11 @@ pub fn store_clear(app: AppHandle, name: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn legacy_local_storage(app: AppHandle) -> Vec<[String; 2]> {
-    crate::services::legacy_ls::read_legacy_entries(&app)
+pub fn legacy_local_storage_sync(
+    app: AppHandle,
+    entries: Vec<[String; 2]>,
+    local_updated_at: Option<u64>,
+    allow_apply: bool,
+) -> crate::services::legacy_ls::SyncResult {
+    crate::services::legacy_ls::sync_entries(&app, entries, local_updated_at, allow_apply)
 }

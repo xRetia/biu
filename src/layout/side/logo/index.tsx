@@ -27,6 +27,7 @@ const Logo = ({ isCollapsed }: LogoProps) => {
   return (
     <>
       <div
+        data-tauri-drag-region
         className={twMerge(
           "window-drag text-primary relative flex flex-none items-center justify-center py-3",
           isCollapsed ? "px-0" : "pr-3 pl-4",
