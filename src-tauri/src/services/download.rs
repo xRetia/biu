@@ -266,6 +266,22 @@ struct DashVideo {
     url: String,
     resolution: String,
     frame_rate: String,
+    codec_priority: u8,
+    pixels: i64,
+    bandwidth: i64,
+}
+
+fn video_codec_priority(codecs: &str) -> u8 {
+    let lower = codecs.to_lowercase();
+    if lower.contains("avc1") || lower.contains("avc3") {
+        3
+    } else if lower.contains("hev1") || lower.contains("hvc1") {
+        2
+    } else if lower.contains("av01") {
+        1
+    } else {
+        0
+    }
 }
 
 fn parse_dash_video(value: &Value) -> Option<DashVideo> {
@@ -285,6 +301,7 @@ fn parse_dash_video(value: &Value) -> Option<DashVideo> {
         })?;
     let width = value.get("width").and_then(|item| item.as_i64()).unwrap_or(0);
     let height = value.get("height").and_then(|item| item.as_i64()).unwrap_or(0);
+    let codecs = value.get("codecs").and_then(|item| item.as_str()).unwrap_or("");
     let frame_rate = value
         .get("frameRate")
         .or_else(|| value.get("frame_rate"))
@@ -306,6 +323,9 @@ fn parse_dash_video(value: &Value) -> Option<DashVideo> {
             String::new()
         },
         frame_rate,
+        codec_priority: video_codec_priority(codecs),
+        pixels: width * height,
+        bandwidth: value.get("bandwidth").and_then(|item| item.as_i64()).unwrap_or(0),
     })
 }
 
@@ -315,13 +335,7 @@ fn pick_video_from_dash(dash: &Value) -> Option<DashVideo> {
         .and_then(|list| {
             list.iter()
                 .filter_map(parse_dash_video)
-                .max_by_key(|video| {
-                    video
-                        .resolution
-                        .split('*')
-                        .filter_map(|part| part.parse::<i64>().ok())
-                        .product::<i64>()
-                })
+                .max_by_key(|video| (video.codec_priority, video.pixels, video.bandwidth))
         })
 }
 
@@ -1313,6 +1327,10 @@ impl DownloadManager {
             } else {
                 args.push(String::from("-c:v"));
                 args.push(String::from("copy"));
+            }
+            if extension == ".mp4" {
+                args.push(String::from("-movflags"));
+                args.push(String::from("+faststart"));
             }
         } else {
             let Some(audio_temp) = &audio_temp else {

@@ -504,7 +504,13 @@ fn api_call(
 
     let separator = if query.is_empty() { "" } else { "?" };
     let url = format!("https://api.bilibili.com{}{}{}", path, separator, query);
-    let text = http_get(&url, Some(&session.cookie))?;
+    let jar = jar_header();
+    let cookie = if jar.is_empty() {
+        session.cookie.clone()
+    } else {
+        jar
+    };
+    let text = http_get(&url, Some(&cookie))?;
     parse_json(&text)
 }
 
@@ -883,6 +889,7 @@ fn fetch_audio_urls(bvid: &str, cid: i64) -> Result<Vec<String>, String> {
             ("fnval", String::from("4048")),
             ("fnver", String::from("0")),
             ("fourk", String::from("1")),
+            ("qn", String::from("127")),
         ],
         true,
     )?;
@@ -1030,6 +1037,7 @@ pub fn playurl_raw(bvid: &str, cid: i64) -> Result<Value, String> {
             ("fnval", String::from("4048")),
             ("fnver", String::from("0")),
             ("fourk", String::from("1")),
+            ("qn", String::from("127")),
         ],
         true,
     )
