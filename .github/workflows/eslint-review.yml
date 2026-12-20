@@ -1,6 +1,8 @@
 name: ESLint Review
 
 on:
+  push:
+    branches: [beta/tauri]
   pull_request:
     branches: [master, beta/tauri]
     types: [opened, synchronize, reopened]
@@ -34,7 +36,12 @@ jobs:
         env:
           HUSKY: 0
 
+      - name: Run ESLint
+        if: github.event_name == 'push'
+        run: pnpm exec eslint .
+
       - name: Run ESLint with Reviewdog
+        if: github.event_name == 'pull_request'
         uses: reviewdog/action-eslint@v1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
