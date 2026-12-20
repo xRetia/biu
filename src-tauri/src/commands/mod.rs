@@ -5,5 +5,6 @@ pub mod player;
 pub mod store;
 pub mod system;
 pub mod tray;
+pub mod updater;
 pub mod window;
 pub mod shortcut;

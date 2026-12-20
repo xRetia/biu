@@ -7,6 +7,7 @@ import AsyncButton from "../async-button";
 
 const UpdateCheckButton = () => {
   const isUpdateAvailable = useAppUpdateStore(s => s.isUpdateAvailable);
+  const setUpdate = useAppUpdateStore(s => s.setUpdate);
   const onOpenReleaseNoteModal = useModalStore(s => s.onOpenReleaseNoteModal);
 
   const checkUpdate = async () => {
@@ -25,6 +26,11 @@ const UpdateCheckButton = () => {
         color: "danger",
       });
     } else if (res?.isUpdateAvailable) {
+      setUpdate({
+        isUpdateAvailable: true,
+        latestVersion: res.latestVersion,
+        releaseNotes: res.releaseNotes,
+      });
       onOpenReleaseNoteModal();
     } else {
       addToast({

@@ -14,4 +14,5 @@ pub mod system;
 pub mod shortcuts;
 pub mod thumbar;
 pub mod tray;
+pub mod updater;
 pub mod windows;

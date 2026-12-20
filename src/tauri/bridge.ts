@@ -126,21 +126,25 @@ async function translateTextsToZh(texts: string[]): Promise<string[]> {
   return results;
 }
 
-const noopAsync = async (): Promise<void> => {};
-const noopUnsubscribe = (): (() => void) => () => {};
-
 let systemVersion = "";
+let autoUpdateSupported = false;
 let resolveBridgeReady: () => void = () => {};
 export const bridgeReady: Promise<void> = new Promise<void>(resolve => {
   resolveBridgeReady = resolve;
 });
 if (isTauri()) {
-  void invoke<string>("system_version")
-    .then(value => {
-      if (typeof value === "string" && value) systemVersion = value;
-    })
-    .catch(() => {})
-    .finally(() => resolveBridgeReady());
+  void Promise.all([
+    invoke<string>("system_version")
+      .then(value => {
+        if (typeof value === "string" && value) systemVersion = value;
+      })
+      .catch(() => {}),
+    invoke<boolean>("update_is_supported")
+      .then(value => {
+        autoUpdateSupported = Boolean(value);
+      })
+      .catch(() => {}),
+  ]).finally(() => resolveBridgeReady());
 } else {
   resolveBridgeReady();
 }
@@ -248,15 +252,25 @@ const tauriElectron = {
   registerAllShortcuts: () => invoke("shortcut_register_all"),
   unregisterAllShortcuts: () => invoke("shortcut_unregister_all"),
 
-  isSupportAutoUpdate: () => false,
-  checkAppUpdate: async () => ({
-    isUpdateAvailable: false,
-    error: "Tauri 版暂未接入自动更新，请前往 GitHub Releases 手动下载安装包",
-  }),
-  onUpdateAvailable: noopUnsubscribe,
-  downloadAppUpdate: noopAsync,
-  onDownloadAppProgress: noopUnsubscribe,
-  quitAndInstall: noopAsync,
+  isSupportAutoUpdate: () => autoUpdateSupported,
+  checkAppUpdate: () =>
+    invoke<{
+      isUpdateAvailable?: boolean;
+      latestVersion?: string;
+      releaseNotes?: string;
+      error?: string;
+    }>("app_check_update").then(res => ({
+      isUpdateAvailable: Boolean(res?.isUpdateAvailable),
+      latestVersion: res?.latestVersion,
+      releaseNotes: res?.releaseNotes,
+      error: res?.error,
+    })),
+  onUpdateAvailable: (cb: (updateInfo: AppUpdateReleaseInfo) => void) =>
+    subscribeEvent<AppUpdateReleaseInfo>("app-update-available", cb),
+  downloadAppUpdate: () => invoke("app_download_update").then(() => undefined),
+  onDownloadAppProgress: (cb: (payload: DownloadAppMessage) => void) =>
+    subscribeEvent<DownloadAppMessage>("app-update-message", cb),
+  quitAndInstall: () => invoke("app_quit_and_install").then(() => undefined),
 
   setProxySettings: (proxySettings: ProxySettings) =>
     invoke("set_proxy_settings", { settings: proxySettings }).then(() => undefined),

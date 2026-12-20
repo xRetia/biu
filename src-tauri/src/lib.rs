@@ -42,6 +42,7 @@ pub fn run() {
             services::legacy_ls::start_sync_watcher(app.handle().clone());
             services::thumbar::setup(app.handle());
             services::shortcuts::register_all(app.handle());
+            services::updater::start_background_check(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -131,6 +132,10 @@ pub fn run() {
             commands::system::write_log,
             commands::system::save_text_file,
             commands::system::download_remote_file,
+            commands::updater::update_is_supported,
+            commands::updater::app_check_update,
+            commands::updater::app_download_update,
+            commands::updater::app_quit_and_install,
             commands::local_music::scan_local_music,
             commands::local_music::delete_local_music_file,
             commands::local_music::fetch_local_audio,
