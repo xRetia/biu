@@ -2,14 +2,25 @@ name: Tauri Build
 
 on:
   workflow_dispatch:
-  pull_request:
+  push:
+    branches:
+      - main
     paths:
       - 'src/**'
-      - 'frontend/**'
       - 'src-tauri/**'
       - 'src-tauri/resources/ffmpeg/**'
       - 'shared/**'
-      - 'rsbuild.tauri.config.ts'
+      - 'rsbuild.config.ts'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/tauri-build.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'src-tauri/resources/ffmpeg/**'
+      - 'shared/**'
+      - 'rsbuild.config.ts'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - '.github/workflows/tauri-build.yml'
@@ -69,7 +80,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev libssl-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev libssl-dev libasound2-dev
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile

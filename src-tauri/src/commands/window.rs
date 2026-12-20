@@ -22,6 +22,12 @@ pub fn window_close(window: Window) {
 }
 
 #[tauri::command]
+pub fn app_quit(app: tauri::AppHandle) {
+    crate::services::legacy_ls::flush_pending(&app);
+    app.exit(0);
+}
+
+#[tauri::command]
 pub fn window_is_maximized(window: Window) -> bool {
     window.is_maximized().unwrap_or(false)
 }

@@ -7,7 +7,9 @@ use tauri::Manager;
 use state::AppState;
 
 pub fn run() {
-    services::proxy::apply_webview_proxy_env();
+    if let Err(error) = services::webview_proxy::start() {
+        eprintln!("[webview-proxy] 启动失败: {error}");
+    }
     if let Err(error) = services::audio_proxy::start() {
         eprintln!("[audio-proxy] 启动失败: {error}");
     }
@@ -32,13 +34,21 @@ pub fn run() {
             let window_manager = services::windows::WindowManager::new(app.handle().clone());
             window_manager.start_poller();
             app.manage(window_manager);
-            services::tray::setup(app.handle());
             services::proxy::init_from_settings(app.handle());
+            if let Err(error) = services::windows::create_main_window(app.handle()) {
+                eprintln!("[windows] create main window failed: {:?}", error);
+            }
+            services::tray::setup(app.handle());
+            services::legacy_ls::start_sync_watcher(app.handle().clone());
             services::thumbar::setup(app.handle());
             services::shortcuts::register_all(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "tray-menu" {
+                services::tray::on_menu_window_event(window, event);
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() != "main" {
                     return;
@@ -56,7 +66,7 @@ pub fn run() {
                     .unwrap_or_else(|| String::from("hide"));
                 api.prevent_close();
                 if close_option == "exit" {
-                    app.exit(0);
+                    services::windows::request_app_quit(app);
                 } else {
                     let _ = window.hide();
                 }
@@ -91,12 +101,14 @@ pub fn run() {
             commands::store::store_set,
             commands::store::store_clear,
             commands::store::legacy_local_storage_sync,
+            commands::tray::tray_menu_action,
             commands::window::window_minimize,
             commands::window::window_toggle_maximize,
             commands::window::window_close,
             commands::window::window_is_maximized,
             commands::window::window_is_fullscreen,
             commands::window::window_toggle_devtools,
+            commands::window::app_quit,
             commands::window::update_playback_state,
             commands::window::toggle_mini_player,
             commands::window::desktop_lyrics_set_visible,
@@ -135,6 +147,8 @@ pub fn run() {
                 services::windows::show_main_window(app);
             }
             tauri::RunEvent::Exit => {
+                services::legacy_ls::flush_pending(app);
+                services::storage::flush_pending_app_settings(app);
                 if let Some(manager) =
                     app.try_state::<services::download::DownloadManager>()
                 {

@@ -15,7 +15,9 @@ const Fallback = ({ resetErrorBoundary }: FallbackProps) => {
     >
       <ErrorIllustration style={{ width: 480 }} />
       <div className="window-no-drag flex items-center space-x-2">
-        <Button onPress={() => window.electron.openExternal("https://github.com/xRetia/biu/issues")}>反馈</Button>
+        <Button onPress={() => window.electron.openExternal("https://github.com/XYZ921746/biu-tauri/issues")}>
+          反馈
+        </Button>
         <Button
           color="primary"
           onPress={() => {

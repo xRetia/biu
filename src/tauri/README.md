@@ -5,7 +5,7 @@
 - `bridge.ts`：在 Tauri 中注入 `window.electron` 兼容层，并把 axios 默认适配器切到 Rust 后端。由 `src/index.tsx` 最先引入。已接通：store（含旧数据迁移）、窗口控制、全屏/DevTools、迷你播放器与桌面歌词窗口、下载管理（Rust 任务队列 + `download-sync` 事件）、全局快捷键、歌词搜索/翻译、本地音乐、字体列表、文件对话框、外部链接等。
 - `axios-adapter.ts`：axios 自定义适配器，把所有 HTTP 请求转发给 Rust `http_request` 命令，绕过 WebView CORS 并复用 Rust Cookie jar。
 - `audio-proxy.ts`：默认通过 Rust 本地回环流式代理（`audio_stream_url` 命令登记来源，`<audio>` 直接按 Range 边下边播，不把整首音频读入内存）；代理不可用时回退到 Rust `fetch_audio`/`fetch_local_audio` 拉取整首并转 Blob URL。
-- `legacy-local-storage.ts`：启动时与旧 Electron 版 `file://` 源的 localStorage 做双向合并（`legacy_local_storage_sync` 命令），运行期监听播放队列/进度等键的修改并防抖写回 Electron LevelDB。
+- `legacy-local-storage.ts`：启动时与旧 Electron 版 `file://` 源的 localStorage 做双向合并（`legacy_local_storage_sync` 命令），运行期监听播放队列/进度等键的修改并防抖写回 Electron LevelDB；监听 `app-quit-requested` 在退出前保存进度、完成最后一次同步后调用 `app_quit`。
 
 旧前端中仅有少量必要挂接点：
 - `src/index.tsx`：首行从 `./tauri/bridge` 引入 `bridgeReady`，并在启动时等待 `bridgeReady`（系统版本等初始化完成）与 `migrateLegacyLocalStorage()`（播放状态双向同步）后再加载 `App`；

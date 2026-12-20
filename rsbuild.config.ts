@@ -5,14 +5,13 @@ import { pluginSvgr } from "@rsbuild/plugin-svgr";
 export default defineConfig({
   source: {
     entry: {
-      index: "./frontend/src/main.tsx",
+      index: "./src/index.tsx",
     },
   },
   output: {
     distPath: {
       root: "./dist/web",
     },
-    // 生产环境相对路径，保证通过 file:// 加载时静态资源能正确引用
     assetPrefix: "./",
     cleanDistPath: true,
   },
@@ -20,14 +19,13 @@ export default defineConfig({
     removeMomentLocale: true,
   },
   html: {
-    template: "./frontend/index.html",
+    template: "./src/index.html",
   },
   plugins: [
     pluginReact(),
     pluginSvgr({
       svgrOptions: {
         exportType: "named",
-        // Enable SVGO to optimize inline SVGs
         svgo: true,
         svgoConfig: {
           plugins: [
@@ -40,18 +38,4 @@ export default defineConfig({
       },
     }),
   ],
-  dev: {
-    writeToDisk: true,
-    lazyCompilation: false,
-    cliShortcuts: false,
-    // 开发环境相对路径，保证通过 file:// 加载时静态资源能正确引用
-    assetPrefix: "./",
-  },
-  server: {
-    port: 5678,
-    strictPort: false,
-    printUrls: false,
-    open: false,
-    compress: false,
-  },
 });

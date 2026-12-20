@@ -2,7 +2,6 @@ import React from "react";
 import { Controller, type Control } from "react-hook-form";
 
 import { Form, Input, Select, SelectItem } from "@heroui/react";
-import { isTauri } from "@tauri-apps/api/core";
 
 interface ProxySettingsProps {
   control: Control<AppSettings>;
@@ -41,11 +40,6 @@ const ProxySettings: React.FC<ProxySettingsProps> = ({ control }) => {
 
           return (
             <div className="space-y-4">
-              {isTauri() && (
-                <p className="text-foreground-500 text-sm">
-                  接口请求会立即使用新代理；封面图片等网页资源需重启应用后生效。
-                </p>
-              )}
               <div className="w-[240px]">
                 <Select
                   disallowEmptySelection

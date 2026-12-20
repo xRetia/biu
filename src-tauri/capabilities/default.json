@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for Biu windows",
-  "windows": ["main", "mini-player", "desktop-lyrics"],
+  "windows": ["main", "mini-player", "desktop-lyrics", "tray-menu"],
   "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

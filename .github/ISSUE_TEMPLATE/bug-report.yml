@@ -41,12 +41,7 @@ body:
         3. **复现步骤**：从打开应用到出现问题的完整操作步骤。
         4. **环境**：操作系统版本、设备型号（如有）。
 
-        如有截图或屏幕录制，请直接粘贴或上传到下方。默认日志位置：
-        - Windows: C:/Users/<用户名>/AppData/Roaming/Biu/logs/main.log 或 renderer.log
-        - macOS: ~/Library/Application Support/Biu/logs/main.log 或 renderer.log
-        - Linux: ~/.config/Biu/logs/main.log 或 renderer.log
-
-        您可以直接将日志文件拖拽到下方的输入框中上传。
+        如有截图或屏幕录制，请直接粘贴或上传到下方。
       placeholder: 详细问题描述...
     validations:
       required: true

@@ -6,7 +6,8 @@ Biu 音乐播放器 — AI Agent 工作指南
 
 Biu 是基于哔哩哔哩（B 站）公开接口的跨平台桌面音乐播放器，使用 Tauri 2 + Rust + React + TypeScript 构建。
 
-- **仓库**: `https://github.com/xRetia/biu`
+- **仓库**: `https://github.com/XYZ921746/biu-tauri`（Tauri 版独立仓库，默认分支 `main`）
+- **当前版本**: `beta-v4.0.0`
 - **许可**: PolyForm Noncommercial 1.0.0
 - **包管理器**: pnpm 10.24.0
 - **Node 要求**: 22.17.1
@@ -59,8 +60,7 @@ biu/
 │   ├── types/             # 全局类型声明（.d.ts）
 │   ├── settings/          # 默认设置
 │   └── store.ts           # Store 名称映射
-├── tests/                 # 测试文件
-└── frontend/              # 新版实验前端（不参与当前构建）
+└── tests/                 # 测试文件
 ```
 
 ## 路径别名
@@ -73,7 +73,6 @@ biu/
 ```bash
 pnpm install          # 安装依赖
 pnpm dev              # 启动 Tauri 开发模式（tauri dev）
-pnpm dev:frontend     # 只启动前端开发服务器
 pnpm build            # 构建 Tauri 安装包（tauri build）
 pnpm build:web        # 只构建旧 src/ 前端到 dist/web
 pnpm test             # 运行测试 (Vitest)
@@ -162,12 +161,11 @@ pnpm knip             # 检查未使用的代码
 
 ## 版本发布铁律
 
-- 版本号固定为 `MAJOR.MINOR.PATCH-xretia`。补丁版本（如 `3.2.1-xretia`）属于 `3.2.x` 家族（`v3.2`），不得把补丁发布当作新家族。
-- CHANGELOG 每个 `MAJOR.MINOR` 家族只保留一条记录，标题使用该家族当前最新的完整版本（如 `## v3.2.1-xretia`）。
-- 发布补丁时，在上一版家族条目上追加新变更，保留原有全部记录，把标题改成最新版本并删除旧补丁标题；同家族禁止并存 `v3.2.0-xretia` 与 `v3.2.1-xretia` 两条。
-- 家族的 compare 链接从上一家族最新 tag 指向当前家族最新 tag（如 `v3.1.0-xretia...v3.2.1-xretia`）。
-- 发版必须同步所有版本号：`package.json`、`docs/index.html` 的 aria-label、下载 `VERSION`、滚动 `target`，以及 `CHANGELOG.md` 标题。tag 名必须与 CHANGELOG 的 `##` 标题逐字符一致。
-- 发布流程：版本变更提交到发布分支并推送，再推送 `vX.Y.Z-xretia` tag；由 Tauri Build workflow（手动触发）或本地 `pnpm build` 构建并上传全平台产物。
+- 本仓库是 Tauri 独立版，对外版本号使用 `beta-vX.Y.Z` 形式（当前 `beta-v4.0.0`）。
+- `package.json` 的 `version` 直接写对外版本号（如 `beta-v4.0.0`）。
+- Cargo 只接受合法 semver：`src-tauri/Cargo.toml` 写 `4.0.0-beta`，`src-tauri/tauri.conf.json` 写 `4.0.0`（预发布标识保持纯数字，兼容 MSI 打包）；`src-tauri/src/commands/system.rs` 的 `app_version` 负责把 `-beta` 转成 `beta-vX.Y.Z` 返回给前端展示。
+- 发版必须同步 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与 `CHANGELOG.md` 标题。tag 名与 CHANGELOG 的 `##` 标题逐字符一致。
+- 发布流程：版本变更提交到 `main` 并推送，再推送 `beta-vX.Y.Z` tag；由 Tauri Build workflow（手动触发）或本地 `pnpm build` 构建并上传全平台产物。
 
 ## 修改记录
 

@@ -1,6 +1,6 @@
 [package]
 name = "biu"
-version = "3.2.1-xretia"
+version = "4.0.0-beta"
 description = "Biu music player"
 authors = ["Biu"]
 edition = "2021"
@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "macos-proxy"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "3.6.0", features = ["json", "socks-proxy", "platform-verifier"] }
@@ -34,6 +34,8 @@ lindera = { version = "7.4.2" }
 rusqlite = { version = "0.44", features = ["bundled"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 rusty-leveldb = "4.0.2"
+fs2 = "0.4"
+image = { version = "0.25", default-features = false, features = ["ico", "png"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -43,7 +45,6 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-image = { version = "0.25", default-features = false, features = ["png"] }
 
 [profile.release]
 panic = "abort"

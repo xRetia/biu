@@ -1,6 +1,6 @@
 {
   "name": "biu",
-  "version": "3.2.1-xretia",
+  "version": "beta-v4.0.0",
   "private": true,
   "engines": {
     "node": "22.17.1"
@@ -9,13 +9,13 @@
   "description": "music application based on bilibili api",
   "author": "wood3n",
   "license": "PolyForm-Noncommercial-1.0.0",
-  "homepage": "https://github.com/xRetia/biu#readme",
+  "homepage": "https://github.com/XYZ921746/biu-tauri#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xRetia/biu.git"
+    "url": "git+https://github.com/XYZ921746/biu-tauri.git"
   },
   "bugs": {
-    "url": "https://github.com/xRetia/biu/issues"
+    "url": "https://github.com/XYZ921746/biu-tauri/issues"
   },
   "keywords": [
     "music",
@@ -29,10 +29,8 @@
   "scripts": {
     "prepare": "husky install",
     "dev": "tauri dev",
-    "dev:frontend": "rsbuild dev --config rsbuild.config.ts",
     "build": "tauri build",
-    "build:frontend": "rsbuild build --config rsbuild.config.ts",
-    "build:web": "rsbuild build --config rsbuild.tauri.config.ts",
+    "build:web": "rsbuild build",
     "tauri": "tauri",
     "test": "vitest",
     "knip": "knip --no-exit-code --max-show-issues 5 --reporter github-actions",

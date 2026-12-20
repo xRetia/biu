@@ -4,5 +4,6 @@ pub mod local_music;
 pub mod player;
 pub mod store;
 pub mod system;
+pub mod tray;
 pub mod window;
 pub mod shortcut;

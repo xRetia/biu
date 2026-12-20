@@ -324,11 +324,12 @@ dependencies = [
 
 [[package]]
 name = "biu"
-version = "3.2.1-xretia"
+version = "4.0.0-beta"
 dependencies = [
  "aes",
  "cbc",
  "fontdb",
+ "fs2",
  "hmac",
  "image",
  "lindera",

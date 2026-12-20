@@ -166,12 +166,7 @@ pub fn show_file_in_folder(file_path: &str) -> bool {
         return false;
     }
     if cfg!(target_os = "windows") {
-        use std::os::windows::process::CommandExt;
-        let arg = format!("/select,\"{}\"", file_path);
-        let mut command = std::process::Command::new("explorer");
-        command.creation_flags(0x08000000);
-        command.raw_arg(arg);
-        return command.spawn().is_ok();
+        return show_file_in_folder_windows(file_path);
     }
     if cfg!(target_os = "macos") {
         return std::process::Command::new("open")
@@ -184,4 +179,19 @@ pub fn show_file_in_folder(file_path: &str) -> bool {
         Some(parent) => open_path(&parent).is_ok(),
         None => false,
     }
+}
+
+#[cfg(target_os = "windows")]
+fn show_file_in_folder_windows(file_path: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    let arg = format!("/select,\"{}\"", file_path);
+    let mut command = std::process::Command::new("explorer");
+    command.creation_flags(0x08000000);
+    command.raw_arg(arg);
+    command.spawn().is_ok()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn show_file_in_folder_windows(_file_path: &str) -> bool {
+    false
 }

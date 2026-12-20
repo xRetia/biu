@@ -8,7 +8,6 @@
     "moduleResolution": "bundler",
     "paths": {
       "@/*": ["./src/*"],
-      "@app/*": ["./frontend/src/*"],
       "@shared/*": ["./shared/*"]
     },
     "resolveJsonModule": true,
@@ -21,6 +20,6 @@
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": false
   },
-  "include": ["src", "frontend/src", "shared", "tests", "rsbuild.config.ts", "rsbuild.tauri.config.ts"],
+  "include": ["src", "shared", "tests", "rsbuild.config.ts"],
   "exclude": ["node_modules", "dist", "public"]
 }

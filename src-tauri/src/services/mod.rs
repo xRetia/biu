@@ -9,6 +9,7 @@ pub mod local_music;
 pub mod player;
 pub mod proxy;
 pub mod storage;
+pub mod webview_proxy;
 pub mod system;
 pub mod shortcuts;
 pub mod thumbar;

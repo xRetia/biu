@@ -9,6 +9,14 @@ import { migrateLegacyLocalStorage } from "./tauri/legacy-local-storage";
 /* eslint-enable perfectionist/sort-imports */
 
 async function boot() {
+  // 托盘菜单是独立的轻量弹窗，不启动完整应用（避免重复注册全局事件/同步逻辑）。
+  if (window.location.hash.startsWith("#/tray-menu")) {
+    const { default: TrayMenu } = await import("./pages/tray-menu");
+    const root = createRoot(document.getElementById("root") as Element);
+    root.render(<TrayMenu />);
+    return;
+  }
+
   await Promise.all([bridgeReady, migrateLegacyLocalStorage()]);
   const { App } = await import("./app");
   const root = createRoot(document.getElementById("root") as Element);

@@ -142,7 +142,7 @@ const UserCard = ({ onDropdownOpenChange }: UserCardProps) => {
       label: "问题反馈",
       startContent: <RiFeedbackLine size={18} />,
       endContent: <RiExternalLinkLine size={18} />,
-      onPress: () => window.electron.openExternal("https://github.com/xRetia/biu/issues"),
+      onPress: () => window.electron.openExternal("https://github.com/XYZ921746/biu-tauri/issues"),
     },
     {
       key: "logout",

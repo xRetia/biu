@@ -14,6 +14,7 @@ import MusicRecommend from "./pages/music-recommend";
 import NotFound from "./pages/not-found";
 import Search from "./pages/search";
 import Settings from "./pages/settings";
+import TrayMenu from "./pages/tray-menu";
 import UserProfile from "./pages/user-profile";
 import Folder from "./pages/video-collection";
 
@@ -79,6 +80,10 @@ const routes: RouteObject[] = [
   {
     path: "desktop-lyrics",
     element: <DesktopLyrics />,
+  },
+  {
+    path: "tray-menu",
+    element: <TrayMenu />,
   },
   {
     path: "*",

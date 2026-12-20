@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, Runtime,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 use crate::services::storage;
@@ -24,7 +24,15 @@ const LYRICS_WIDTH_DEFAULT: f64 = 70.0;
 const HIT_POLL_MS: u64 = 60;
 const BOUNDS_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --autoplay-policy=no-user-gesture-required";
+pub(crate) const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --autoplay-policy=no-user-gesture-required";
+
+pub(crate) fn browser_args() -> String {
+    #[cfg(target_os = "windows")]
+    if let Some(url) = crate::services::webview_proxy::url() {
+        return format!("{BROWSER_ARGS} --proxy-server={url}");
+    }
+    String::from(BROWSER_ARGS)
+}
 
 const MINI_PANEL_WIDTH: f64 = 340.0;
 const MINI_PANEL_HEIGHT: f64 = 58.0;
@@ -79,12 +87,50 @@ fn lyrics_window_width(percent: f64, work_width: f64) -> f64 {
     computed.max(MIN_LYRICS_WIDTH).min(work_width)
 }
 
+fn with_webview_proxy<'a, R: Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    #[cfg(not(target_os = "windows"))]
+    if let Some(url) = crate::services::proxy::webview_proxy_url_current() {
+        return builder.proxy_url(url);
+    }
+    builder
+}
+
+/// 主窗口在 `setup` 中手动创建（配置中 `create: false`），以便注入本地 WebView 代理。
+pub fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let args = browser_args();
+    let builder =
+        WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::App("index.html".into()))
+            .title("Biu")
+            .inner_size(1180.0, 760.0)
+            .min_inner_size(980.0, 600.0)
+            .decorations(false)
+            // 无边框窗口默认带隐藏阴影边距，DWM 会在四周画 1px 浅色边框；关掉后内容直接贴边。
+            .shadow(false)
+            .browser_accelerator_keys(false)
+            .zoom_hotkeys_enabled(false)
+            .additional_browser_args(&args);
+    with_webview_proxy(builder).build()
+}
+
 pub fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(MAIN_LABEL) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
     }
+}
+
+/// 退出前先让主窗口保存播放进度并做最后一次 localStorage 同步。
+/// 超时后无论前端是否响应都强制退出，避免托盘「退出程序」卡住。
+pub fn request_app_quit(app: &AppHandle) {
+    let _ = app.emit_to(MAIN_LABEL, "app-quit-requested", ());
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        app_handle.exit(0);
+    });
 }
 
 #[derive(Clone)]
@@ -174,6 +220,7 @@ impl WindowManager {
 
         let width = MINI_PANEL_WIDTH + MINI_GUTTER_X * 2.0;
         let height = MINI_PANEL_HEIGHT + MINI_GUTTER_TOP + MINI_GUTTER_BOTTOM;
+        let args = browser_args();
         let builder = WebviewWindowBuilder::new(
             &self.app,
             MINI_LABEL,
@@ -192,7 +239,8 @@ impl WindowManager {
         .focused(true)
         .browser_accelerator_keys(false)
         .zoom_hotkeys_enabled(false)
-        .additional_browser_args(BROWSER_ARGS);
+        .additional_browser_args(&args);
+        let builder = with_webview_proxy(builder);
 
         match builder.build() {
             Ok(win) => {
@@ -249,6 +297,7 @@ impl WindowManager {
             .unwrap_or(default_y)
             .clamp(work_y, work_y + work_height - height);
 
+        let args = browser_args();
         let builder = WebviewWindowBuilder::new(
             &self.app,
             LYRICS_LABEL,
@@ -270,10 +319,11 @@ impl WindowManager {
         .visible(false)
         .browser_accelerator_keys(false)
         .zoom_hotkeys_enabled(false)
-        .additional_browser_args(BROWSER_ARGS)
+        .additional_browser_args(&args)
         .on_page_load(|win, _| {
             let _ = win.show();
         });
+        let builder = with_webview_proxy(builder);
 
         let win = match builder.build() {
             Ok(win) => win,

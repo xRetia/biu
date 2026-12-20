@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", "group:monorepos", ":semanticCommits", "helpers:pinGitHubActionDigests"],
-  "baseBranches": ["master"],
+  "baseBranches": ["main"],
   "timezone": "Asia/Shanghai",
   "schedule": ["every weekend"],
   "dependencyDashboard": true,

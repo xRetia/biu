@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 /** 与 Electron 版双向同步的 localStorage 键（排除登录 token 等会话密钥）。 */
 export const SYNC_LOCAL_STORAGE_KEYS = [
@@ -119,6 +120,34 @@ function installWatchers(): void {
   }
 }
 
+async function syncNow(allowApply: boolean): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("legacy_local_storage_sync", {
+    entries: collectEntries(),
+    localUpdatedAt: getLocalUpdatedAt(),
+    allowApply,
+  });
+}
+
+async function handleQuitRequested(): Promise<void> {
+  try {
+    const { usePlayProgress } = await import("@/store/play-progress");
+    usePlayProgress.getState().saveCurrentTime(true);
+  } catch (error) {
+    console.warn("[legacy-local-storage] save progress before quit failed", error);
+  }
+  try {
+    await syncNow(false);
+  } catch (error) {
+    console.warn("[legacy-local-storage] sync before quit failed", error);
+  }
+  try {
+    await invoke("app_quit");
+  } catch (error) {
+    console.warn("[legacy-local-storage] quit failed", error);
+  }
+}
+
 /**
  * 启动时与 Electron 版做一次双向合并（导入 Electron 较新的数据，或把 Tauri 较新数据写回 Electron），
  * 之后监听 Tauri 侧对同步键的修改并防抖写回 Electron，使两个版本的播放队列/当前歌曲/进度等互通。
@@ -127,6 +156,11 @@ export async function migrateLegacyLocalStorage(): Promise<void> {
   if (!isTauri()) return;
   installWatchers();
   await invokeSync(true);
+  void listen("app-quit-requested", () => {
+    void handleQuitRequested();
+  }).catch(error => {
+    console.warn("[legacy-local-storage] listen quit event failed", error);
+  });
   window.addEventListener("beforeunload", () => {
     void invoke("legacy_local_storage_sync", {
       entries: collectEntries(),

@@ -154,17 +154,26 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const handleBeforeUnload = () => {
+    const saveProgress = (force = false) => {
       if (usePlayProgress.getState().currentTime) {
-        usePlayProgress.getState().saveCurrentTime();
+        usePlayProgress.getState().saveCurrentTime(force);
       }
+    };
+    const handleBeforeUnload = () => saveProgress(true);
+    const handlePageHide = () => saveProgress(true);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") saveProgress(false);
     };
 
     window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("pagehide", handlePageHide);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     // 清理函数
     return () => {
       window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("pagehide", handlePageHide);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, []);
 

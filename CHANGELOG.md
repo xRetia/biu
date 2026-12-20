@@ -1,5 +1,25 @@
 # Changelog
 
+## beta-v4.0.0
+
+Tauri 独立仓库首个版本：应用迁移为 Tauri 2 桌面端，版本号切换为 `beta-v4.0.0`，并清理 Electron 时代遗留内容。
+
+### 🚀 新功能
+
+- **Tauri 2 桌面端**：Rust 后端实现 B 站接口、音频流代理、下载、多窗口（迷你播放器 / 桌面歌词）、系统托盘、任务栏缩略按钮、全局快捷键、假名注音与设置存储
+- **托盘菜单**：Windows 下使用独立 WebView 弹窗自绘深色圆角菜单（`#1f1f1f` 背景、8px 圆角、118×209）
+- **旧版数据同步**：与旧 Electron 版双向同步 localStorage（播放列表、播放进度、搜索历史、收藏缓存等 7 个键）与 `app-settings.json`，并迁移旧版 Cookie 与 store
+
+### 🔥 功能优化
+
+- **WebView 代理**：本地 HTTP 代理改用 `std::net` 实现，移除 `tokio` 依赖，可执行文件体积降至约 9.5MB
+- **主窗口白边**：无边框主窗口关闭系统阴影（`.shadow(false)`），消除 Windows 10 DWM 的 1px 灰边
+
+### 🏡 Chore
+
+- 移除实验前端 `frontend/` 与 `rsbuild.tauri.config.ts`，统一使用 `rsbuild.config.ts`
+- 删除旧 Electron 发布页 `docs/`，更新 README、AGENTS.md、Issue 模板与 CI 配置为独立仓库形态
+
 ## v3.2.1-xretia
 
 [compare changes](https://github.com/xRetia/biu/compare/v3.1.0-xretia...v3.2.1-xretia)

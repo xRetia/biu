@@ -1,10 +1,15 @@
 import { create } from "zustand";
 
+/** 播放进度写入 localStorage 的最小间隔：保证跨版本同步足够新，又避免频繁写盘。 */
+const PROGRESS_SAVE_INTERVAL_MS = 5000;
+
+let lastSavedAt = 0;
+
 interface ProgressState {
   currentTime: number;
   setCurrentTime: (time: number) => void;
   initCurrentTime: () => number;
-  saveCurrentTime: () => void;
+  saveCurrentTime: (force?: boolean) => void;
 }
 
 export const usePlayProgress = create<ProgressState>((set, get) => ({
@@ -19,10 +24,16 @@ export const usePlayProgress = create<ProgressState>((set, get) => ({
 
     return 0;
   },
-  saveCurrentTime: () => {
-    if (get().currentTime) {
-      localStorage.setItem("play-current-time", get().currentTime.toString());
-    }
+  saveCurrentTime: (force = false) => {
+    const time = get().currentTime;
+    if (!time) return;
+    const now = Date.now();
+    if (!force && now - lastSavedAt < PROGRESS_SAVE_INTERVAL_MS) return;
+    lastSavedAt = now;
+    localStorage.setItem("play-current-time", time.toString());
   },
-  setCurrentTime: (time: number) => set({ currentTime: time }),
+  setCurrentTime: (time: number) => {
+    set({ currentTime: time });
+    get().saveCurrentTime();
+  },
 }));

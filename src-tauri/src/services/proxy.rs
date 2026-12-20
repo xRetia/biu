@@ -1,7 +1,8 @@
-use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
 
 use serde::Deserialize;
+#[cfg(not(target_os = "windows"))]
+use tauri::Url;
 use tauri::AppHandle;
 use ureq::{Agent, Proxy, ProxyProtocol};
 
@@ -20,6 +21,14 @@ pub struct ProxySettings {
 
 static AGENT: OnceLock<RwLock<Agent>> = OnceLock::new();
 static PROXY: RwLock<Option<Proxy>> = RwLock::new(None);
+static SETTINGS: OnceLock<RwLock<Option<ProxySettings>>> = OnceLock::new();
+
+fn remember_settings(settings: Option<ProxySettings>) {
+    let lock = SETTINGS.get_or_init(|| RwLock::new(None));
+    if let Ok(mut guard) = lock.write() {
+        *guard = settings;
+    }
+}
 
 fn build_proxy(settings: &ProxySettings) -> Option<Proxy> {
     let kind = settings.kind.as_deref().unwrap_or("none");
@@ -63,6 +72,7 @@ fn build_agent(proxy: Option<Proxy>) -> Agent {
 }
 
 pub fn set(settings: &ProxySettings) {
+    remember_settings(Some(settings.clone()));
     let proxy = build_proxy(settings);
     if let Ok(mut guard) = PROXY.write() {
         *guard = proxy.clone();
@@ -86,115 +96,23 @@ pub fn init_from_settings(app: &AppHandle) {
     match settings {
         Some(settings) => set(&settings),
         None => {
+            remember_settings(None);
             let _ = AGENT.get_or_init(|| RwLock::new(build_agent(None)));
         }
     }
 }
 
-fn settings_file() -> Option<PathBuf> {
-    let dir = if cfg!(windows) {
-        PathBuf::from(std::env::var_os("APPDATA")?).join("com.biu.music")
-    } else if cfg!(target_os = "macos") {
-        PathBuf::from(std::env::var_os("HOME")?)
-            .join("Library/Application Support")
-            .join("com.biu.music")
-    } else {
-        match std::env::var_os("XDG_DATA_HOME") {
-            Some(xdg) if !xdg.is_empty() => PathBuf::from(xdg).join("com.biu.music"),
-            _ => PathBuf::from(std::env::var_os("HOME")?)
-                .join(".local/share")
-                .join("com.biu.music"),
-        }
-    };
-    Some(dir.join("store").join("app-settings.json"))
+pub fn current_settings() -> Option<ProxySettings> {
+    let lock = SETTINGS.get()?;
+    let guard = lock.read().ok()?;
+    guard.clone()
 }
 
-fn settings_from_disk() -> Option<ProxySettings> {
-    let text = std::fs::read_to_string(settings_file()?).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let proxy = value.get("appSettings")?.get("proxySettings")?.clone();
-    serde_json::from_value::<ProxySettings>(proxy).ok()
-}
-
-fn encode_component(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        let keep = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'~' | b'!' | b'\'' | b'(' | b')' | b'*'
-            );
-        if keep {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{:02X}", byte));
-        }
-    }
-    out
-}
-
-/// 生成 WebView2 `--proxy-server` 参数值，格式与旧 Electron 版 `proxyRules` 一致。
-fn webview_proxy_url(settings: &ProxySettings) -> Option<String> {
-    let kind = settings.kind.as_deref().unwrap_or("none");
-    let host = settings
-        .host
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    let port = settings.port.filter(|value| *value > 0 && *value <= 65535)?;
-    let scheme = match kind {
-        "http" => "http",
-        "socks4" => "socks4",
-        "socks5" => "socks5",
-        _ => return None,
-    };
-    let username = settings
-        .username
-        .as_deref()
-        .filter(|value| !value.is_empty());
-    let password = settings
-        .password
-        .as_deref()
-        .filter(|value| !value.is_empty());
-    let auth = match (username, password) {
-        (Some(username), Some(password)) => format!(
-            "{}:{}@",
-            encode_component(username),
-            encode_component(password)
-        ),
-        (Some(username), None) => format!("{}@", encode_component(username)),
-        _ => String::new(),
-    };
-    Some(format!("{scheme}://{auth}{host}:{port}"))
-}
-
-/// 启动时把代理写入 WebView2 附加参数（WebView2 仅在浏览器进程创建时读取代理）。
-/// 运行中修改代理只对 Rust 侧请求立即生效，网页资源需重启后生效。
-pub fn apply_webview_proxy_env() {
-    if !cfg!(windows) {
-        return;
-    }
-    let Some(settings) = settings_from_disk() else {
-        return;
-    };
-    let Some(url) = webview_proxy_url(&settings) else {
-        return;
-    };
-    let key = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
-    let current = std::env::var(key).unwrap_or_default();
-    if current.contains("--proxy-server") {
-        return;
-    }
-    let base = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --autoplay-policy=no-user-gesture-required";
-    let mut next = if current.trim().is_empty() {
-        String::from(base)
-    } else if current.contains("--disable-features") {
-        current.trim_end().to_string()
-    } else {
-        format!("{base} {}", current.trim_end())
-    };
-    next.push_str(&format!(" --proxy-server={url}"));
-    std::env::set_var(key, next);
+/// 当前 WebView 使用的本地代理地址，供非 Windows 平台创建 WebView 时通过 `proxy_url` 传入。
+#[cfg(not(target_os = "windows"))]
+pub fn webview_proxy_url_current() -> Option<Url> {
+    let raw = crate::services::webview_proxy::url()?;
+    Url::parse(&raw).ok()
 }
 
 pub fn current() -> Option<Proxy> {
