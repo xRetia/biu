@@ -6,13 +6,8 @@ use crate::services::system;
 
 #[tauri::command]
 pub fn app_version() -> String {
-    // Cargo 只接受合法的 semver，预发布标识只能是 `-beta` 这种形式；
-    // 对外展示的版本号按项目约定写成 `beta-v4.0.0`。
-    let raw = env!("CARGO_PKG_VERSION");
-    match raw.strip_suffix("-beta") {
-        Some(base) => format!("beta-v{base}"),
-        None => String::from(raw),
-    }
+    // Cargo.toml 写合法 semver（4.0.0-beta.1），对外展示时加上 `v` 前缀（v4.0.0-beta.1）。
+    format!("v{}", env!("CARGO_PKG_VERSION"))
 }
 
 #[tauri::command]

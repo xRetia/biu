@@ -2,7 +2,7 @@ name: Knip Reporter
 
 on:
   pull_request:
-    branches: [master]
+    branches: [master, beta/tauri]
     types: [opened, synchronize, reopened]
 
 permissions:
