@@ -9,13 +9,13 @@
   "description": "music application based on bilibili api",
   "author": "wood3n",
   "license": "PolyForm-Noncommercial-1.0.0",
-  "homepage": "https://github.com/XYZ921746/biu-tauri#readme",
+  "homepage": "https://github.com/xRetia/biu#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/XYZ921746/biu-tauri.git"
+    "url": "git+https://github.com/xRetia/biu.git"
   },
   "bugs": {
-    "url": "https://github.com/XYZ921746/biu-tauri/issues"
+    "url": "https://github.com/xRetia/biu/issues"
   },
   "keywords": [
     "music",

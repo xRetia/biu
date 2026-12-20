@@ -2,7 +2,7 @@
 
 ## beta-v4.0.0
 
-Tauri 独立仓库首个版本：应用迁移为 Tauri 2 桌面端，版本号切换为 `beta-v4.0.0`，并清理 Electron 时代遗留内容。
+Tauri 版首个版本：应用迁移为 Tauri 2 桌面端，版本号切换为 `beta-v4.0.0`，并清理 Electron 时代遗留内容。
 
 ### 🚀 新功能
 

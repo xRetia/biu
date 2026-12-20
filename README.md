@@ -9,8 +9,8 @@
   非官方项目，与哔哩哔哩无任何官方关联或背书
 </p>
 <p align="center">
-  <a href="https://github.com/XYZ921746/biu-tauri/releases">
-    <img src="https://badgen.net/github/tag/XYZ921746/biu-tauri?label=最新版本&color=blueviolet" alt="Latest Version" />
+  <a href="https://github.com/xRetia/biu/releases">
+    <img src="https://badgen.net/github/tag/xRetia/biu?label=最新版本&color=blueviolet" alt="Latest Version" />
   </a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-orange.svg" alt="License" /></a>
 </p>
@@ -156,9 +156,9 @@
 
 ## 下载和使用
 
-- 下载页面：[GitHub Releases](https://github.com/XYZ921746/biu-tauri/releases/latest)
+- 下载页面：[GitHub Releases](https://github.com/xRetia/biu/releases/latest)
 - 当前版本：`beta-v4.0.0`
-- 本仓库是 Biu 的 Tauri 2 独立版本，由 Tauri Build workflow 构建各平台产物：
+- 当前 `beta/tauri` 分支为 Biu 的 Tauri 2 版本，由 Tauri Build workflow 构建各平台产物：
 
 | 平台 | 产物 |
 |------|------|
@@ -190,7 +190,7 @@
 ---
 
 ## 🐛 提交 Bug 与需求
-欢迎通过 [GitHub Issues](https://github.com/XYZ921746/biu-tauri/issues) 反馈问题或提出建议。**AI 会自动接单处理提交的问题，如有修复内容，将在每周的大版本中发布。** 为帮助 AI 快速定位与解决，请按以下方式正确提交：
+欢迎通过 [GitHub Issues](https://github.com/xRetia/biu/issues) 反馈问题或提出建议。**AI 会自动接单处理提交的问题，如有修复内容，将在每周的大版本中发布。** 为帮助 AI 快速定位与解决，请按以下方式正确提交：
 
 ### 提交 Bug
 使用「🐛 Bug 反馈」模板，并按要求填写：
@@ -250,12 +250,12 @@ node scripts/check-prod-deps.mjs
 
 ## ♥️ Contributors
 
-<a href="https://github.com/XYZ921746/biu-tauri/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=XYZ921746/biu-tauri" />
+<a href="https://github.com/xRetia/biu/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=xRetia/biu" />
 </a>
 
 ## 🌟 Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=XYZ921746/biu-tauri&type=date&legend=top-left)](https://www.star-history.com/#XYZ921746/biu-tauri&type=date&legend=top-left)
+[![Star History Chart](https://api.star-history.com/svg?repos=xRetia/biu&type=date&legend=top-left)](https://www.star-history.com/#xRetia/biu&type=date&legend=top-left)
 
 > AI生成

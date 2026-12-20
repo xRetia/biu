@@ -2,18 +2,6 @@ name: Tauri Build
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - 'src/**'
-      - 'src-tauri/**'
-      - 'src-tauri/resources/ffmpeg/**'
-      - 'shared/**'
-      - 'rsbuild.config.ts'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - '.github/workflows/tauri-build.yml'
   pull_request:
     paths:
       - 'src/**'

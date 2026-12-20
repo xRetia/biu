@@ -6,7 +6,7 @@ Biu 音乐播放器 — AI Agent 工作指南
 
 Biu 是基于哔哩哔哩（B 站）公开接口的跨平台桌面音乐播放器，使用 Tauri 2 + Rust + React + TypeScript 构建。
 
-- **仓库**: `https://github.com/XYZ921746/biu-tauri`（Tauri 版独立仓库，默认分支 `main`）
+- **仓库**: `https://github.com/xRetia/biu`（Tauri 版位于 `beta/tauri` 分支）
 - **当前版本**: `beta-v4.0.0`
 - **许可**: PolyForm Noncommercial 1.0.0
 - **包管理器**: pnpm 10.24.0
@@ -161,11 +161,11 @@ pnpm knip             # 检查未使用的代码
 
 ## 版本发布铁律
 
-- 本仓库是 Tauri 独立版，对外版本号使用 `beta-vX.Y.Z` 形式（当前 `beta-v4.0.0`）。
+- Tauri 版（`beta/tauri` 分支）对外版本号使用 `beta-vX.Y.Z` 形式（当前 `beta-v4.0.0`）。
 - `package.json` 的 `version` 直接写对外版本号（如 `beta-v4.0.0`）。
 - Cargo 只接受合法 semver：`src-tauri/Cargo.toml` 写 `4.0.0-beta`，`src-tauri/tauri.conf.json` 写 `4.0.0`（预发布标识保持纯数字，兼容 MSI 打包）；`src-tauri/src/commands/system.rs` 的 `app_version` 负责把 `-beta` 转成 `beta-vX.Y.Z` 返回给前端展示。
 - 发版必须同步 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与 `CHANGELOG.md` 标题。tag 名与 CHANGELOG 的 `##` 标题逐字符一致。
-- 发布流程：版本变更提交到 `main` 并推送，再推送 `beta-vX.Y.Z` tag；由 Tauri Build workflow（手动触发）或本地 `pnpm build` 构建并上传全平台产物。
+- 发布流程：版本变更提交到 `beta/tauri` 并推送，再推送 `beta-vX.Y.Z` tag；由 Tauri Build workflow（手动触发）或本地 `pnpm build` 构建并上传全平台产物。
 
 ## 修改记录
 
