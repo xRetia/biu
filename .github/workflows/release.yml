@@ -28,14 +28,12 @@ jobs:
             artifact: biu-windows-x64
             paths: |
               src-tauri/target/release/bundle/nsis/*.exe
-              src-tauri/target/release/bundle/msi/*.msi
               src-tauri/target/release/biu.exe
           - name: Windows arm64
             os: windows-11-arm
             artifact: biu-windows-arm64
             paths: |
               src-tauri/target/release/bundle/nsis/*.exe
-              src-tauri/target/release/bundle/msi/*.msi
               src-tauri/target/release/biu.exe
           - name: macOS arm64
             os: macos-26
@@ -153,11 +151,9 @@ jobs:
           }
 
           copy "$(find_one biu-windows-x64 "*-setup.exe")" "Biu-${TAG}-win-setup-x64.exe"
-          copy "$(find_one biu-windows-x64 "*.msi")" "Biu-${TAG}-win-msi-x64.msi"
           make_portable "Biu-${TAG}-win-portable-x64" "$(find_one biu-windows-x64 "biu.exe")" "Biu-${TAG}-win-portable-x64"
 
           copy "$(find_one biu-windows-arm64 "*-setup.exe")" "Biu-${TAG}-win-setup-arm64.exe"
-          copy "$(find_one biu-windows-arm64 "*.msi")" "Biu-${TAG}-win-msi-arm64.msi"
           make_portable "Biu-${TAG}-win-portable-arm64" "$(find_one biu-windows-arm64 "biu.exe")" "Biu-${TAG}-win-portable-arm64"
 
           copy "$(find_one biu-macos-arm64 "*.dmg")" "Biu-${TAG}-mac-arm64.dmg"
@@ -199,7 +195,9 @@ jobs:
           TITLE="${TAG#v}"
           EXTRA=()
           if [[ "$TAG" == *-* ]]; then
-            EXTRA+=(--prerelease)
+            EXTRA+=(--prerelease --latest=false)
+          else
+            EXTRA+=(--latest)
           fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
