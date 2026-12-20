@@ -1,6 +1,7 @@
 /** @type {import('stylelint').Config} */
 export default {
   extends: ["stylelint-config-standard"],
+  ignoreFiles: ["dist/**", "public/**"],
   rules: {
     "selector-class-pattern": null,
     "property-no-vendor-prefix": null,

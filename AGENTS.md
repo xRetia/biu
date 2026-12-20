@@ -162,7 +162,7 @@ pnpm knip             # 检查未使用的代码
 ## 版本发布铁律
 
 - Tauri 版（`beta/tauri` 分支）对外版本号使用 `vX.Y.Z-beta.N` 形式（当前 `v4.0.0-beta.1`）。
-- `package.json` 的 `version` 直接写对外版本号（如 `v4.0.0-beta.1`）。
+- `package.json` 的 `version` 写合法 semver（当前 `4.0.0-beta.1`，不带 `v`）；对外显示、README、CHANGELOG 标题与 git tag 使用带 `v` 的 `v4.0.0-beta.1`。
 - Cargo 只接受合法 semver：`src-tauri/Cargo.toml` 写 `4.0.0-beta.1`，`src-tauri/tauri.conf.json` 写 `4.0.0`（预发布标识保持纯数字，兼容 MSI 打包）；`src-tauri/src/commands/system.rs` 的 `app_version` 在 Cargo 版本前加 `v` 返回给前端展示（`v4.0.0-beta.1`）。
 - 发版必须同步 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与 `CHANGELOG.md` 标题。tag 名与 CHANGELOG 的 `##` 标题逐字符一致。
 - 发布流程：版本变更提交到 `beta/tauri` 并推送，再推送 `vX.Y.Z-beta.N` tag；由 Tauri Build workflow（推送 `beta/tauri` 自动触发或手动触发）或本地 `pnpm build` 构建并上传全平台产物。

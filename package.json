@@ -1,6 +1,6 @@
 {
   "name": "biu",
-  "version": "v4.0.0-beta.1",
+  "version": "4.0.0-beta.1",
   "private": true,
   "engines": {
     "node": "22.17.1"
@@ -27,7 +27,7 @@
     "tauri"
   ],
   "scripts": {
-    "prepare": "husky install",
+    "prepare": "husky",
     "dev": "tauri dev",
     "build": "tauri build",
     "build:web": "rsbuild build",
