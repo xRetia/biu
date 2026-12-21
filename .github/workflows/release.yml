@@ -145,7 +145,6 @@ jobs:
             local dir="$1" exe="$2" name="$3"
             mkdir -p "portable/$dir"
             cp "$exe" "portable/$dir/Biu.exe"
-            cp "src-tauri/resources/ffmpeg/ffmpeg.exe" "portable/$dir/ffmpeg.exe"
             cp LICENSE "portable/$dir/LICENSE.txt"
             (cd portable && zip -r -9 "../release-assets/$name.zip" "$dir")
           }

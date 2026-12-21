@@ -8,6 +8,8 @@ pub mod legacy_ls;
 pub mod local_music;
 pub mod player;
 pub mod proxy;
+#[cfg(biu_ffmpeg_remux)]
+pub mod remux;
 pub mod storage;
 pub mod webview_proxy;
 pub mod system;

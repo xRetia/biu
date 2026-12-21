@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+#[cfg(not(biu_ffmpeg_remux))]
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -410,6 +413,7 @@ fn probe_size(url: &str) -> Result<u64, String> {
     }
 }
 
+#[cfg(not(biu_ffmpeg_remux))]
 fn parse_ffmpeg_time(text: &str) -> Option<f64> {
     let token: String = text
         .chars()
@@ -425,10 +429,107 @@ fn parse_ffmpeg_time(text: &str) -> Option<f64> {
     Some(total)
 }
 
-fn find_ffmpeg(app: &AppHandle) -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-    let mut candidates: Vec<PathBuf> = Vec::new();
+#[cfg(not(biu_ffmpeg_remux))]
+/// 当前平台对应的精简版 ffmpeg，编译时嵌入可执行文件，转换时临时释放，用完立即删除。
+#[allow(unreachable_code)]
+fn embedded_ffmpeg_bytes() -> Option<&'static [u8]> {
+    #[cfg(target_os = "windows")]
+    {
+        return Some(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/resources/ffmpeg/ffmpeg.exe"
+        )));
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        return Some(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/resources/ffmpeg/ffmpeg-mac-arm64"
+        )));
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        return Some(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/resources/ffmpeg/ffmpeg-mac-x64"
+        )));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return Some(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/resources/ffmpeg/ffmpeg-linux"
+        )));
+    }
+    None
+}
 
+#[cfg(not(biu_ffmpeg_remux))]
+struct FfmpegBinary {
+    path: PathBuf,
+    temporary: Option<PathBuf>,
+}
+
+#[cfg(not(biu_ffmpeg_remux))]
+impl FfmpegBinary {
+    fn external(path: PathBuf) -> Self {
+        Self {
+            path,
+            temporary: None,
+        }
+    }
+
+    fn embedded() -> Option<Self> {
+        let bytes = embedded_ffmpeg_bytes()?;
+        let path = materialize_embedded_ffmpeg(bytes)?;
+        Some(Self {
+            temporary: Some(path.clone()),
+            path,
+        })
+    }
+}
+
+#[cfg(not(biu_ffmpeg_remux))]
+impl Drop for FfmpegBinary {
+    fn drop(&mut self) {
+        if let Some(path) = &self.temporary {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(not(biu_ffmpeg_remux))]
+/// 每次转换写入一个唯一的临时可执行文件，返回的 guard 在转换结束（含失败/暂停/取消）后删除。
+fn materialize_embedded_ffmpeg(bytes: &[u8]) -> Option<PathBuf> {
+    static SEQUENCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let name = if cfg!(windows) {
+        format!("biu-ffmpeg-{}-{sequence}.exe", std::process::id())
+    } else {
+        format!("biu-ffmpeg-{}-{sequence}", std::process::id())
+    };
+    let path = std::env::temp_dir().join(name);
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(_) => return None,
+    };
+    if file.write_all(bytes).is_err() {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return None;
+    }
+    drop(file);
+    ensure_executable(&path);
+    Some(path)
+}
+
+#[cfg(not(biu_ffmpeg_remux))]
+fn configured_ffmpeg(app: &AppHandle) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(Some(value)) = storage::get(app, "app-settings") {
         if let Some(configured) = value
             .pointer("/appSettings/ffmpegPath")
@@ -439,12 +540,18 @@ fn find_ffmpeg(app: &AppHandle) -> Option<PathBuf> {
             candidates.push(PathBuf::from(configured));
         }
     }
-
     if let Ok(path) = std::env::var("BIU_FFMPEG") {
         if !path.trim().is_empty() {
             candidates.push(PathBuf::from(path));
         }
     }
+    candidates.into_iter().find(|candidate| candidate.is_file())
+}
+
+#[cfg(not(biu_ffmpeg_remux))]
+fn find_ffmpeg(app: &AppHandle) -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    let mut candidates: Vec<PathBuf> = Vec::new();
 
     if let Ok(dir) = app.path().resource_dir() {
         candidates.push(dir.join(exe_name));
@@ -522,7 +629,7 @@ fn find_ffmpeg(app: &AppHandle) -> Option<PathBuf> {
     None
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(biu_ffmpeg_remux)))]
 fn ensure_executable(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     if let Ok(metadata) = fs::metadata(path) {
@@ -534,7 +641,7 @@ fn ensure_executable(path: &Path) {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), not(biu_ffmpeg_remux)))]
 fn ensure_executable(_path: &Path) {}
 
 #[derive(Clone)]
@@ -1267,7 +1374,10 @@ impl DownloadManager {
         Ok(())
     }
 
-    fn convert(&self, task: &Arc<Mutex<DownloadTask>>, control: &Arc<Control>) -> Result<(), String> {
+    #[cfg(biu_ffmpeg_remux)]
+    fn convert_native(&self, task: &Arc<Mutex<DownloadTask>>, control: &Arc<Control>) -> Result<(), String> {
+        use crate::services::remux::{remux_file, RemuxError};
+
         let (output_type, title, audio_temp, video_temp, audio_codecs, duration) = {
             let current = task_lock(task);
             (
@@ -1280,9 +1390,139 @@ impl DownloadManager {
             )
         };
 
-        let ffmpeg = find_ffmpeg(&self.app)
-            .ok_or_else(|| String::from("未找到 ffmpeg，无法转换音频/视频文件"))?;
-        ensure_executable(&ffmpeg);
+        if output_type == "video" && video_temp.is_none() {
+            return Err(String::from("缺少视频临时文件"));
+        }
+        if output_type != "video" && audio_temp.is_none() {
+            return Err(String::from("缺少音频临时文件"));
+        }
+
+        let save_dir = self.save_dir();
+        fs::create_dir_all(&save_dir).map_err(|error| format!("创建下载目录失败: {:?}", error))?;
+        let extension = if output_type == "video" {
+            video_ext(&audio_codecs)
+        } else {
+            audio_ext(&audio_codecs)
+        };
+        let file_name = format!("{}{}", sanitize_filename(&title), extension);
+        let save_path = available_path(&save_dir.join(&file_name));
+
+        {
+            let mut current = task_lock(task);
+            current.status = String::from("converting");
+            current.file_name = Some(
+                save_path
+                    .file_name()
+                    .map(|value| value.to_string_lossy().to_string())
+                    .unwrap_or_else(|| file_name.clone()),
+            );
+            current.save_path = Some(save_path.to_string_lossy().to_string());
+            current.save_dir = Some(save_dir.to_string_lossy().to_string());
+            current.convert_progress = Some(0);
+        }
+        self.emit_snapshot(task, true);
+
+        let format_name = match extension {
+            ".mp4" => "mp4",
+            ".mkv" => "matroska",
+            ".m4a" => "ipod",
+            ".flac" => "flac",
+            ".mp3" => "mp3",
+            _ => "mp4",
+        };
+        let faststart = extension == ".mp4";
+
+        let manager = self.clone();
+        let cb_task = task.clone();
+        let cb_control = control.clone();
+        let mut last_emit = Instant::now();
+        let mut on_progress = |position: f64, duration_secs: f64| -> i32 {
+            if cb_control.cancelled.load(Ordering::SeqCst) {
+                return 1;
+            }
+            if cb_control.paused.load(Ordering::SeqCst) {
+                return 2;
+            }
+            let total = if duration_secs > 0.0 {
+                duration_secs
+            } else {
+                duration.max(1) as f64
+            };
+            let percent = if total > 0.0 {
+                ((position / total) * 100.0).clamp(0.0, 99.0) as i64
+            } else {
+                0
+            };
+            task_lock(&cb_task).convert_progress = Some(percent);
+            if last_emit.elapsed() >= EMIT_INTERVAL {
+                manager.emit_snapshot(&cb_task, false);
+                last_emit = Instant::now();
+            }
+            0
+        };
+
+        let result = remux_file(
+            video_temp.as_deref().map(Path::new),
+            audio_temp.as_deref().map(Path::new),
+            &save_path,
+            format_name,
+            faststart,
+            duration as f64,
+            &mut on_progress,
+        );
+
+        match result {
+            Ok(()) => {
+                task_lock(task).convert_progress = Some(100);
+                self.emit_snapshot(task, false);
+                if let Some(path) = audio_temp {
+                    let _ = fs::remove_file(path);
+                }
+                if let Some(path) = video_temp {
+                    let _ = fs::remove_file(path);
+                }
+                Ok(())
+            }
+            Err(RemuxError::Cancelled) => {
+                let _ = fs::remove_file(&save_path);
+                Err(String::from(ERR_CANCELLED))
+            }
+            Err(RemuxError::Paused) => {
+                let _ = fs::remove_file(&save_path);
+                Err(String::from(ERR_PAUSED))
+            }
+            Err(RemuxError::Failed(detail)) => {
+                let _ = fs::remove_file(&save_path);
+                Err(format!("ffmpeg 转换失败: {}", detail))
+            }
+        }
+    }
+
+    #[cfg(not(biu_ffmpeg_remux))]
+    fn convert_external(&self, task: &Arc<Mutex<DownloadTask>>, control: &Arc<Control>) -> Result<(), String> {
+        let (output_type, title, audio_temp, video_temp, audio_codecs, duration) = {
+            let current = task_lock(task);
+            (
+                current.output_file_type.clone(),
+                current.title.clone(),
+                current.audio_temp_path.clone(),
+                current.video_temp_path.clone(),
+                current.audio_codecs.clone(),
+                current.duration_secs.unwrap_or(0),
+            )
+        };
+
+        let ffmpeg = if let Some(configured) = configured_ffmpeg(&self.app) {
+            FfmpegBinary::external(configured)
+        } else if let Some(embedded) = FfmpegBinary::embedded() {
+            embedded
+        } else {
+            FfmpegBinary::external(
+                find_ffmpeg(&self.app)
+                    .ok_or_else(|| String::from("未找到 ffmpeg，无法转换音频/视频文件"))?,
+            )
+        };
+        ensure_executable(&ffmpeg.path);
 
         let save_dir = self.save_dir();
         fs::create_dir_all(&save_dir).map_err(|error| format!("创建下载目录失败: {:?}", error))?;
@@ -1345,7 +1585,7 @@ impl DownloadManager {
         args.push(String::from("0.5"));
         args.push(save_path.to_string_lossy().to_string());
 
-        let mut command = std::process::Command::new(&ffmpeg);
+        let mut command = std::process::Command::new(&ffmpeg.path);
         command
             .args(&args)
             .stdout(std::process::Stdio::null())
@@ -1430,6 +1670,7 @@ impl DownloadManager {
                 Ok(None) => {}
                 Err(error) => {
                     let _ = child.kill();
+                    let _ = child.wait();
                     return Err(format!("等待 ffmpeg 失败: {:?}", error));
                 }
             }
@@ -1456,5 +1697,16 @@ impl DownloadManager {
             let _ = fs::remove_file(path);
         }
         Ok(())
+    }
+
+    fn convert(&self, task: &Arc<Mutex<DownloadTask>>, control: &Arc<Control>) -> Result<(), String> {
+        #[cfg(biu_ffmpeg_remux)]
+        {
+            self.convert_native(task, control)
+        }
+        #[cfg(not(biu_ffmpeg_remux))]
+        {
+            self.convert_external(task, control)
+        }
     }
 }
