@@ -19,6 +19,13 @@ describe("parseFavFolderLink", () => {
     });
   });
 
+  test("解析 B 站 /list/ml 收藏夹链接", () => {
+    expect(parseFavFolderLink("https://www.bilibili.com/list/ml79377405?spm_id_from=333.1007.0.0")).toEqual({
+      source: "bilibili",
+      mediaId: 79377405,
+    });
+  });
+
   test("解析 medialist/detail 链接", () => {
     expect(parseFavFolderLink("https://www.bilibili.com/medialist/detail/ml2242824203?spm=1")).toEqual({
       source: "bilibili",
