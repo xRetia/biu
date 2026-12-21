@@ -5,15 +5,18 @@ import { HeroUIProvider, ToastProvider } from "@heroui/react";
 import moment from "moment";
 
 import { getCookitFromBSite } from "./common/utils/cookie";
+import { handleDeepLink, retryPendingDeepLink } from "./common/utils/deep-link";
 import { startDesktopLyricsController } from "./common/utils/desktop-lyrics";
 import { toggleMiniMode } from "./common/utils/mini-player";
 import { mapKeyToElectronAccelerator } from "./common/utils/shortcut";
 import Theme from "./components/theme";
 import routes from "./routes";
 import { useAppUpdateStore } from "./store/app-update";
+import { useBBPTokenStore } from "./store/bbp-token";
 import { usePlayList } from "./store/play-list";
 import { usePlayProgress } from "./store/play-progress";
 import { useShortcutSettings } from "./store/shortcuts";
+import { useUser } from "./store/user";
 
 import "moment/locale/zh-cn";
 
@@ -37,6 +40,48 @@ export function App() {
       return removeListener;
     }
   }, [navigate]);
+
+  // 分享链接：订阅主进程转发的 Biu 深链，并取走启动期间暂存的链接
+  useEffect(() => {
+    let disposed = false;
+    const processLink = (link: string) => {
+      if (disposed || !link) return;
+      void handleDeepLink(link);
+    };
+    const flushPending = () => {
+      const request = window.electron.takePendingDeepLinks?.();
+      if (!request) return;
+      void request
+        .then(links => {
+          if (!disposed) links?.forEach(processLink);
+        })
+        .catch(() => {});
+    };
+    const removeListener = window.electron.onDeepLink?.(link => {
+      processLink(link);
+      // 已通过事件送达的链接从暂存队列取走，避免下次启动重复执行
+      flushPending();
+    });
+    flushPending();
+    return () => {
+      disposed = true;
+      removeListener?.();
+    };
+  }, []);
+
+  // 登录成功后继续处理因未登录而挂起的深链
+  useEffect(() => {
+    const offUser = useUser.subscribe((state, prev) => {
+      if (state.user?.isLogin && !prev.user?.isLogin) void retryPendingDeepLink();
+    });
+    const offBbp = useBBPTokenStore.subscribe((state, prev) => {
+      if (state.token && !prev.token) void retryPendingDeepLink();
+    });
+    return () => {
+      offUser();
+      offBbp();
+    };
+  }, []);
 
   // 桌面歌词：设置项驱动歌词条窗口的可见性、鼠标穿透与状态广播
   useEffect(() => {

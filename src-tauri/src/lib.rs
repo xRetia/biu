@@ -14,8 +14,10 @@ pub fn run() {
         eprintln!("[audio-proxy] 启动失败: {error}");
     }
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            services::windows::show_main_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !services::deep_link::handle_args(app, &args) {
+                services::windows::show_main_window(app);
+            }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .on_page_load(|webview, _| {
@@ -38,6 +40,8 @@ pub fn run() {
             if let Err(error) = services::windows::create_main_window(app.handle()) {
                 eprintln!("[windows] create main window failed: {:?}", error);
             }
+            services::deep_link::register_protocol();
+            services::deep_link::handle_startup_args(app.handle());
             services::tray::setup(app.handle());
             #[cfg(windows)]
             services::win_mixer::start(app.handle());
@@ -77,6 +81,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bili::bili_rcmd,
+            commands::deep_link::take_pending_deep_links,
             commands::bili::bili_search,
             commands::bili::bili_video_view,
             commands::bili::bili_playurl,
@@ -153,6 +158,11 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {
                 services::windows::show_main_window(app);
+            }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                let urls: Vec<String> = urls.into_iter().map(|url| url.to_string()).collect();
+                services::deep_link::handle_urls(app, &urls);
             }
             tauri::RunEvent::Exit => {
                 services::legacy_ls::flush_pending(app);

@@ -51,6 +51,10 @@ declare global {
     onQqClientStatus?: (
       cb: (status: { status: string; percent?: number; downloaded?: number; total?: number; message?: string }) => void,
     ) => VoidFunction;
+    /** 订阅 Biu 深链（biu://add?...） */
+    onDeepLink?: (cb: (url: string) => void) => VoidFunction;
+    /** 取走启动期间暂存的深链 */
+    takePendingDeepLinks?: () => Promise<string[]>;
     /** 获取本地安装的字体列表 */
     getFonts: () => Promise<IFontInfo[]>;
     /** 导航到指定路由 */

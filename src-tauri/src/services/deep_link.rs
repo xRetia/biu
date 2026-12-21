@@ -1,0 +1,308 @@
+use std::sync::Mutex;
+
+use tauri::{AppHandle, Emitter};
+
+use crate::services::windows::show_main_window;
+
+const MAIN_LABEL: &str = "main";
+const MAX_LINKS: usize = 8;
+const MAX_URL_LEN: usize = 2048;
+
+static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// 校验并规范化深链，只接受 `biu://add?type=fav|bbp&id=...`
+pub fn normalize_deep_link(raw: &str) -> Option<String> {
+    let value = raw.trim().trim_matches('"');
+    if value.is_empty() || value.len() > MAX_URL_LEN {
+        return None;
+    }
+
+    let query = value.strip_prefix("biu://add?")?;
+    let mut kind: Option<&str> = None;
+    let mut id: Option<&str> = None;
+
+    for pair in query.split('&') {
+        let (key, val) = pair.split_once('=')?;
+        match key {
+            "type" => {
+                if kind.is_some() {
+                    return None;
+                }
+                kind = Some(val);
+            }
+            "id" => {
+                if id.is_some() {
+                    return None;
+                }
+                id = Some(val);
+            }
+            _ => return None,
+        }
+    }
+
+    let id = id?;
+    match kind? {
+        "fav" => {
+            if id.is_empty()
+                || id.len() > 15
+                || !id.bytes().all(|byte| byte.is_ascii_digit())
+                || id.bytes().all(|byte| byte == b'0')
+            {
+                return None;
+            }
+            Some(value.to_string())
+        }
+        "bbp" => {
+            if id.is_empty()
+                || id.len() > 64
+                || !id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+            {
+                return None;
+            }
+            Some(value.to_string())
+        }
+        _ => None,
+    }
+}
+
+fn enqueue(link: String) {
+    let Ok(mut pending) = PENDING.lock() else {
+        return;
+    };
+    pending.retain(|item| item != &link);
+    pending.push(link);
+    if pending.len() > MAX_LINKS {
+        let overflow = pending.len() - MAX_LINKS;
+        pending.drain(0..overflow);
+    }
+}
+
+pub fn take_pending() -> Vec<String> {
+    PENDING
+        .lock()
+        .map(|mut pending| std::mem::take(&mut *pending))
+        .unwrap_or_default()
+}
+
+fn dispatch_link(app: &AppHandle, link: String) {
+    enqueue(link.clone());
+    show_main_window(app);
+    let _ = app.emit_to(MAIN_LABEL, "deep-link", link);
+}
+
+/// 处理命令行参数中的深链；返回是否包含有效深链
+pub fn handle_args(app: &AppHandle, args: &[String]) -> bool {
+    let mut handled = false;
+    for arg in args {
+        if let Some(link) = normalize_deep_link(arg) {
+            handled = true;
+            dispatch_link(app, link);
+        }
+    }
+    handled
+}
+
+/// 冷启动时收集命令行参数中的深链，等待前端启动后主动取走
+pub fn handle_startup_args(app: &AppHandle) {
+    let args: Vec<String> = std::env::args().collect();
+    let mut has_deep_link = false;
+    for arg in &args {
+        if let Some(link) = normalize_deep_link(arg) {
+            has_deep_link = true;
+            enqueue(link);
+        }
+    }
+    if has_deep_link {
+        show_main_window(app);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn handle_urls(app: &AppHandle, urls: &[String]) {
+    for url in urls {
+        if let Some(link) = normalize_deep_link(url) {
+            dispatch_link(app, link);
+        }
+    }
+}
+
+/// 确保 `biu://` 协议已注册（Windows 便携版与 Linux AppImage 等未经过安装器时兜底）
+pub fn register_protocol() {
+    #[cfg(target_os = "windows")]
+    register_windows_protocol();
+    #[cfg(target_os = "linux")]
+    register_linux_protocol();
+}
+
+#[cfg(target_os = "windows")]
+fn register_windows_protocol() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let exe = exe.to_string_lossy().to_string();
+    let command = format!("\"{exe}\" \"%1\"");
+
+    if query_windows_protocol_command().as_deref() == Some(command.as_str()) {
+        return;
+    }
+
+    let _ = Command::new("reg")
+        .args([
+            "add",
+            r"HKCU\Software\Classes\biu",
+            "/ve",
+            "/d",
+            "URL:Biu Protocol",
+            "/f",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let _ = Command::new("reg")
+        .args([
+            "add",
+            r"HKCU\Software\Classes\biu",
+            "/v",
+            "URL Protocol",
+            "/d",
+            "",
+            "/f",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let _ = Command::new("reg")
+        .args([
+            "add",
+            r"HKCU\Software\Classes\biu\DefaultIcon",
+            "/ve",
+            "/d",
+            &format!("\"{exe}\",0"),
+            "/f",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let _ = Command::new("reg")
+        .args([
+            "add",
+            r"HKCU\Software\Classes\biu\shell\open\command",
+            "/ve",
+            "/d",
+            &command,
+            "/f",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+}
+
+#[cfg(target_os = "windows")]
+fn query_windows_protocol_command() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let output = Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Classes\biu\shell\open\command",
+            "/ve",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    let bytes = &output.stdout;
+    let utf16: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .collect();
+    let decoded = String::from_utf16_lossy(&utf16);
+    let text = if decoded.contains("REG_SZ") {
+        decoded
+    } else {
+        String::from_utf8_lossy(bytes).to_string()
+    };
+    let line = text.lines().find(|line| line.contains("REG_SZ"))?;
+    let value = line.split("REG_SZ").nth(1)?.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn register_linux_protocol() {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+
+    let apps_dir = PathBuf::from(&home).join(".local/share/applications");
+    if std::fs::create_dir_all(&apps_dir).is_err() {
+        return;
+    }
+
+    let exe = exe.to_string_lossy();
+    let exec_path = if exe.contains(' ') {
+        format!("\"{exe}\"")
+    } else {
+        exe.to_string()
+    };
+    let content = format!(
+        "[Desktop Entry]\nType=Application\nName=Biu\nExec={exec_path} %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/biu;\n"
+    );
+    let desktop_path = apps_dir.join("biu-url-handler.desktop");
+    let unchanged = std::fs::read_to_string(&desktop_path)
+        .map(|existing| existing == content)
+        .unwrap_or(false);
+    if !unchanged {
+        let _ = std::fs::write(&desktop_path, content);
+    }
+
+    let _ = Command::new("xdg-mime")
+        .args(["default", "biu-url-handler.desktop", "x-scheme-handler/biu"])
+        .output();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_deep_link;
+
+    #[test]
+    fn accepts_fav_and_bbp_links() {
+        assert_eq!(
+            normalize_deep_link("biu://add?type=fav&id=123456"),
+            Some(String::from("biu://add?type=fav&id=123456"))
+        );
+        assert_eq!(
+            normalize_deep_link("\"biu://add?type=bbp&id=Abc_123-x\""),
+            Some(String::from("biu://add?type=bbp&id=Abc_123-x"))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_links() {
+        assert_eq!(normalize_deep_link(""), None);
+        assert_eq!(normalize_deep_link("https://example.com"), None);
+        assert_eq!(normalize_deep_link("biu://other?type=fav&id=1"), None);
+        assert_eq!(normalize_deep_link("biu://add?type=fav&id=abc"), None);
+        assert_eq!(normalize_deep_link("biu://add?type=fav&id=000"), None);
+        assert_eq!(normalize_deep_link("biu://add?type=bbp&id=abc%20def"), None);
+        assert_eq!(normalize_deep_link("biu://add?type=fav&id=1&extra=1"), None);
+    }
+}
