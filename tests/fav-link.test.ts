@@ -10,6 +10,16 @@ import {
 } from "@/common/utils/fav-link";
 
 describe("parseFavFolderLink", () => {
+  test("解析新版空间收藏夹链接（fid 已是完整 mlid）", () => {
+    expect(
+      parseFavFolderLink("https://space.bilibili.com/3546677721958724/favlist?fid=3178861924&ftype=create"),
+    ).toEqual({
+      source: "bilibili",
+      mediaId: 3178861924,
+      mid: 3546677721958724,
+    });
+  });
+
   test("解析 B 站空间收藏夹链接，用 mid 尾号补全完整 mlid", () => {
     expect(parseFavFolderLink("https://space.bilibili.com/5/favlist?fid=793774")).toEqual({
       source: "bilibili",
