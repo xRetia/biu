@@ -52,7 +52,9 @@ biu/
 ├── src-tauri/             # Tauri 后端（Rust）
 │   ├── src/commands/      # Tauri command 薄封装
 │   ├── src/services/      # 业务实现（B 站接口、音频代理、下载、多窗口、假名注音等）
-│   ├── resources/ffmpeg/  # 各平台 ffmpeg 二进制（打包资源）
+│   ├── csrc/remux.c        # FFmpeg 进程内 remux 的 C 封装（静态库启用时由 build.rs 编译）
+│   ├── resources/ffmpeg/  # 各平台精简 ffmpeg 二进制（编译时嵌入 exe，不随包外置，回退路径使用）
+│   ├── resources/ffmpeg-libs/  # 各平台 FFmpeg 静态库（进程内 remux，构建方法见其 README）
 │   ├── icons/             # 应用图标与 Windows 任务栏缩略按钮图标
 │   ├── capabilities/      # 窗口权限
 │   └── tauri*.conf.json   # 窗口、打包与平台覆盖配置
