@@ -13,8 +13,15 @@ export function normalizeDeepLink(raw: string): string | null {
   const value = raw.trim().replace(/^"+|"+$/g, "");
   if (!value || value.length > MAX_URL_LEN) return null;
 
-  if (!value.startsWith("biu://add?")) return null;
-  const query = value.slice("biu://add?".length);
+  let query: string;
+  if (value.startsWith("biu://add?")) {
+    query = value.slice("biu://add?".length);
+  } else if (value.startsWith("biu://add/?")) {
+    // Windows ShellExecute 会把 biu://add? 规范成 biu://add/?
+    query = value.slice("biu://add/?".length);
+  } else {
+    return null;
+  }
   let kind: string | undefined;
   let id: string | undefined;
 
