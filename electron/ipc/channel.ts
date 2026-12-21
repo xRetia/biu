@@ -42,6 +42,10 @@ export const channel = {
   router: {
     navigate: "router:navigate",
   },
+  qq: {
+    joinGroup: "qq:join-group",
+    clientStatus: "qq:client-status",
+  },
   http: {
     get: "http:get",
     post: "http:post",

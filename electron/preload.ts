@@ -15,6 +15,21 @@ const api: ElectronAPI = {
   openDirectory: path => ipcRenderer.invoke(channel.dialog.openDirectory, path),
   showFileInFolder: filePath => ipcRenderer.invoke(channel.dialog.showFileInFolder, filePath),
   openExternal: url => ipcRenderer.invoke(channel.dialog.openExternal, url),
+  joinQqGroup: url => ipcRenderer.invoke(channel.qq.joinGroup, url),
+  onQqClientStatus: cb => {
+    const handler = (
+      _: Electron.IpcRendererEvent,
+      status: { status: string; percent?: number; downloaded?: number; total?: number; message?: string },
+    ) => {
+      try {
+        cb(status);
+      } catch (error) {
+        console.error("[preload] QQ 客户端状态回调失败:", error);
+      }
+    };
+    ipcRenderer.on(channel.qq.clientStatus, handler);
+    return () => ipcRenderer.removeListener(channel.qq.clientStatus, handler);
+  },
   getFonts: () => ipcRenderer.invoke(channel.font.getFonts),
   getCookie: key => ipcRenderer.invoke(channel.cookie.get, key),
   setCookie: (name, value, expirationDate) => ipcRenderer.invoke(channel.cookie.set, { name, value, expirationDate }),

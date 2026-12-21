@@ -1,4 +1,4 @@
-import { RiPlayFill, RiPlayListAddLine, RiRefreshLine } from "@remixicon/react";
+import { RiPlayFill, RiPlayListAddLine, RiRefreshLine, RiShareLine } from "@remixicon/react";
 
 import { CollectionType } from "@/common/constants/collection";
 import AsyncButton from "@/components/async-button";
@@ -12,6 +12,7 @@ interface Props extends FavToggleProps, SearchProps, MenuProps {
   loading?: boolean;
   onPlayAll: () => void;
   onAddToPlayList: () => void;
+  onShare?: () => void;
   onRefresh?: () => void;
   refreshing?: boolean;
 }
@@ -30,6 +31,7 @@ const Operations = ({
   onToggleFavorite,
   onPlayAll,
   onAddToPlayList,
+  onShare,
   onRefresh,
   refreshing,
   onClearInvalid,
@@ -43,6 +45,11 @@ const Operations = ({
         <IconButton size="md" variant="flat" tooltip="添加到播放列表" onPress={onAddToPlayList}>
           <RiPlayListAddLine size={18} />
         </IconButton>
+        {onShare ? (
+          <IconButton size="md" variant="flat" tooltip="分享收藏夹" onPress={onShare}>
+            <RiShareLine size={18} />
+          </IconButton>
+        ) : null}
         {!loading && type !== CollectionType.VideoSeries && isCreatedBySelf !== true && (
           <FavToggle isFavorite={isFavorite} onToggleFavorite={onToggleFavorite} />
         )}

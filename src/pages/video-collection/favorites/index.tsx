@@ -6,9 +6,11 @@ import { useRequest } from "ahooks";
 
 import { CollectionType } from "@/common/constants/collection";
 import { getAllFavMedia } from "@/common/utils/fav";
+import { getBiuShareLink, getFavFolderShareLink } from "@/common/utils/fav-link";
 import { openBiliVideoLink } from "@/common/utils/url";
 import FavoritesEditModal from "@/components/favorites-edit-modal";
 import ScrollContainer, { type ScrollRefObject } from "@/components/scroll-container";
+import ShareFavModal from "@/components/share-fav-modal";
 import { postFavFolderFav } from "@/service/fav-folder-fav";
 import { getFavFolderInfo } from "@/service/fav-folder-info";
 import { postFavFolderUnfav } from "@/service/fav-folder-unfav";
@@ -73,6 +75,7 @@ const Favorites = () => {
   const scrollRef = useRef<ScrollRefObject>(null);
 
   const { isOpen: isEditOpen, onOpen: onEditOpen, onOpenChange: onEditChange } = useDisclosure();
+  const [isShareOpen, setIsShareOpen] = useState(false);
 
   const {
     loading,
@@ -523,6 +526,7 @@ const Favorites = () => {
         onToggleFavorite={toggleFavorite}
         onPlayAll={onPlayAll}
         onAddToPlayList={addAllMedia}
+        onShare={() => setIsShareOpen(true)}
         onRefresh={handleRefresh}
         refreshing={listLoading}
         onClearInvalid={clearInvalid}
@@ -563,6 +567,26 @@ const Favorites = () => {
             title: info.title,
           });
         }}
+      />
+      <ShareFavModal
+        isOpen={isShareOpen}
+        onOpenChange={setIsShareOpen}
+        title={favInfo?.title}
+        description={favInfo?.intro}
+        cover={favInfo?.cover}
+        sourceLabel="B 站收藏夹"
+        shareLink={
+          favInfo?.id
+            ? getBiuShareLink({ type: "fav", id: favInfo.id, title: favInfo.title })
+            : favFolderId && /^\d+$/.test(favFolderId)
+              ? getBiuShareLink({ type: "fav", id: Number(favFolderId), title: favInfo?.title })
+              : ""
+        }
+        rawLink={getFavFolderShareLink({
+          id: favInfo?.id ?? Number(favFolderId),
+          fid: favInfo?.fid,
+          mid: favInfo?.mid ?? favInfo?.upper?.mid,
+        })}
       />
     </ScrollContainer>
   );

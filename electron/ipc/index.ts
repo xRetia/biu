@@ -7,6 +7,7 @@ import { registerDownloadHandlers } from "./download";
 import { registerFontHandlers } from "./font";
 import { registerLocalMusicHandlers } from "./local-music";
 import { registerLyricsHandlers } from "./lyrics";
+import { registerQqHandlers } from "./qq";
 import { registerShortcutHandlers } from "./shortcut";
 import { registerStoreHandlers } from "./store";
 import { registerWindowHandlers } from "./window";
@@ -22,4 +23,5 @@ export function registerIpcHandlers(props: IpcHandlerProps) {
   registerShortcutHandlers(props);
   registerLyricsHandlers();
   registerLocalMusicHandlers();
+  registerQqHandlers(props);
 }

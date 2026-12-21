@@ -42,4 +42,5 @@ export const defaultAppSettings: AppSettings = {
   desktopLyricsActiveColor: "#5a9e7c",
   desktopLyricsLineMode: "single",
   desktopLyricsWidth: 70,
+  qqGroup: "",
 };
