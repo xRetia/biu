@@ -114,6 +114,11 @@ export function parseFavFolderLink(input: string): FavFolderLinkTarget | null {
 
     if (midMatch) {
       const mid = Number(midMatch);
+      // 新版 B 站收藏夹地址中的 fid 已经是完整 mlid（末两位等于 up 主 mid 尾号）；
+      // 旧格式才是去掉末两位的原始 fid，需要补上 mid 尾号。
+      if (fid % 100 === mid % 100) {
+        return { source: "bilibili", mediaId: fid, mid };
+      }
       return { source: "bilibili", mediaId: fid * 100 + (mid % 100), fid, mid };
     }
 
