@@ -4,6 +4,7 @@ import log from "electron-log";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { extractDeepLinks, handleDeepLinks, registerProtocolClient } from "./deep-link";
 import { destroyDesktopLyrics, restoreDesktopLyrics } from "./desktop-lyrics";
 import { startMemoryDiagnostics } from "./diagnostics/memory-metrics";
 import { applyProxySettings } from "./ipc/app";
@@ -143,6 +144,14 @@ const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
 } else {
+  registerProtocolClient();
+  const startupDeepLinks = process.platform === "darwin" ? [] : extractDeepLinks(process.argv);
+
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    handleDeepLinks([url], () => mainWindow);
+  });
+
   app.whenReady().then(() => {
     if (isDev && process.env.BIU_MEMORY_DIAG) {
       startMemoryDiagnostics({ intervalMs: 5_000 });
@@ -158,6 +167,11 @@ if (!gotTheLock) {
     }
 
     createWindow();
+    if (startupDeepLinks.length > 0) {
+      handleDeepLinks(startupDeepLinks, () => mainWindow);
+      mainWindow?.show();
+      mainWindow?.focus();
+    }
     injectAuthCookie();
 
     installWebRequestInterceptors();
@@ -231,7 +245,12 @@ if (!gotTheLock) {
     }
   });
 
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv) => {
+    const deepLinks = extractDeepLinks(argv);
+    if (deepLinks.length > 0) {
+      handleDeepLinks(deepLinks, () => mainWindow);
+    }
+
     if (mainWindow) {
       if (mainWindow.isMinimized()) {
         mainWindow.restore();

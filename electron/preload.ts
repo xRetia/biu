@@ -30,6 +30,18 @@ const api: ElectronAPI = {
     ipcRenderer.on(channel.qq.clientStatus, handler);
     return () => ipcRenderer.removeListener(channel.qq.clientStatus, handler);
   },
+  onDeepLink: cb => {
+    const handler = (_: Electron.IpcRendererEvent, url: string) => {
+      try {
+        cb(url);
+      } catch (error) {
+        console.error("[preload] 深链回调失败:", error);
+      }
+    };
+    ipcRenderer.on(channel.deepLink.received, handler);
+    return () => ipcRenderer.removeListener(channel.deepLink.received, handler);
+  },
+  takePendingDeepLinks: () => ipcRenderer.invoke(channel.deepLink.takePending),
   getFonts: () => ipcRenderer.invoke(channel.font.getFonts),
   getCookie: key => ipcRenderer.invoke(channel.cookie.get, key),
   setCookie: (name, value, expirationDate) => ipcRenderer.invoke(channel.cookie.set, { name, value, expirationDate }),

@@ -10,6 +10,12 @@ export async function buildElectron() {
     config: {
       appId: "com.biu.wood3n",
       productName: "Biu",
+      protocols: [
+        {
+          name: "Biu",
+          schemes: ["biu"],
+        },
+      ],
       copyright: `Copyright © ${new Date().getFullYear()}`,
       nodeVersion: "current",
       buildVersion: pkg.version,

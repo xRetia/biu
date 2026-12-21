@@ -1,6 +1,13 @@
 import { describe, expect, test } from "vitest";
 
-import { getBbpPlaylistShareLink, getFavFolderShareLink, parseFavFolderLink } from "@/common/utils/fav-link";
+import {
+  getBbpPlaylistShareLink,
+  getBiuDeepLink,
+  getBiuShareLink,
+  getFavFolderShareLink,
+  parseBiuLink,
+  parseFavFolderLink,
+} from "@/common/utils/fav-link";
 import { buildQqShareUrl, parseQqGroupTarget } from "@/common/utils/qq";
 
 describe("parseFavFolderLink", () => {
@@ -54,6 +61,48 @@ describe("getFavFolderShareLink", () => {
 
   test("BBPlayer 歌单分享链接", () => {
     expect(getBbpPlaylistShareLink("abc123")).toBe("https://be.bbplayer.roitium.com/playlists/abc123/preview");
+  });
+});
+
+describe("Biu 分享页链接与深链", () => {
+  test("生成收藏夹与歌单分享页链接并可解析", () => {
+    const favLink = getBiuShareLink({ type: "fav", id: 79377405, title: "力酱和柚酱" });
+    const favUrl = new URL(favLink);
+    expect(favLink.startsWith("https://xretia.github.io/biu/share.html?")).toBe(true);
+    expect(favUrl.searchParams.get("type")).toBe("fav");
+    expect(favUrl.searchParams.get("id")).toBe("79377405");
+    expect(favUrl.searchParams.get("title")).toBe("力酱和柚酱");
+    expect(parseBiuLink(favLink)).toEqual({ type: "fav", id: 79377405, title: "力酱和柚酱" });
+
+    const bbpLink = getBiuShareLink({ type: "bbp", id: "abc_123" });
+    expect(parseBiuLink(bbpLink)).toEqual({ type: "bbp", id: "abc_123", title: undefined });
+  });
+
+  test("生成并解析 biu:// 深链", () => {
+    expect(getBiuDeepLink({ type: "fav", id: 123456 })).toBe("biu://add?type=fav&id=123456");
+    expect(getBiuDeepLink({ type: "bbp", id: "pl-1" })).toBe("biu://add?type=bbp&id=pl-1");
+    expect(parseBiuLink("biu://add?type=fav&id=123456")).toEqual({ type: "fav", id: 123456, title: undefined });
+    expect(parseBiuLink("biu://add?type=bbp&id=pl-1")).toEqual({ type: "bbp", id: "pl-1", title: undefined });
+  });
+
+  test("通过链接添加收藏夹时支持 Biu 深链与分享页链接", () => {
+    expect(parseFavFolderLink("biu://add?type=fav&id=123456")).toEqual({ source: "bilibili", mediaId: 123456 });
+    expect(parseFavFolderLink("biu://add?type=bbp&id=pl-1")).toEqual({ source: "bbplayer", playlistId: "pl-1" });
+    expect(parseFavFolderLink(getBiuShareLink({ type: "fav", id: 123456 }))).toEqual({
+      source: "bilibili",
+      mediaId: 123456,
+    });
+  });
+
+  test("拒绝非法 Biu 链接", () => {
+    expect(parseBiuLink("")).toBeNull();
+    expect(parseBiuLink("https://example.com/share.html?type=fav&id=1")).toBeNull();
+    expect(parseBiuLink("biu://open?type=fav&id=1")).toBeNull();
+    expect(parseBiuLink("biu://add?type=fav&id=abc")).toBeNull();
+    expect(parseBiuLink("biu://add?type=fav&id=0")).toBeNull();
+    expect(parseBiuLink("biu://add?type=bbp&id=abc%20def")).toBeNull();
+    expect(parseBiuLink("biu://add?type=unknown&id=1")).toBeNull();
+    expect(parseBiuLink("biu://add?type=fav")).toBeNull();
   });
 });
 

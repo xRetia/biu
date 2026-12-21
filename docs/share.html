@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>打开 Biu · 分享收藏夹</title>
+    <meta name="theme-color" content="#0a0c14" />
+    <style>
+      :root {
+        --ink: #f7f8ff;
+        --ink-dim: rgb(247 248 255 / 68%);
+        --ink-faint: rgb(247 248 255 / 42%);
+        --card: rgb(255 255 255 / 7%);
+        --line: rgb(255 255 255 / 14%);
+        --primary: #2c95ff;
+        --violet: #7b5cff;
+        --pink: #f56ee2;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        min-height: 100%;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100svh;
+        display: grid;
+        place-items: center;
+        padding: 32px 20px;
+        color: var(--ink);
+        font-family:
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          "PingFang SC",
+          "Microsoft YaHei",
+          sans-serif;
+        background: #0a0c14;
+        -webkit-font-smoothing: antialiased;
+        overflow-x: hidden;
+      }
+
+      .backdrop {
+        position: fixed;
+        inset: -20%;
+        z-index: -1;
+        pointer-events: none;
+        background:
+          radial-gradient(48% 42% at 12% 10%, rgb(44 149 255 / 46%), transparent 68%),
+          radial-gradient(42% 38% at 82% 6%, rgb(123 92 255 / 46%), transparent 70%),
+          radial-gradient(44% 40% at 50% 100%, rgb(245 110 226 / 32%), transparent 72%),
+          radial-gradient(40% 36% at 92% 78%, rgb(1 227 248 / 22%), transparent 70%),
+          linear-gradient(180deg, #0a0c14, #121729 58%, #1b1230);
+        filter: saturate(1.1);
+        animation: drift 22s ease-in-out infinite alternate;
+      }
+
+      @keyframes drift {
+        to {
+          transform: translate3d(-2.5%, 1.5%, 0) scale(1.06);
+        }
+      }
+
+      .shell {
+        width: min(560px, 100%);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 18px;
+      }
+
+      .card {
+        width: 100%;
+        padding: 34px 30px 28px;
+        border-radius: 26px;
+        border: 1px solid var(--line);
+        background: linear-gradient(180deg, rgb(255 255 255 / 10%), rgb(255 255 255 / 4%));
+        box-shadow:
+          0 30px 80px rgb(0 0 0 / 42%),
+          inset 0 1px 0 rgb(255 255 255 / 12%);
+        backdrop-filter: blur(26px) saturate(150%);
+        -webkit-backdrop-filter: blur(26px) saturate(150%);
+        text-align: center;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 54px;
+        height: 54px;
+        margin-bottom: 16px;
+        border-radius: 18px;
+        font-weight: 800;
+        font-size: 22px;
+        letter-spacing: -0.5px;
+        color: #fff;
+        background: linear-gradient(140deg, var(--primary), var(--violet) 55%, var(--pink));
+        box-shadow: 0 12px 32px rgb(44 149 255 / 38%);
+      }
+
+      .eyebrow {
+        margin: 0 0 8px;
+        font-size: 13px;
+        letter-spacing: 0.08em;
+        color: var(--ink-faint);
+      }
+
+      h1 {
+        margin: 0;
+        font-size: clamp(22px, 4.6vw, 28px);
+        line-height: 1.35;
+        font-weight: 700;
+        word-break: break-word;
+      }
+
+      .type {
+        display: inline-flex;
+        margin-top: 12px;
+        padding: 4px 12px;
+        border-radius: 999px;
+        border: 1px solid rgb(255 255 255 / 16%);
+        background: rgb(255 255 255 / 8%);
+        font-size: 12px;
+        color: var(--ink-dim);
+      }
+
+      .status {
+        margin: 18px 0 0;
+        font-size: 14px;
+        line-height: 1.75;
+        color: var(--ink-dim);
+      }
+
+      .actions {
+        margin-top: 26px;
+        display: grid;
+        gap: 10px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 46px;
+        padding: 0 20px;
+        border-radius: 14px;
+        border: 1px solid transparent;
+        font: inherit;
+        font-size: 15px;
+        font-weight: 600;
+        text-decoration: none;
+        cursor: pointer;
+        transition:
+          transform 0.16s ease,
+          filter 0.16s ease,
+          background 0.16s ease;
+      }
+
+      .btn:active {
+        transform: translateY(1px) scale(0.99);
+      }
+
+      .btn-primary {
+        color: #fff;
+        background: linear-gradient(120deg, var(--primary), var(--violet) 60%, var(--pink));
+        box-shadow: 0 14px 34px rgb(44 149 255 / 32%);
+      }
+
+      .btn-primary:hover {
+        filter: brightness(1.08);
+      }
+
+      .btn-primary[disabled] {
+        opacity: 0.45;
+        cursor: default;
+      }
+
+      .btn-ghost {
+        color: var(--ink);
+        border-color: var(--line);
+        background: rgb(255 255 255 / 6%);
+      }
+
+      .btn-ghost:hover {
+        background: rgb(255 255 255 / 11%);
+      }
+
+      .hint {
+        min-height: 20px;
+        margin: 16px 0 0;
+        font-size: 12.5px;
+        line-height: 1.65;
+        color: var(--ink-faint);
+      }
+
+      .countdown {
+        margin-top: 14px;
+        padding: 12px 14px;
+        border-radius: 14px;
+        border: 1px solid rgb(255 255 255 / 10%);
+        background: rgb(0 0 0 / 22%);
+        text-align: left;
+      }
+
+      .countdown-track {
+        height: 4px;
+        border-radius: 999px;
+        background: rgb(255 255 255 / 12%);
+        overflow: hidden;
+      }
+
+      .countdown-fill {
+        width: 100%;
+        height: 100%;
+        border-radius: inherit;
+        background: linear-gradient(90deg, var(--primary), var(--pink));
+      }
+
+      .countdown-row {
+        margin-top: 10px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 12.5px;
+        color: var(--ink-dim);
+      }
+
+      .link-btn {
+        padding: 0;
+        border: 0;
+        background: none;
+        font: inherit;
+        color: #8ec2ff;
+        cursor: pointer;
+      }
+
+      .link-btn:hover {
+        text-decoration: underline;
+      }
+
+      footer {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px 16px;
+        font-size: 12.5px;
+        color: var(--ink-faint);
+      }
+
+      footer a {
+        color: inherit;
+        text-decoration: none;
+      }
+
+      footer a:hover {
+        color: var(--ink-dim);
+      }
+
+      @media (max-width: 480px) {
+        .card {
+          padding: 28px 20px 22px;
+          border-radius: 22px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="backdrop" aria-hidden="true"></div>
+    <main class="shell">
+      <section class="card">
+        <div class="brand" aria-hidden="true">Biu</div>
+        <p class="eyebrow" id="eyebrow">正在打开 Biu 客户端</p>
+        <h1 id="heading">Biu 分享</h1>
+        <div class="type" id="typeBadge">B 站收藏夹</div>
+        <p class="status" id="status"></p>
+        <div class="actions">
+          <button class="btn btn-primary" id="openBtn" type="button">打开 Biu 客户端</button>
+          <a class="btn btn-ghost" id="downloadBtn" href="https://github.com/xRetia/biu/releases/latest">下载 Biu</a>
+        </div>
+        <div class="countdown" id="countdown" hidden>
+          <div class="countdown-track"><div class="countdown-fill" id="countdownFill"></div></div>
+          <div class="countdown-row">
+            <span id="countdownText"></span>
+            <button class="link-btn" id="cancelBtn" type="button">取消跳转</button>
+          </div>
+        </div>
+        <p class="hint" id="hint"></p>
+      </section>
+      <footer>
+        <a href="./index.html">Biu 官网</a>
+        <span>·</span>
+        <a href="https://github.com/xRetia/biu/releases">全部版本下载</a>
+      </footer>
+    </main>
+
+    <script>
+      (function () {
+        var DOWNLOAD_URL = "https://github.com/xRetia/biu/releases/latest";
+        var DETECT_MS = 2000;
+        var REDIRECT_SECONDS = 3;
+
+        var params = new URLSearchParams(window.location.search);
+        var type = params.get("type");
+        var id = (params.get("id") || "").trim();
+        var title = (params.get("title") || "").trim();
+
+        var validId =
+          type === "fav"
+            ? /^[1-9]\d{0,14}$/.test(id)
+            : type === "bbp"
+              ? /^[A-Za-z0-9_-]{1,64}$/.test(id)
+              : false;
+        var valid = validId;
+        var deepLink = valid ? "biu://add?type=" + type + "&id=" + encodeURIComponent(id) : "";
+
+        var eyebrow = document.getElementById("eyebrow");
+        var heading = document.getElementById("heading");
+        var typeBadge = document.getElementById("typeBadge");
+        var statusEl = document.getElementById("status");
+        var openBtn = document.getElementById("openBtn");
+        var downloadBtn = document.getElementById("downloadBtn");
+        var countdown = document.getElementById("countdown");
+        var countdownFill = document.getElementById("countdownFill");
+        var countdownText = document.getElementById("countdownText");
+        var cancelBtn = document.getElementById("cancelBtn");
+        var hint = document.getElementById("hint");
+
+        var detecting = false;
+        var opened = false;
+        var detectTimer = 0;
+        var redirectTimer = 0;
+        var countdownInterval = 0;
+
+        function clearTimers() {
+          window.clearTimeout(detectTimer);
+          window.clearTimeout(redirectTimer);
+          window.clearInterval(countdownInterval);
+          detectTimer = 0;
+          redirectTimer = 0;
+          countdownInterval = 0;
+        }
+
+        function hideCountdown() {
+          countdown.hidden = true;
+          countdownFill.style.transition = "none";
+          countdownFill.style.width = "100%";
+        }
+
+        function showInvalid() {
+          eyebrow.textContent = "分享链接无效";
+          heading.textContent = "无法识别这个分享链接";
+          typeBadge.textContent = "Biu 分享";
+          statusEl.textContent = "链接缺少有效的收藏夹或歌单信息，请让分享者重新复制链接。";
+          hint.textContent = "你也可以直接下载 Biu 客户端，安装后在软件内粘贴原始链接添加。";
+          openBtn.disabled = true;
+          openBtn.textContent = "链接无效";
+          downloadBtn.textContent = "前往下载 Biu";
+        }
+
+        function setOpened() {
+          if (!detecting || opened) return;
+          opened = true;
+          detecting = false;
+          clearTimers();
+          hideCountdown();
+          eyebrow.textContent = "已尝试打开 Biu";
+          statusEl.textContent =
+            type === "fav"
+              ? "Biu 客户端已启动，将在其中自动把收藏夹添加到你的收藏。"
+              : "Biu 客户端已启动，将在其中自动订阅该歌单。";
+          hint.textContent = "如果客户端没有弹出，可以再点一次“打开 Biu 客户端”。";
+        }
+
+        function showNotFound() {
+          detecting = false;
+          opened = false;
+          eyebrow.textContent = "未检测到 Biu 客户端";
+          statusEl.textContent = "可能尚未安装 Biu，或浏览器取消了打开客户端。";
+          hint.textContent = "已安装 Biu 但没弹出？点击“打开 Biu 客户端”重试，会自动取消下方的下载跳转。";
+          downloadBtn.textContent = "前往下载 Biu";
+
+          hideCountdown();
+          countdown.hidden = false;
+          countdownFill.style.transition = "none";
+          countdownFill.style.width = "100%";
+          void countdownFill.offsetWidth;
+          countdownFill.style.transition = "width " + REDIRECT_SECONDS + "s linear";
+          countdownFill.style.width = "0%";
+
+          var remaining = REDIRECT_SECONDS;
+          countdownText.textContent = "将在 " + remaining + " 秒后自动跳转到下载页面";
+          countdownInterval = window.setInterval(function () {
+            remaining = Math.max(0, remaining - 1);
+            if (remaining > 0) {
+              countdownText.textContent = "将在 " + remaining + " 秒后自动跳转到下载页面";
+            }
+          }, 1000);
+          redirectTimer = window.setTimeout(function () {
+            window.location.href = DOWNLOAD_URL;
+          }, REDIRECT_SECONDS * 1000);
+        }
+
+        function launchClient() {
+          if (!valid) return;
+          clearTimers();
+          hideCountdown();
+          detecting = true;
+          opened = false;
+          eyebrow.textContent = "正在尝试打开 Biu 客户端";
+          statusEl.textContent =
+            type === "fav"
+              ? "打开后会自动将收藏夹添加到你的收藏中。"
+              : "打开后会自动订阅该歌单。";
+          hint.textContent = "";
+          downloadBtn.textContent = "下载 Biu";
+
+          try {
+            window.location.href = deepLink;
+          } catch (error) {
+            // 浏览器不支持自定义协议时由超时检测兜底
+          }
+
+          detectTimer = window.setTimeout(function () {
+            if (detecting && !opened) showNotFound();
+          }, DETECT_MS);
+        }
+
+        window.addEventListener("blur", setOpened);
+        window.addEventListener("pagehide", setOpened);
+        document.addEventListener("visibilitychange", function () {
+          if (document.hidden) setOpened();
+        });
+
+        openBtn.addEventListener("click", function () {
+          launchClient();
+        });
+
+        cancelBtn.addEventListener("click", function () {
+          clearTimers();
+          detecting = false;
+          hideCountdown();
+          hint.textContent = "已取消自动跳转，可以手动点击“前往下载 Biu”。";
+          downloadBtn.textContent = "前往下载 Biu";
+        });
+
+        if (!valid) {
+          showInvalid();
+          return;
+        }
+
+        typeBadge.textContent = type === "fav" ? "B 站收藏夹" : "BBPlayer 歌单";
+        heading.textContent = title ? title.slice(0, 80) : type === "fav" ? "B 站收藏夹" : "BBPlayer 歌单";
+        document.title = (title ? title.slice(0, 40) + " · " : "") + "打开 Biu";
+        downloadBtn.href = DOWNLOAD_URL;
+
+        statusEl.textContent = "正在尝试唤起 Biu 客户端…";
+        window.setTimeout(launchClient, 400);
+      })();
+    </script>
+  </body>
+</html>

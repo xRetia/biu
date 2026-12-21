@@ -2,6 +2,7 @@ import type { IpcHandlerProps } from "./types";
 
 import { registerAppHandlers } from "./app";
 import { registerCookieIpcHandlers } from "./cookie";
+import { registerDeepLinkHandlers } from "./deep-link";
 import { registerDialogHandlers } from "./dialog";
 import { registerDownloadHandlers } from "./download";
 import { registerFontHandlers } from "./font";
@@ -23,5 +24,6 @@ export function registerIpcHandlers(props: IpcHandlerProps) {
   registerShortcutHandlers(props);
   registerLyricsHandlers();
   registerLocalMusicHandlers();
+  registerDeepLinkHandlers();
   registerQqHandlers(props);
 }

@@ -42,6 +42,10 @@ export const channel = {
   router: {
     navigate: "router:navigate",
   },
+  deepLink: {
+    received: "deep-link:received",
+    takePending: "deep-link:take-pending",
+  },
   qq: {
     joinGroup: "qq:join-group",
     clientStatus: "qq:client-status",
