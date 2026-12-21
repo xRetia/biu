@@ -145,8 +145,16 @@ const UserCard = ({ onDropdownOpenChange }: UserCardProps) => {
       key: "qq-group",
       label: "加入 QQ 群聊",
       startContent: <RiChatSmile2Line size={18} />,
-      hidden: !qqGroupTarget,
       onPress: async () => {
+        if (!qqGroupTarget) {
+          addToast({
+            title: "尚未配置 QQ 群",
+            description: "请先在 设置 → 社区 填写 QQ 群号或加群链接",
+            color: "warning",
+          });
+          navigate("/settings");
+          return;
+        }
         const result = await openQqGroup(qqGroup);
         if (!result) {
           addToast({ title: "无法打开 QQ 群链接，请检查 QQ 是否已安装", color: "danger" });

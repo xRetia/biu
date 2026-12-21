@@ -9,6 +9,7 @@ import { handleDeepLink, retryPendingDeepLink } from "./common/utils/deep-link";
 import { startDesktopLyricsController } from "./common/utils/desktop-lyrics";
 import { toggleMiniMode } from "./common/utils/mini-player";
 import { mapKeyToElectronAccelerator } from "./common/utils/shortcut";
+import ImportFavLinkModal from "./components/import-fav-link-modal";
 import Theme from "./components/theme";
 import routes from "./routes";
 import { useAppUpdateStore } from "./store/app-update";
@@ -242,6 +243,7 @@ export function App() {
         }}
       />
       <Theme>{routeElement}</Theme>
+      <ImportFavLinkModal />
     </HeroUIProvider>
   );
 }

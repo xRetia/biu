@@ -24,9 +24,13 @@ import { useUser } from "@/store/user";
 interface Props {
   isOpen: boolean;
   onOpenChange: (isOpen: boolean) => void;
+  /** 通过深链打开时预填并自动解析的链接 */
+  initialLink?: string;
+  /** 每次通过深链打开时递增，用于重复触发解析 */
+  requestKey?: number;
 }
 
-const AddFavLinkModal = ({ isOpen, onOpenChange }: Props) => {
+const AddFavLinkModal = ({ isOpen, onOpenChange, initialLink, requestKey }: Props) => {
   const navigate = useNavigate();
   const user = useUser(state => state.user);
   const bbpToken = useBBPTokenStore(state => state.token);
@@ -36,15 +40,6 @@ const AddFavLinkModal = ({ isOpen, onOpenChange }: Props) => {
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [preview, setPreview] = useState<FavLinkPreview | null>(null);
-
-  useEffect(() => {
-    if (!isOpen) {
-      setValue("");
-      setPreview(null);
-      setLoading(false);
-      setSubmitting(false);
-    }
-  }, [isOpen]);
 
   const resolve = useCallback(async (raw: string) => {
     const target = parseFavFolderLink(raw);
@@ -73,6 +68,21 @@ const AddFavLinkModal = ({ isOpen, onOpenChange }: Props) => {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setValue("");
+      setPreview(null);
+      setLoading(false);
+      setSubmitting(false);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !initialLink) return;
+    setValue(initialLink);
+    void resolve(initialLink);
+  }, [isOpen, initialLink, requestKey, resolve]);
 
   const handleResolve = async () => {
     if (!value.trim()) {
@@ -142,11 +152,13 @@ const AddFavLinkModal = ({ isOpen, onOpenChange }: Props) => {
   const biliInfo = preview?.source === "bilibili" ? preview.info : null;
   const bbpData = preview?.source === "bbplayer" ? preview.data : null;
   const isBBPSubscribed = Boolean(bbpData && bbpPlaylists.some(item => item.id === bbpData.playlist.id));
+  const fromShare = Boolean(initialLink);
+  const modalTitle = fromShare ? (bbpData ? "导入分享的歌单" : "导入分享的收藏夹") : "通过链接添加收藏夹";
 
   return (
     <Modal radius="md" size="md" isOpen={isOpen} onOpenChange={onOpenChange} disableAnimation>
       <ModalContent>
-        <ModalHeader className="py-3">通过链接添加收藏夹</ModalHeader>
+        <ModalHeader className="py-3">{modalTitle}</ModalHeader>
         <ModalBody className="space-y-4">
           <div className="flex items-end gap-2">
             <Input
@@ -165,6 +177,10 @@ const AddFavLinkModal = ({ isOpen, onOpenChange }: Props) => {
               解析
             </Button>
           </div>
+
+          {fromShare && !preview && !loading ? (
+            <div className="text-foreground-400 text-xs">链接来自分享，确认下方内容后点击按钮导入。</div>
+          ) : null}
 
           {biliInfo ? (
             <div className="border-content2 rounded-medium space-y-3 border p-3">

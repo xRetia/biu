@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useNavigate } from "react-router";
 
 import { Button, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, addToast } from "@heroui/react";
 import { RiChatSmile2Line, RiExternalLinkLine, RiFileCopyLine, RiLink } from "@remixicon/react";
@@ -21,6 +22,7 @@ interface Props {
 }
 
 const ShareFavModal = ({ isOpen, onOpenChange, title, shareLink, rawLink, description, cover, sourceLabel }: Props) => {
+  const navigate = useNavigate();
   const [copying, setCopying] = useState(false);
   const [copyingRaw, setCopyingRaw] = useState(false);
   const qqGroup = useSettings(state => state.qqGroup);
@@ -63,9 +65,19 @@ const ShareFavModal = ({ isOpen, onOpenChange, title, shareLink, rawLink, descri
   };
 
   const handleJoinQqGroup = async () => {
+    if (!qqGroupTarget) {
+      addToast({
+        title: "尚未配置 QQ 群",
+        description: "请先在 设置 → 社区 填写 QQ 群号或加群链接",
+        color: "warning",
+      });
+      onOpenChange(false);
+      navigate("/settings");
+      return;
+    }
     const result = await openQqGroup(qqGroup);
     if (!result) {
-      addToast({ title: "请先填写有效的 QQ 群号或加群链接", color: "warning" });
+      addToast({ title: "无法打开 QQ 群链接，请检查 QQ 是否已安装", color: "danger" });
       return;
     }
     if (result.status === "downloading") {
@@ -146,17 +158,15 @@ const ShareFavModal = ({ isOpen, onOpenChange, title, shareLink, rawLink, descri
                 复制原始链接
               </Button>
             ) : null}
-            {qqGroupTarget ? (
-              <Button
-                size="sm"
-                variant="flat"
-                color="primary"
-                startContent={<RiChatSmile2Line size={16} />}
-                onPress={handleJoinQqGroup}
-              >
-                加入 QQ 群聊
-              </Button>
-            ) : null}
+            <Button
+              size="sm"
+              variant="flat"
+              color="primary"
+              startContent={<RiChatSmile2Line size={16} />}
+              onPress={handleJoinQqGroup}
+            >
+              加入 QQ 群聊
+            </Button>
           </div>
         </ModalBody>
         <ModalFooter>
