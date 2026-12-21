@@ -1131,6 +1131,7 @@ pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
 
     let mut agent_builder = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .tls_config(crate::services::proxy::tls_config())
         .timeout_global(Some(std::time::Duration::from_secs(30)));
     if let Some(proxy) = crate::services::proxy::current() {
         agent_builder = agent_builder.proxy(Some(proxy));

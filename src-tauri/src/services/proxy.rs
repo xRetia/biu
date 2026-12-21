@@ -63,8 +63,14 @@ fn build_proxy(settings: &ProxySettings) -> Option<Proxy> {
     builder.build().ok()
 }
 
+pub fn tls_config() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build()
+}
+
 fn build_agent(proxy: Option<Proxy>) -> Agent {
-    let mut builder = ureq::Agent::config_builder();
+    let mut builder = ureq::Agent::config_builder().tls_config(tls_config());
     if let Some(proxy) = proxy {
         builder = builder.proxy(Some(proxy));
     }
