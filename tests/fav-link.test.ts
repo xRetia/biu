@@ -81,6 +81,7 @@ describe("Biu 分享页链接与深链", () => {
     expect(getBiuDeepLink({ type: "fav", id: 123456 })).toBe("biu://add?type=fav&id=123456");
     expect(getBiuDeepLink({ type: "bbp", id: "pl-1" })).toBe("biu://add?type=bbp&id=pl-1");
     expect(parseBiuLink("biu://add?type=fav&id=123456")).toEqual({ type: "fav", id: 123456, title: undefined });
+    expect(parseBiuLink("biu://add/?type=fav&id=123456")).toEqual({ type: "fav", id: 123456, title: undefined });
     expect(parseBiuLink("biu://add?type=bbp&id=pl-1")).toEqual({ type: "bbp", id: "pl-1", title: undefined });
   });
 

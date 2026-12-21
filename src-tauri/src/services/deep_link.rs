@@ -17,7 +17,9 @@ pub fn normalize_deep_link(raw: &str) -> Option<String> {
         return None;
     }
 
-    let query = value.strip_prefix("biu://add?")?;
+    let query = value
+        .strip_prefix("biu://add?")
+        .or_else(|| value.strip_prefix("biu://add/?"))?;
     let mut kind: Option<&str> = None;
     let mut id: Option<&str> = None;
 
@@ -292,6 +294,11 @@ mod tests {
         assert_eq!(
             normalize_deep_link("\"biu://add?type=bbp&id=Abc_123-x\""),
             Some(String::from("biu://add?type=bbp&id=Abc_123-x"))
+        );
+        // Windows ShellExecute 会把 biu://add? 规范成 biu://add/?
+        assert_eq!(
+            normalize_deep_link("biu://add/?type=fav&id=123456"),
+            Some(String::from("biu://add/?type=fav&id=123456"))
         );
     }
 
