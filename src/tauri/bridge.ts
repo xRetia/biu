@@ -166,6 +166,10 @@ const tauriElectron = {
     invoke("open_external", { url })
       .then(() => true)
       .catch(() => false),
+  joinQqGroup: (url: string) => invoke<{ status: string; message?: string }>("qq_join_group", { url }),
+  onQqClientStatus: (
+    cb: (status: { status: string; percent?: number; downloaded?: number; total?: number; message?: string }) => void,
+  ) => subscribeEvent("qq-client-status", cb),
 
   selectDirectory: (title?: string) => invoke<string | null>("select_directory", { title: title ?? null }),
   selectFile: () => invoke<string | null>("select_file"),

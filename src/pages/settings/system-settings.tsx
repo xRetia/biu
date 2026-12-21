@@ -15,9 +15,11 @@ import {
   Switch,
   Tab,
   Tabs,
+  addToast,
 } from "@heroui/react";
 import {
   RiArrowRightLongLine,
+  RiChatSmile2Line,
   RiComputerLine,
   RiFileListLine,
   RiLayoutGridFill,
@@ -27,6 +29,7 @@ import {
 } from "@remixicon/react";
 
 import { ANIMATION_FPS_OPTIONS } from "@/common/audio/frame-rate";
+import { openQqGroup } from "@/common/utils/qq";
 import FontSelect from "@/components/font-select";
 import UpdateCheckButton from "@/components/update-check-button";
 
@@ -371,6 +374,43 @@ export const SystemSettingsTab = ({
             control={control}
             name="autoStart"
             render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
+          />
+        </div>
+      </div>
+
+      <Divider />
+      <h2>社区</h2>
+      <div className="flex w-full items-center justify-between">
+        <div className="mr-6 space-y-1">
+          <div className="text-medium font-medium">QQ 群</div>
+          <div className="text-sm text-zinc-500">填写群号或加群链接，用于“加入 QQ 群聊”和分享到 QQ</div>
+        </div>
+        <div className="w-[360px]">
+          <Controller
+            control={control}
+            name="qqGroup"
+            render={({ field }) => (
+              <div className="flex items-center space-x-1">
+                <Input placeholder="群号或加群链接（可选）" value={field.value ?? ""} onValueChange={field.onChange} />
+                <Button
+                  variant="flat"
+                  startContent={<RiChatSmile2Line size={16} />}
+                  onPress={async () => {
+                    const result = await openQqGroup(field.value);
+                    if (!result) {
+                      addToast({ title: "请先填写有效的 QQ 群号或加群链接", color: "warning" });
+                    } else if (result.status === "downloading") {
+                      addToast({
+                        title: result.message || "未检测到 QQ 客户端，正在自动下载官方安装包",
+                        color: "primary",
+                      });
+                    }
+                  }}
+                >
+                  加入群聊
+                </Button>
+              </div>
+            )}
           />
         </div>
       </div>

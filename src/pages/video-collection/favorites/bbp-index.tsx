@@ -26,6 +26,7 @@ import {
   RiPlayFill,
   RiPlayListAddLine,
   RiRefreshLine,
+  RiShareLine,
   RiStarLine,
   RiStarOffLine,
   RiTeamLine,
@@ -36,6 +37,7 @@ import type { BBPMember, BBPTrack } from "@/service/bbp-types";
 
 import { glassMenuClassName } from "@/common/constants/glass";
 import { bbpTracksToPlayItems } from "@/common/utils/bbp-track";
+import { getBbpPlaylistShareLink, getBiuShareLink } from "@/common/utils/fav-link";
 import { openBiliVideoLink } from "@/common/utils/url";
 import { type ContextMenuItem } from "@/components/context-menu";
 import Empty from "@/components/empty";
@@ -46,6 +48,7 @@ import MusicListItem from "@/components/music-list-item";
 import MusicListHeader from "@/components/music-list-item/header";
 import ScrollContainer, { type ScrollRefObject } from "@/components/scroll-container";
 import SearchWithSort from "@/components/search-with-sort";
+import ShareFavModal from "@/components/share-fav-modal";
 import VirtualPageList from "@/components/virtual-page-list";
 import { getWebInterfaceView } from "@/service/web-interface-view";
 import { useBBPPlaylistStore } from "@/store/bbp-playlist";
@@ -112,6 +115,7 @@ const BBPFavorites = () => {
   const [order, setOrder] = useState("mtime");
   const [membersModalOpen, setMembersModalOpen] = useState(false);
   const { isOpen: isEditOpen, onOpen: onEditOpen, onOpenChange: onEditOpenChange } = useDisclosure();
+  const [isShareOpen, setIsShareOpen] = useState(false);
   const [members, setMembers] = useState<BBPMember[]>([]);
   const [membersLoading, setMembersLoading] = useState(false);
   const [inviteCode, setInviteCode] = useState<string | null>(null);
@@ -551,9 +555,9 @@ const BBPFavorites = () => {
                       className="h-6 min-h-6 px-2"
                       startContent={<RiFileCopyLine size={14} />}
                       onPress={() => {
-                        const shareUrl = `https://be.bbplayer.roitium.com/playlists/${playlistId}/preview`;
+                        const shareUrl = getBiuShareLink({ type: "bbp", id: playlistId, title: metadata?.title });
                         navigator.clipboard.writeText(shareUrl);
-                        addToast({ title: "分享链接已复制", color: "success" });
+                        addToast({ title: "分享链接已复制，对方打开后可自动订阅", color: "success" });
                       }}
                     >
                       复制分享链接
@@ -579,6 +583,9 @@ const BBPFavorites = () => {
           </Button>
           <IconButton size="md" variant="flat" tooltip="添加到播放列表" onPress={handleAddAllToPlaylist}>
             <RiPlayListAddLine size={18} />
+          </IconButton>
+          <IconButton size="md" variant="flat" tooltip="分享歌单" onPress={() => setIsShareOpen(true)}>
+            <RiShareLine size={18} />
           </IconButton>
           {canEdit && (
             <IconButton size="md" variant="flat" tooltip="管理成员" onPress={() => setMembersModalOpen(true)}>
@@ -762,6 +769,16 @@ const BBPFavorites = () => {
 
       {/* 编辑歌单弹窗（仅可编辑角色） */}
       {canEdit && <FavoritesEditModal bbpId={playlistId} isOpen={isEditOpen} onOpenChange={onEditOpenChange} />}
+      <ShareFavModal
+        isOpen={isShareOpen}
+        onOpenChange={setIsShareOpen}
+        title={metadata?.title}
+        description={metadata?.description}
+        cover={metadata?.cover_url ?? undefined}
+        sourceLabel="BBPlayer 共享歌单"
+        shareLink={playlistId ? getBiuShareLink({ type: "bbp", id: playlistId, title: metadata?.title }) : ""}
+        rawLink={playlistId ? getBbpPlaylistShareLink(playlistId) : undefined}
+      />
     </ScrollContainer>
   );
 };

@@ -45,6 +45,12 @@ declare global {
     openDirectory: (path?: string) => Promise<boolean>;
     /** 在外部浏览器打开链接 */
     openExternal: (url: string) => Promise<boolean>;
+    /** 打开 QQ 链接（mqqapi:// 等）；未安装 QQ 客户端时自动下载并启动安装包 */
+    joinQqGroup?: (url: string) => Promise<{ status: string; message?: string }>;
+    /** 订阅 QQ 客户端下载/安装状态 */
+    onQqClientStatus?: (
+      cb: (status: { status: string; percent?: number; downloaded?: number; total?: number; message?: string }) => void,
+    ) => VoidFunction;
     /** 获取本地安装的字体列表 */
     getFonts: () => Promise<IFontInfo[]>;
     /** 导航到指定路由 */

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 
 import {
@@ -18,9 +18,11 @@ import {
   RiDeleteBinLine,
   RiEdit2Line,
   RiEyeOffLine,
+  RiLink,
   RiLogoutCircleLine,
   RiPlayCircleLine,
   RiPlayListAddLine,
+  RiShareLine,
   RiStarOffLine,
   RiTeamLine,
 } from "@remixicon/react";
@@ -28,8 +30,11 @@ import {
 import { CollectionType } from "@/common/constants/collection";
 import { bbpTracksToPlayItems } from "@/common/utils/bbp-track";
 import { getAllFavMedia } from "@/common/utils/fav";
+import { getBbpPlaylistShareLink, getBiuShareLink, getFavFolderShareLink } from "@/common/utils/fav-link";
+import AddFavLinkModal from "@/components/add-fav-link-modal";
 import { type ContextMenuItem } from "@/components/context-menu";
 import MenuGroup from "@/components/menu/menu-group";
+import ShareFavModal from "@/components/share-fav-modal";
 import SortableMenuItem from "@/layout/side/collection/sortable-menu-item";
 import { postFavFolderDel } from "@/service/fav-folder-del";
 import { postFavFolderUnfav } from "@/service/fav-folder-unfav";
@@ -78,6 +83,14 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
   const collectionFolded = useSettings(state => state.sideMenuCollectionFolded);
   const updateSettings = useSettings(state => state.update);
   const onOpenConfirmModal = useModalStore(state => state.onOpenConfirmModal);
+  const [shareTarget, setShareTarget] = useState<{
+    title: string;
+    shareLink: string;
+    rawLink?: string;
+    cover?: string;
+    sourceLabel?: string;
+  } | null>(null);
+  const [isAddLinkOpen, setIsAddLinkOpen] = useState(false);
 
   const createdFolded = collectionFolded?.created ?? false;
   const collectedFolded = collectionFolded?.collected ?? false;
@@ -104,6 +117,7 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
     () => [
       { key: "play", label: "播放", icon: <RiPlayCircleLine size={20} /> },
       { key: "add-to-playlist", label: "添加到播放列表", icon: <RiPlayListAddLine size={18} /> },
+      { key: "share", label: "分享收藏夹", icon: <RiShareLine size={18} /> },
       { key: "edit", label: "修改", icon: <RiEdit2Line size={18} /> },
       { key: "hide", label: "隐藏", icon: <RiEyeOffLine size={18} /> },
       { key: "delete", label: "删除", icon: <RiDeleteBinLine size={18} />, color: "danger", className: "text-danger" },
@@ -115,6 +129,7 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
     () => [
       { key: "play", label: "播放", icon: <RiPlayCircleLine size={20} /> },
       { key: "add-to-playlist", label: "添加到播放列表", icon: <RiPlayListAddLine size={18} /> },
+      { key: "share", label: "分享收藏夹", icon: <RiShareLine size={18} /> },
       { key: "hide", label: "隐藏", icon: <RiEyeOffLine size={18} /> },
       {
         key: "unfavorite",
@@ -131,6 +146,7 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
     () => [
       { key: "play", label: "播放", icon: <RiPlayCircleLine size={20} /> },
       { key: "add-to-playlist", label: "添加到播放列表", icon: <RiPlayListAddLine size={18} /> },
+      { key: "share", label: "分享歌单", icon: <RiShareLine size={18} /> },
       { key: "edit", label: "修改", icon: <RiEdit2Line size={18} /> },
       { key: "manage-members", label: "管理成员", icon: <RiTeamLine size={18} /> },
       { key: "hide", label: "隐藏", icon: <RiEyeOffLine size={18} /> },
@@ -149,6 +165,7 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
     () => [
       { key: "play", label: "播放", icon: <RiPlayCircleLine size={20} /> },
       { key: "add-to-playlist", label: "添加到播放列表", icon: <RiPlayListAddLine size={18} /> },
+      { key: "share", label: "分享歌单", icon: <RiShareLine size={18} /> },
       { key: "edit", label: "修改", icon: <RiEdit2Line size={18} /> },
       { key: "hide", label: "隐藏", icon: <RiEyeOffLine size={18} /> },
       {
@@ -166,6 +183,7 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
     () => [
       { key: "play", label: "播放", icon: <RiPlayCircleLine size={20} /> },
       { key: "add-to-playlist", label: "添加到播放列表", icon: <RiPlayListAddLine size={18} /> },
+      { key: "share", label: "分享歌单", icon: <RiShareLine size={18} /> },
       { key: "hide", label: "隐藏", icon: <RiEyeOffLine size={18} /> },
       {
         key: "leave",
@@ -435,6 +453,30 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
     [onOpenConfirmModal, rmCollectedFavorite, rmCreatedFavorite],
   );
 
+  const handleShareFavorite = useCallback((item: FavoriteItem) => {
+    if (item.source === "bbplayer" && item.bbpId) {
+      setShareTarget({
+        title: item.title,
+        shareLink: getBiuShareLink({ type: "bbp", id: item.bbpId, title: item.title }),
+        rawLink: getBbpPlaylistShareLink(item.bbpId),
+        cover: item.cover,
+        sourceLabel: "BBPlayer 共享歌单",
+      });
+      return;
+    }
+    if (!item.id) {
+      addToast({ title: "无法生成分享链接", color: "warning" });
+      return;
+    }
+    setShareTarget({
+      title: item.title,
+      shareLink: getBiuShareLink({ type: "fav", id: item.id, title: item.title }),
+      rawLink: getFavFolderShareLink({ id: item.id, mid: item.mid }),
+      cover: item.cover,
+      sourceLabel: "B 站收藏夹",
+    });
+  }, []);
+
   const handleCreatedMenuAction = useCallback(
     async (action: string, item: FavoriteItem) => {
       switch (action) {
@@ -443,6 +485,9 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
           break;
         case "add-to-playlist":
           await handleAddFavoriteToPlaylist(item);
+          break;
+        case "share":
+          handleShareFavorite(item);
           break;
         case "edit":
           if (item.source === "bbplayer") {
@@ -476,6 +521,7 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
       handleHideMenu,
       handleLeaveBBPPlaylist,
       handlePlayFavorite,
+      handleShareFavorite,
       onOpenEditFavorite,
       onOpenEditBBPFavorite,
       navigate,
@@ -506,6 +552,9 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
           } else {
             addToast({ title: "无法识别收藏夹类型", color: "warning" });
           }
+          break;
+        case "share":
+          handleShareFavorite(item);
           break;
         case "edit":
           if (item.source === "bbplayer") {
@@ -538,6 +587,7 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
       handlePlayFavorite,
       handlePlaySeries,
       handleAddSeriesToPlaylist,
+      handleShareFavorite,
       handleUnfavoriteFavorite,
       handleLeaveBBPPlaylist,
       onOpenEditFavorite,
@@ -595,7 +645,7 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
     getContextMenus: (item: CollectionMenuItem) => ContextMenuItem[];
     onContextMenuAction: (action: string, item: CollectionMenuItem) => void;
   }) => {
-    if (!items.length) {
+    if (!items.length && !titleExtra) {
       return null;
     }
 
@@ -742,11 +792,28 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
       };
     });
 
+    const titleExtra =
+      user?.isLogin || bbpToken ? (
+        <Tooltip closeDelay={0} content="通过链接添加收藏夹">
+          <Button
+            isIconOnly
+            variant="light"
+            radius="md"
+            size="sm"
+            className="h-auto w-auto min-w-auto p-1"
+            onPress={() => setIsAddLinkOpen(true)}
+          >
+            <RiLink size={16} />
+          </Button>
+        </Tooltip>
+      ) : null;
+
     return renderFavoriteGroup({
       title: "我收藏的",
       items,
       isFolded: collectedFolded,
       onToggleFolded: handleToggleCollectedFolded,
+      titleExtra,
       isDragEnabled: isCollectedDragEnabled,
       onDragEnd: handleCollectedDragEnd,
       getContextMenus: item => {
@@ -771,6 +838,18 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
     <>
       {renderCreatedGroup()}
       {renderCollectedGroup()}
+      <ShareFavModal
+        isOpen={Boolean(shareTarget)}
+        onOpenChange={open => {
+          if (!open) setShareTarget(null);
+        }}
+        title={shareTarget?.title}
+        shareLink={shareTarget?.shareLink ?? ""}
+        rawLink={shareTarget?.rawLink}
+        cover={shareTarget?.cover}
+        sourceLabel={shareTarget?.sourceLabel}
+      />
+      <AddFavLinkModal isOpen={isAddLinkOpen} onOpenChange={setIsAddLinkOpen} />
     </>
   );
 };
