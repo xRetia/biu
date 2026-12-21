@@ -39,6 +39,8 @@ pub fn run() {
                 eprintln!("[windows] create main window failed: {:?}", error);
             }
             services::tray::setup(app.handle());
+            #[cfg(windows)]
+            services::win_mixer::start(app.handle());
             services::legacy_ls::start_sync_watcher(app.handle().clone());
             services::thumbar::setup(app.handle());
             services::shortcuts::register_all(app.handle());

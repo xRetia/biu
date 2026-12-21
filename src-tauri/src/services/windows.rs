@@ -24,7 +24,7 @@ const LYRICS_WIDTH_DEFAULT: f64 = 70.0;
 const HIT_POLL_MS: u64 = 60;
 const BOUNDS_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 
-pub(crate) const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --autoplay-policy=no-user-gesture-required";
+pub(crate) const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --autoplay-policy=no-user-gesture-required --app-user-model-id=com.biu.music";
 
 pub(crate) fn browser_args() -> String {
     #[cfg(target_os = "windows")]

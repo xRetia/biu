@@ -352,6 +352,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "ureq",
  "windows",
+ "windows-core",
  "zip",
 ]
 

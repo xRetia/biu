@@ -17,4 +17,6 @@ pub mod shortcuts;
 pub mod thumbar;
 pub mod tray;
 pub mod updater;
+#[cfg(windows)]
+pub mod win_mixer;
 pub mod windows;
