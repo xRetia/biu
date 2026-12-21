@@ -39,7 +39,11 @@ export function parseBiuLink(input: string): BiuShareTarget | null {
   }
 
   const isDeepLink = url.protocol === "biu:" && url.hostname === "add";
-  const isSharePage = url.protocol === "https:" && url.href.startsWith(BIU_SHARE_BASE);
+  const normalizedPath = url.pathname.replace(/\/+$/, "");
+  const isSharePage =
+    url.protocol === "https:" &&
+    (url.hostname === "xretia.github.io" || url.hostname === "www.xretia.github.io") &&
+    normalizedPath === "/biu/share.html";
   if (!isDeepLink && !isSharePage) return null;
 
   const type = url.searchParams.get("type");
@@ -89,7 +93,7 @@ export function parseFavFolderLink(input: string): FavFolderLinkTarget | null {
   const isBilibili = url.hostname === "bilibili.com" || url.hostname.endsWith(".bilibili.com");
   if (!isBilibili) return null;
 
-  const mlPath = url.pathname.match(/\/medialist\/(?:detail|play)\/ml(\d+)/i);
+  const mlPath = url.pathname.match(/\/(?:medialist\/(?:detail|play)|list)\/ml(\d+)/i);
   if (mlPath?.[1]) {
     return { source: "bilibili", mediaId: Number(mlPath[1]) };
   }
@@ -105,7 +109,8 @@ export function parseFavFolderLink(input: string): FavFolderLinkTarget | null {
     const midParam = url.searchParams.get("mid");
     const midMatch =
       (midParam && /^\d+$/.test(midParam) ? midParam : undefined) ??
-      (url.hostname === "space.bilibili.com" ? url.pathname.match(/^\/(\d+)(?:\/|$)/)?.[1] : undefined);
+      (url.hostname === "space.bilibili.com" ? url.pathname.match(/^\/(\d+)(?:\/|$)/)?.[1] : undefined) ??
+      (url.hostname === "m.bilibili.com" ? url.pathname.match(/^\/space\/(\d+)(?:\/|$)/)?.[1] : undefined);
 
     if (midMatch) {
       const mid = Number(midMatch);
