@@ -8,7 +8,6 @@ import {
   parseBiuLink,
   parseFavFolderLink,
 } from "@/common/utils/fav-link";
-import { parseQqGroupTarget } from "@/common/utils/qq";
 
 describe("parseFavFolderLink", () => {
   test("解析 B 站空间收藏夹链接，用 mid 尾号补全完整 mlid", () => {
@@ -103,25 +102,5 @@ describe("Biu 分享页链接与深链", () => {
     expect(parseBiuLink("biu://add?type=bbp&id=abc%20def")).toBeNull();
     expect(parseBiuLink("biu://add?type=unknown&id=1")).toBeNull();
     expect(parseBiuLink("biu://add?type=fav")).toBeNull();
-  });
-});
-
-describe("QQ 群", () => {
-  test("群号生成 QQ 客户端加群 Scheme", () => {
-    const target = parseQqGroupTarget("123456789");
-    expect(target?.kind).toBe("number");
-    expect(target?.openUrl).toContain("mqqapi://card/show_pslcard");
-    expect(target?.openUrl).toContain("uin=123456789");
-    expect(target?.openUrl).toContain("card_type=group");
-  });
-
-  test("直接支持加群链接", () => {
-    const target = parseQqGroupTarget("mqqapi://card/show_pslcard?uin=123456&card_type=group");
-    expect(target?.kind).toBe("link");
-  });
-
-  test("空值或非法内容返回 null", () => {
-    expect(parseQqGroupTarget("")).toBeNull();
-    expect(parseQqGroupTarget("abc")).toBeNull();
   });
 });

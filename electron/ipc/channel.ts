@@ -46,10 +46,6 @@ export const channel = {
     received: "deep-link:received",
     takePending: "deep-link:take-pending",
   },
-  qq: {
-    joinGroup: "qq:join-group",
-    clientStatus: "qq:client-status",
-  },
   http: {
     get: "http:get",
     post: "http:post",

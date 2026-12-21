@@ -66,6 +66,4 @@ interface AppSettings {
   desktopLyricsLineMode: "single" | "double";
   /** 桌面歌词一行最多占多少屏幕宽度（百分比）。超出即起跑马灯，不写死成整屏宽 */
   desktopLyricsWidth: number;
-  /** QQ 群号或加群链接（可选，用于“加入群聊”） */
-  qqGroup?: string;
 }

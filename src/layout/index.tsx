@@ -12,7 +12,6 @@ import FullScreenPlayer from "@/components/full-screen-player";
 import ImagePreview from "@/components/image-preview";
 import MarqueeLights from "@/components/marquee-lights";
 import PlayListDrawer from "@/components/music-playlist-drawer";
-import QqClientStatus from "@/components/qq-client-status";
 import ReleaseNoteModal from "@/components/release-note-modal";
 import VideoPagesDownloadSelectModal from "@/components/video-pages-download-select-modal";
 import PlayBar from "@/layout/playbar";
@@ -84,7 +83,6 @@ const Layout = () => {
       <ImagePreview />
       <PlayListDrawer />
       <FullScreenPlayer />
-      <QqClientStatus />
     </ErrorBoundary>
   );
 };
