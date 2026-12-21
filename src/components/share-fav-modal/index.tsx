@@ -1,9 +1,9 @@
 import { useState } from "react";
 
 import { Button, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, addToast } from "@heroui/react";
-import { RiChatSmile2Line, RiExternalLinkLine, RiFileCopyLine, RiLink, RiShareLine } from "@remixicon/react";
+import { RiChatSmile2Line, RiExternalLinkLine, RiFileCopyLine, RiLink } from "@remixicon/react";
 
-import { buildQqShareUrl, openQqGroup, parseQqGroupTarget } from "@/common/utils/qq";
+import { openQqGroup, parseQqGroupTarget } from "@/common/utils/qq";
 import Image from "@/components/image";
 import { useSettings } from "@/store/settings";
 
@@ -60,17 +60,6 @@ const ShareFavModal = ({ isOpen, onOpenChange, title, shareLink, rawLink, descri
 
   const handleOpen = () => {
     if (shareLink) void window.electron.openExternal(shareLink);
-  };
-
-  const handleShareQq = () => {
-    if (!shareLink) return;
-    const shareUrl = buildQqShareUrl({
-      url: shareLink,
-      title: title || "Biu 收藏夹",
-      description: description || "",
-      image: cover || "",
-    });
-    void window.electron.openExternal(shareUrl);
   };
 
   const handleJoinQqGroup = async () => {
@@ -145,15 +134,6 @@ const ShareFavModal = ({ isOpen, onOpenChange, title, shareLink, rawLink, descri
               isDisabled={!shareLink}
             >
               在浏览器打开
-            </Button>
-            <Button
-              size="sm"
-              variant="flat"
-              startContent={<RiShareLine size={16} />}
-              onPress={handleShareQq}
-              isDisabled={!shareLink}
-            >
-              分享到 QQ
             </Button>
             {rawLink ? (
               <Button
