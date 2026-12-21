@@ -1,12 +1,9 @@
 import { useState } from "react";
-import { useNavigate } from "react-router";
 
 import { Button, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, addToast } from "@heroui/react";
-import { RiChatSmile2Line, RiExternalLinkLine, RiFileCopyLine, RiLink } from "@remixicon/react";
+import { RiExternalLinkLine, RiFileCopyLine, RiLink } from "@remixicon/react";
 
-import { openQqGroup, parseQqGroupTarget } from "@/common/utils/qq";
 import Image from "@/components/image";
-import { useSettings } from "@/store/settings";
 
 interface Props {
   isOpen: boolean;
@@ -22,11 +19,8 @@ interface Props {
 }
 
 const ShareFavModal = ({ isOpen, onOpenChange, title, shareLink, rawLink, description, cover, sourceLabel }: Props) => {
-  const navigate = useNavigate();
   const [copying, setCopying] = useState(false);
   const [copyingRaw, setCopyingRaw] = useState(false);
-  const qqGroup = useSettings(state => state.qqGroup);
-  const qqGroupTarget = parseQqGroupTarget(qqGroup);
 
   const copyText = async (text: string, successTitle: string) => {
     if (!text) return false;
@@ -62,30 +56,6 @@ const ShareFavModal = ({ isOpen, onOpenChange, title, shareLink, rawLink, descri
 
   const handleOpen = () => {
     if (shareLink) void window.electron.openExternal(shareLink);
-  };
-
-  const handleJoinQqGroup = async () => {
-    if (!qqGroupTarget) {
-      addToast({
-        title: "尚未配置 QQ 群",
-        description: "请先在 设置 → 社区 填写 QQ 群号或加群链接",
-        color: "warning",
-      });
-      onOpenChange(false);
-      navigate("/settings");
-      return;
-    }
-    const result = await openQqGroup(qqGroup);
-    if (!result) {
-      addToast({ title: "无法打开 QQ 群链接，请检查 QQ 是否已安装", color: "danger" });
-      return;
-    }
-    if (result.status === "downloading") {
-      addToast({
-        title: result.message || "未检测到 QQ 客户端，正在自动下载官方安装包",
-        color: "primary",
-      });
-    }
   };
 
   const isPlaylist = sourceLabel === "BBPlayer 共享歌单";
@@ -124,7 +94,7 @@ const ShareFavModal = ({ isOpen, onOpenChange, title, shareLink, rawLink, descri
 
           <p className="text-foreground-400 flex items-start gap-1.5 text-xs leading-relaxed">
             <RiLink size={14} className="mt-0.5 shrink-0" />
-            <span>对方打开此链接后会直接唤起 Biu 客户端自动添加收藏；未安装客户端时会自动跳转到下载页面。</span>
+            <span>对方打开此链接后会直接唤起 Biu 客户端确认导入；未安装客户端时会自动跳转到下载页面。</span>
           </p>
 
           <div className="grid grid-cols-2 gap-2">
@@ -158,15 +128,6 @@ const ShareFavModal = ({ isOpen, onOpenChange, title, shareLink, rawLink, descri
                 复制原始链接
               </Button>
             ) : null}
-            <Button
-              size="sm"
-              variant="flat"
-              color="primary"
-              startContent={<RiChatSmile2Line size={16} />}
-              onPress={handleJoinQqGroup}
-            >
-              加入 QQ 群聊
-            </Button>
           </div>
         </ModalBody>
         <ModalFooter>

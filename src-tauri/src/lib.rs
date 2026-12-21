@@ -105,7 +105,6 @@ pub fn run() {
             commands::player::player_status,
             commands::player::audio_stream_url,
             commands::player::fetch_audio,
-            commands::qq::qq_join_group,
             commands::store::store_get,
             commands::store::store_set,
             commands::store::store_clear,

@@ -11,7 +11,6 @@ import {
   type DropdownItemProps,
 } from "@heroui/react";
 import {
-  RiChatSmile2Line,
   RiExternalLinkLine,
   RiFeedbackLine,
   RiLoginCircleLine,
@@ -24,7 +23,6 @@ import { twMerge } from "tailwind-merge";
 
 import nofaceImg from "@/assets/images/noface.jpg";
 import { glassMenuClassName } from "@/common/constants/glass";
-import { openQqGroup, parseQqGroupTarget } from "@/common/utils/qq";
 import { postPassportLoginExit } from "@/service/passport-login-exit";
 import { useBBPTokenStore } from "@/store/bbp-token";
 import { useFavoritesStore } from "@/store/favorite";
@@ -47,8 +45,6 @@ const UserCard = ({ onDropdownOpenChange }: UserCardProps) => {
   const clearToken = useToken(s => s.clear);
   const navigate = useNavigate();
   const updateSettings = useSettings(s => s.update);
-  const qqGroup = useSettings(s => s.qqGroup);
-  const qqGroupTarget = parseQqGroupTarget(qqGroup);
 
   const { isOpen: isLoginModalOpen, onOpen: openLoginModal, onOpenChange: onLoginModalOpenChange } = useDisclosure();
 
@@ -137,31 +133,6 @@ const UserCard = ({ onDropdownOpenChange }: UserCardProps) => {
           addToast({
             title: "刷新数据失败",
             color: "danger",
-          });
-        }
-      },
-    },
-    {
-      key: "qq-group",
-      label: "加入 QQ 群聊",
-      startContent: <RiChatSmile2Line size={18} />,
-      onPress: async () => {
-        if (!qqGroupTarget) {
-          addToast({
-            title: "尚未配置 QQ 群",
-            description: "请先在 设置 → 社区 填写 QQ 群号或加群链接",
-            color: "warning",
-          });
-          navigate("/settings");
-          return;
-        }
-        const result = await openQqGroup(qqGroup);
-        if (!result) {
-          addToast({ title: "无法打开 QQ 群链接，请检查 QQ 是否已安装", color: "danger" });
-        } else if (result.status === "downloading") {
-          addToast({
-            title: result.message || "未检测到 QQ 客户端，正在自动下载官方安装包",
-            color: "primary",
           });
         }
       },
