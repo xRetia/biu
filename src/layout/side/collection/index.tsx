@@ -36,7 +36,6 @@ import { type ContextMenuItem } from "@/components/context-menu";
 import MenuGroup from "@/components/menu/menu-group";
 import ShareFavModal from "@/components/share-fav-modal";
 import SortableMenuItem from "@/layout/side/collection/sortable-menu-item";
-import { postFavFolderDel } from "@/service/fav-folder-del";
 import { postFavFolderUnfav } from "@/service/fav-folder-unfav";
 import { getUserVideoArchivesList } from "@/service/user-video-archives-list";
 import { useBBPPlaylistStore } from "@/store/bbp-playlist";
@@ -120,7 +119,13 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
       { key: "share", label: "分享收藏夹", icon: <RiShareLine size={18} /> },
       { key: "edit", label: "修改", icon: <RiEdit2Line size={18} /> },
       { key: "hide", label: "隐藏", icon: <RiEyeOffLine size={18} /> },
-      { key: "delete", label: "删除", icon: <RiDeleteBinLine size={18} />, color: "danger", className: "text-danger" },
+      {
+        key: "delete",
+        label: "从侧边栏移除",
+        icon: <RiDeleteBinLine size={18} />,
+        color: "danger",
+        className: "text-danger",
+      },
     ],
     [],
   );
@@ -363,28 +368,33 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
 
   const handleDeleteFavorite = useCallback(
     (favorite: FavoriteItem) => {
+      if (favorite.source === "bilibili") {
+        onOpenConfirmModal({
+          title: favorite.title ? `从侧边栏移除「${favorite.title}」？` : "从侧边栏移除该收藏夹？",
+          description: "只会从 Biu 侧边栏隐藏，不会删除你在 B 站的收藏夹。",
+          confirmText: "移除",
+          type: "warning",
+          onConfirm: async () => {
+            const key = getItemKey(favorite);
+            updateSettings({ hiddenMenuKeys: Array.from(new Set([...hiddenMenuKeys, key])) });
+            rmCreatedFavorite(key);
+            addToast({ title: "已从侧边栏移除，未删除 B 站收藏夹", color: "success" });
+            return true;
+          },
+        });
+        return;
+      }
+
       onOpenConfirmModal({
-        title: favorite.title ? `确认删除「${favorite.title}」吗？` : "确认删除该收藏夹吗？",
+        title: favorite.title ? `确认删除「${favorite.title}」吗？` : "确认删除该歌单吗？",
         type: "danger",
         onConfirm: async () => {
           try {
-            if (favorite.source === "bbplayer" && favorite.bbpId) {
-              await useBBPPlaylistStore.getState().deletePlaylist(favorite.bbpId);
-              rmCreatedFavorite(getItemKey(favorite));
-              addToast({ title: "删除成功", color: "success" });
-              return true;
-            }
-
-            const res = await postFavFolderDel({ media_ids: String(favorite.id) });
-
-            if (res.code === 0 && res.data === 0) {
-              rmCreatedFavorite(getItemKey(favorite));
-              addToast({ title: "删除成功", color: "success" });
-              return true;
-            }
-
-            addToast({ title: res.message || "删除失败", color: "danger" });
-            return false;
+            if (!favorite.bbpId) return false;
+            await useBBPPlaylistStore.getState().deletePlaylist(favorite.bbpId);
+            rmCreatedFavorite(getItemKey(favorite));
+            addToast({ title: "删除成功", color: "success" });
+            return true;
           } catch {
             addToast({ title: "删除失败", color: "danger" });
             return false;
@@ -392,7 +402,7 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
         },
       });
     },
-    [onOpenConfirmModal, rmCreatedFavorite],
+    [hiddenMenuKeys, onOpenConfirmModal, rmCreatedFavorite, updateSettings],
   );
 
   const handleUnfavoriteFavorite = useCallback(
