@@ -8,7 +8,7 @@ import {
   parseBiuLink,
   parseFavFolderLink,
 } from "@/common/utils/fav-link";
-import { buildQqShareUrl, parseQqGroupTarget } from "@/common/utils/qq";
+import { parseQqGroupTarget } from "@/common/utils/qq";
 
 describe("parseFavFolderLink", () => {
   test("解析 B 站空间收藏夹链接，用 mid 尾号补全完整 mlid", () => {
@@ -106,7 +106,7 @@ describe("Biu 分享页链接与深链", () => {
   });
 });
 
-describe("QQ 群与分享", () => {
+describe("QQ 群", () => {
   test("群号生成 QQ 客户端加群 Scheme", () => {
     const target = parseQqGroupTarget("123456789");
     expect(target?.kind).toBe("number");
@@ -123,17 +123,5 @@ describe("QQ 群与分享", () => {
   test("空值或非法内容返回 null", () => {
     expect(parseQqGroupTarget("")).toBeNull();
     expect(parseQqGroupTarget("abc")).toBeNull();
-  });
-
-  test("生成 QQ 分享页地址", () => {
-    const url = buildQqShareUrl({
-      url: "https://space.bilibili.com/5/favlist?fid=793774",
-      title: "力酱和柚酱",
-      description: "desc",
-      image: "https://i0.hdslb.com/cover.jpg",
-    });
-    expect(url).toContain("connect.qq.com/widget/shareqq/index.html");
-    expect(url).toContain(encodeURIComponent("https://space.bilibili.com/5/favlist?fid=793774"));
-    expect(url).toContain(encodeURIComponent("力酱和柚酱"));
   });
 });

@@ -31,29 +31,6 @@ export function parseQqGroupTarget(input?: string): QqGroupTarget | null {
   return null;
 }
 
-/** 生成 QQ 官方分享页地址，用于把收藏夹链接分享给 QQ 好友或群 */
-export function buildQqShareUrl({
-  url,
-  title,
-  description,
-  image,
-}: {
-  url: string;
-  title?: string;
-  description?: string;
-  image?: string;
-}): string {
-  const params = new URLSearchParams({
-    url,
-    title: title ?? "",
-    desc: description ?? "",
-    summary: description ?? "",
-    pics: image ?? "",
-    source: "Biu",
-  });
-  return `https://connect.qq.com/widget/shareqq/index.html?${params.toString()}`;
-}
-
 /** 打开 QQ 群聊：已安装 QQ 直接唤起，未安装时由 Rust 侧自动下载并启动官方安装包 */
 export async function openQqGroup(input?: string): Promise<QqJoinResult | null> {
   const target = parseQqGroupTarget(input);

@@ -383,7 +383,9 @@ export const SystemSettingsTab = ({
       <div className="flex w-full items-center justify-between">
         <div className="mr-6 space-y-1">
           <div className="text-medium font-medium">QQ 群</div>
-          <div className="text-sm text-zinc-500">填写群号或加群链接，用于“加入 QQ 群聊”和分享到 QQ</div>
+          <div className="text-sm text-zinc-500">
+            填写群号或加群链接，用户菜单和分享弹窗中的“加入 QQ 群聊”会直接唤起 QQ
+          </div>
         </div>
         <div className="w-[360px]">
           <Controller
