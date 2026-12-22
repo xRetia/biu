@@ -502,15 +502,36 @@
         var type = params.get("type");
         var id = (params.get("id") || "").trim();
         var title = (params.get("title") || "").trim();
+        var host = (params.get("host") || "").trim();
+        var port = (params.get("port") || "").trim();
+        var room = (params.get("room") || "").trim();
+        var password = params.get("password") || "";
+        var isRoom = type === "room";
 
-        var validId =
-          type === "fav"
-            ? /^[1-9]\d{0,14}$/.test(id)
-            : type === "bbp"
-              ? /^[A-Za-z0-9_-]{1,64}$/.test(id)
-              : false;
+        var validId = false;
+        var deepLink = "";
+        if (isRoom) {
+          var portNumber = Number(port);
+          var validHost = /^[A-Za-z0-9._:-]{1,128}$/.test(host);
+          var validPort = /^\d{1,5}$/.test(port) && portNumber >= 1 && portNumber <= 65535;
+          var validRoom = room.length >= 1 && room.length <= 35 && !/[\u0000-\u001f\u007f]/.test(room);
+          var validPassword = password.length <= 64;
+          validId = validHost && validPort && validRoom && validPassword;
+          if (validId) {
+            var roomParams = new URLSearchParams({ host: host, port: String(portNumber), room: room });
+            if (password) roomParams.set("password", password);
+            deepLink = "biu://room?" + roomParams.toString();
+          }
+        } else {
+          validId =
+            type === "fav"
+              ? /^[1-9]\d{0,14}$/.test(id)
+              : type === "bbp"
+                ? /^[A-Za-z0-9_-]{1,64}$/.test(id)
+                : false;
+          deepLink = validId ? "biu://add?type=" + type + "&id=" + encodeURIComponent(id) : "";
+        }
         var valid = validId;
-        var deepLink = valid ? "biu://add?type=" + type + "&id=" + encodeURIComponent(id) : "";
 
         var typeBadge = document.getElementById("typeBadge");
         var typeBadgeText = typeBadge.querySelector("span");
@@ -552,7 +573,7 @@
           eyebrow.textContent = "分享链接无效";
           heading.textContent = "无法识别这个分享链接";
           typeBadgeText.textContent = "Biu 分享";
-          statusEl.textContent = "链接缺少有效的收藏夹或歌单信息，请让分享者重新复制链接。";
+          statusEl.textContent = "链接缺少有效的收藏夹、歌单或房间信息，请让分享者重新复制链接。";
           hint.textContent = "也可以直接下载 Biu 客户端，安装后在软件内粘贴原始链接添加。";
           openBtn.disabled = true;
           openBtnLabel.textContent = "链接无效";
@@ -566,8 +587,9 @@
           clearTimers();
           hideCountdown();
           eyebrow.textContent = "已尝试打开 Biu";
-          statusEl.textContent =
-            type === "fav"
+          statusEl.textContent = isRoom
+            ? "Biu 客户端已启动，在弹出的窗口中确认后即可加入房间。"
+            : type === "fav"
               ? "Biu 客户端已启动，在弹出的窗口中确认后即可添加到收藏。"
               : "Biu 客户端已启动，在弹出的窗口中确认后即可订阅歌单。";
           hint.textContent = "如果客户端没有弹出导入窗口，可能是旧版本，请下载最新版 Biu 再试。";
@@ -609,8 +631,9 @@
           detecting = true;
           opened = false;
           eyebrow.textContent = "正在尝试打开 Biu 客户端";
-          statusEl.textContent =
-            type === "fav"
+          statusEl.textContent = isRoom
+            ? "打开后确认即可加入一起听房间。"
+            : type === "fav"
               ? "打开后确认即可将收藏夹添加到你的收藏。"
               : "打开后确认即可订阅该歌单。";
           hint.textContent = "";
@@ -650,9 +673,16 @@
           return;
         }
 
-        typeBadgeText.textContent = type === "fav" ? "B 站收藏夹" : "BBPlayer 歌单";
-        heading.textContent = title ? title.slice(0, 80) : type === "fav" ? "B 站收藏夹" : "BBPlayer 歌单";
-        document.title = (title ? title.slice(0, 40) + " · " : "") + "打开 Biu";
+        typeBadgeText.textContent = isRoom ? "一起听房间" : type === "fav" ? "B 站收藏夹" : "BBPlayer 歌单";
+        heading.textContent = isRoom
+          ? room.slice(0, 80) || "一起听房间"
+          : title
+            ? title.slice(0, 80)
+            : type === "fav"
+              ? "B 站收藏夹"
+              : "BBPlayer 歌单";
+        document.title =
+          (isRoom ? (room ? room.slice(0, 40) + " · " : "") : title ? title.slice(0, 40) + " · " : "") + "打开 Biu";
         downloadBtn.href = DOWNLOAD_URL;
 
         window.setTimeout(launchClient, 400);
