@@ -9,6 +9,8 @@ import {
   ModalContent,
   ModalHeader,
   ScrollShadow,
+  Select,
+  SelectItem,
   addToast,
 } from "@heroui/react";
 import { RiFileTextLine, RiGroupLine, RiLogoutBoxLine, RiSendPlaneLine, RiShareLine } from "@remixicon/react";
@@ -33,6 +35,51 @@ import { useUser } from "@/store/user";
 interface Props {
   isOpen: boolean;
   onOpenChange: (isOpen: boolean) => void;
+}
+
+type ServerChoice = "biu" | "sakura" | "official" | "custom";
+
+const BIU_SERVER_HOST = "wss://biumusic.xyz";
+const SAKURA_SERVER_HOST = "frp-art.com";
+const SAKURA_SERVER_PORT = "43733";
+const OFFICIAL_SERVER_HOST = "syncplay.pl";
+const OFFICIAL_SERVER_PORTS = [8995, 8996, 8997, 8998, 8999];
+const BIU_SERVER_PORT = "443";
+const CUSTOM_SERVER_STORAGE_KEY = "syncplay-custom-server";
+
+interface CustomServer {
+  host: string;
+  port: string;
+}
+
+function readCustomServer(): CustomServer | undefined {
+  try {
+    const raw = localStorage.getItem(CUSTOM_SERVER_STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as CustomServer;
+    if (parsed && typeof parsed.host === "string" && parsed.host.trim()) {
+      return { host: parsed.host, port: String(parsed.port ?? "8999") };
+    }
+  } catch {
+    // 存储不可用时忽略
+  }
+  return undefined;
+}
+
+function saveCustomServer(host: string, port: string) {
+  try {
+    localStorage.setItem(CUSTOM_SERVER_STORAGE_KEY, JSON.stringify({ host: host.trim(), port }));
+  } catch {
+    // 存储不可用时忽略
+  }
+}
+
+function detectServerChoice(host: string, port: number): ServerChoice {
+  const trimmed = host.trim();
+  if (trimmed === BIU_SERVER_HOST) return "biu";
+  if (trimmed === SAKURA_SERVER_HOST && String(port) === SAKURA_SERVER_PORT) return "sakura";
+  if (trimmed === OFFICIAL_SERVER_HOST && OFFICIAL_SERVER_PORTS.includes(port)) return "official";
+  return "custom";
 }
 
 const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
@@ -62,6 +109,7 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
 
   const [host, setHost] = useState(serverHost);
   const [port, setPort] = useState(String(serverPort));
+  const [serverChoice, setServerChoice] = useState<ServerChoice>(() => detectServerChoice(serverHost, serverPort));
   const [name, setName] = useState(defaultName);
   const [roomName, setRoomName] = useState(room);
   const [roomPassword, setRoomPassword] = useState(password);
@@ -75,6 +123,7 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
 
   useEffect(() => {
     if (!isOpen) return;
+    setServerChoice(detectServerChoice(serverHost, serverPort));
     setHost(serverHost);
     setPort(String(serverPort));
     setName(defaultName);
@@ -84,12 +133,46 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
   // 通过分享链接打开时填入房间信息，等待用户确认后加入
   useEffect(() => {
     if (!isOpen || !syncplayInvite) return;
+    setServerChoice(detectServerChoice(syncplayInvite.host, syncplayInvite.port));
     setHost(syncplayInvite.host);
     setPort(String(syncplayInvite.port));
     setRoomName(syncplayInvite.room);
     setRoomPassword(syncplayInvite.password ?? "");
     useModalStore.getState().consumeSyncplayInvite();
   }, [isOpen, syncplayInvite]);
+
+  const handleServerChoiceChange = (choice: ServerChoice) => {
+    setServerChoice(choice);
+    if (choice === "biu") {
+      setHost(BIU_SERVER_HOST);
+      setPort(BIU_SERVER_PORT);
+      return;
+    }
+    if (choice === "sakura") {
+      setHost(SAKURA_SERVER_HOST);
+      setPort(SAKURA_SERVER_PORT);
+      return;
+    }
+    if (choice === "official") {
+      setHost(OFFICIAL_SERVER_HOST);
+      setPort(prev => (OFFICIAL_SERVER_PORTS.includes(Number(prev)) ? prev : "8999"));
+      return;
+    }
+    const trimmed = host.trim();
+    if (trimmed === BIU_SERVER_HOST || trimmed === SAKURA_SERVER_HOST || trimmed === OFFICIAL_SERVER_HOST) {
+      setHost("");
+    }
+    const saved = readCustomServer();
+    if (saved) {
+      setHost(saved.host);
+      setPort(saved.port);
+      return;
+    }
+    setPort(prev => {
+      const value = Number(prev);
+      return Number.isInteger(value) && value >= 1 && value <= 65535 ? prev : "8999";
+    });
+  };
 
   useEffect(() => {
     if (!isOpen || !connected) return;
@@ -102,15 +185,18 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
   }, [chat, connected]);
 
   const handleJoin = async () => {
-    const parsedPort = Number(port);
-    if (!Number.isInteger(parsedPort) || parsedPort <= 0 || parsedPort > 65535) {
+    const trimmedHost = host.trim();
+    const isWs = /^(wss?|https?):\/\//i.test(trimmedHost);
+    const parsedPort = isWs ? 443 : Number(port);
+    if (!isWs && (!Number.isInteger(parsedPort) || parsedPort <= 0 || parsedPort > 65535)) {
       addToast({ title: "端口不合法", color: "danger" });
       return;
     }
+    if (serverChoice === "custom") saveCustomServer(trimmedHost, String(parsedPort));
     setJoining(true);
     try {
       await joinSyncplayRoom({
-        serverHost: host,
+        serverHost: trimmedHost,
         serverPort: parsedPort,
         username: name,
         room: roomName,
@@ -190,29 +276,92 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
             {!showRoom ? (
               <div className="flex flex-col gap-3">
                 <p className="text-foreground-500 text-sm">
-                  每个成员各自从 B 站取流并在本地播放，房间只同步队列与播放进度。默认连接 Syncplay 官方公共服务器
-                  syncplay.pl:8999，也可以填自建服务器。公共实例可尝试 8995-8999
-                  端口（所有人需使用同一端口）；公共服务器 可能不稳定，自建 Syncplay 服务器更可靠。
+                  每个成员各自从 B 站取流并在本地播放，房间只同步队列与播放进度。
                 </p>
                 <div className="flex gap-2">
+                  <Select
+                    label="服务器"
+                    labelPlacement="outside"
+                    className="flex-1"
+                    disallowEmptySelection
+                    selectionMode="single"
+                    selectedKeys={new Set([serverChoice])}
+                    onSelectionChange={keys => {
+                      if (keys === "all") return;
+                      const selected = Array.from(keys)[0] as ServerChoice | undefined;
+                      if (selected) handleServerChoiceChange(selected);
+                    }}
+                    isDisabled={joining || status === "connecting"}
+                    listboxProps={{ color: "primary" }}
+                  >
+                    <SelectItem key="biu" textValue={BIU_SERVER_HOST}>
+                      {`${BIU_SERVER_HOST}（官方）`}
+                    </SelectItem>
+                    <SelectItem key="sakura" textValue={SAKURA_SERVER_HOST}>
+                      {`${SAKURA_SERVER_HOST}:${SAKURA_SERVER_PORT}（备用线路）`}
+                    </SelectItem>
+                    <SelectItem key="official" textValue={OFFICIAL_SERVER_HOST}>
+                      Syncplay免费服务器
+                    </SelectItem>
+                    <SelectItem key="custom" textValue="自定义服务器">
+                      自定义服务器
+                    </SelectItem>
+                  </Select>
+                  {serverChoice === "custom" ? (
+                    <Input
+                      label="端口"
+                      labelPlacement="outside"
+                      value={port}
+                      onValueChange={setPort}
+                      placeholder="8999"
+                      className="w-28"
+                      isDisabled={joining || status === "connecting"}
+                    />
+                  ) : serverChoice === "biu" || serverChoice === "sakura" ? (
+                    <Select
+                      label="端口"
+                      labelPlacement="outside"
+                      className="w-28"
+                      disallowEmptySelection
+                      selectedKeys={new Set([serverChoice === "biu" ? BIU_SERVER_PORT : SAKURA_SERVER_PORT])}
+                      isDisabled={joining || status === "connecting"}
+                      listboxProps={{ color: "primary" }}
+                    >
+                      <SelectItem key={serverChoice === "biu" ? BIU_SERVER_PORT : SAKURA_SERVER_PORT}>
+                        {serverChoice === "biu" ? BIU_SERVER_PORT : SAKURA_SERVER_PORT}
+                      </SelectItem>
+                    </Select>
+                  ) : (
+                    <Select
+                      label="端口"
+                      labelPlacement="outside"
+                      className="w-28"
+                      disallowEmptySelection
+                      selectedKeys={new Set([OFFICIAL_SERVER_PORTS.includes(Number(port)) ? port : "8999"])}
+                      onSelectionChange={keys => {
+                        if (keys === "all") return;
+                        const selected = Array.from(keys)[0];
+                        if (selected !== undefined) setPort(String(selected));
+                      }}
+                      isDisabled={joining || status === "connecting"}
+                      listboxProps={{ color: "primary" }}
+                    >
+                      {OFFICIAL_SERVER_PORTS.map(p => (
+                        <SelectItem key={String(p)}>{String(p)}</SelectItem>
+                      ))}
+                    </Select>
+                  )}
+                </div>
+                {serverChoice === "custom" && (
                   <Input
-                    label="服务器地址"
+                    label="自定义服务器地址"
                     labelPlacement="outside"
                     value={host}
                     onValueChange={setHost}
-                    placeholder="syncplay.pl"
+                    placeholder="域名、IP 或 wss://example.com"
                     isDisabled={joining || status === "connecting"}
                   />
-                  <Input
-                    label="端口"
-                    labelPlacement="outside"
-                    value={port}
-                    onValueChange={setPort}
-                    placeholder="8999"
-                    className="w-28"
-                    isDisabled={joining || status === "connecting"}
-                  />
-                </div>
+                )}
                 <div className="flex gap-2">
                   <Input
                     label="昵称"

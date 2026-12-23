@@ -8,12 +8,13 @@ export interface SyncplayRoomInvite {
 }
 
 const INVITE_HOST_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+const INVITE_WS_HOST_PATTERN = /^wss?:\/\/[A-Za-z0-9._:[\]]{1,128}$/i;
 const INVITE_PORT_PATTERN = /^\d{1,5}$/;
 const ROOM_MAX_LENGTH = 35;
 const PASSWORD_MAX_LENGTH = 64;
 
 function isValidHost(host: string) {
-  return INVITE_HOST_PATTERN.test(host);
+  return INVITE_HOST_PATTERN.test(host) || INVITE_WS_HOST_PATTERN.test(host);
 }
 
 function hasControlChar(value: string) {
@@ -71,9 +72,14 @@ export function parseSyncplayInvite(input: string): SyncplayRoomInvite | null {
   const portValue = (url.searchParams.get("port") || "").trim();
   const room = (url.searchParams.get("room") || "").trim();
   const password = url.searchParams.get("password") || "";
-  if (!isValidHost(host) || !INVITE_PORT_PATTERN.test(portValue)) return null;
-  const port = Number(portValue);
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  if (!isValidHost(host)) return null;
+  const isWsHost = /^wss?:\/\//i.test(host);
+  let port = 443;
+  if (!isWsHost) {
+    if (!INVITE_PORT_PATTERN.test(portValue)) return null;
+    port = Number(portValue);
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  }
   if (!isValidRoom(room)) return null;
   if (password.length > PASSWORD_MAX_LENGTH) return null;
 

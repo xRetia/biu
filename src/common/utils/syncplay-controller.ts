@@ -38,6 +38,9 @@ import {
   type RoomControlState,
   type SongRequestPolicy,
 } from "@/common/utils/syncplay-room-control";
+import { formatUrlProtocol } from "@/common/utils/url";
+import { getAudioSongInfo } from "@/service/audio-song-info";
+import { getWebInterfaceView } from "@/service/web-interface-view";
 import { useBBPTokenStore } from "@/store/bbp-token";
 import { audio, isSame, usePlayList, type PlayData, type PlayItem } from "@/store/play-list";
 import { persistSyncplayConnection, useSyncplayStore } from "@/store/syncplay";
@@ -57,13 +60,28 @@ const SEEK_THRESHOLD = 1;
 const PREPARE_POLL_INTERVAL = 120;
 const PREPARE_POLL_LIMIT = 80;
 /** 自动重连退避：最长 12 秒，避免掉线后等太久才恢复 */
-const RECONNECT_DELAYS = [1000, 2000, 3000, 5000, 8000, 12000];
+const RECONNECT_DELAYS = [500, 1000, 2000, 4000, 8000, 12000];
 /** 重连后等待房主上报真实位置的时间窗，期间不做强制对齐，避免把本地正在播的歌拉回旧位置 */
 const RECONNECT_ALIGN_WINDOW = 2500;
 
 let protocol: SyncplayProtocolClient | undefined;
 let unlistenMessage: (() => void) | undefined;
 let unlistenClosed: (() => void) | undefined;
+/** WebSocket 传输（ws:// / wss:// 地址）：前端直接建连，不经过 Rust TCP 传输 */
+let wsSocket: WebSocket | undefined;
+let transportMode: "tcp" | "ws" = "tcp";
+
+function isWebSocketHost(host: string) {
+  return /^(wss?|https?):\/\//i.test(host.trim());
+}
+
+function resolveWebSocketUrl(host: string) {
+  const trimmed = host.trim();
+  if (/^wss?:\/\//i.test(trimmed)) return trimmed;
+  if (/^https:\/\//i.test(trimmed)) return `wss://${trimmed.slice("https://".length)}`;
+  if (/^http:\/\//i.test(trimmed)) return `ws://${trimmed.slice("http://".length)}`;
+  return trimmed;
+}
 let reconcileTimer: ReturnType<typeof setInterval> | undefined;
 let reconnectAttempts = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -79,6 +97,12 @@ let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 let suppressClosedUntil = 0;
 let connectionSeq = 0;
 let reconnectAlignUntil = 0;
+/** 最近一次发布房间队列的签名，避免各端收到房主状态后重复广播同一份队列形成风暴 */
+let lastPublishedRoomSignature = "";
+/** 最近一次响应成员 query 广播房主状态的时间（节流） */
+let lastHostBroadcastAt = 0;
+/** 重连后补发房间队列的定时器 */
+let republishTimer: ReturnType<typeof setTimeout> | undefined;
 /** 是否已收到服务端 List 成员列表（未收到时成员顺序不可靠，不能据此选举房主） */
 let listSynced = false;
 /** 当前房主声明的毫秒时间戳：并发自封时先声明者优先，房主不再被后来者抢走 */
@@ -151,7 +175,131 @@ function findPlayDataByTrack(track: SyncplayTrack): PlayData | undefined {
   return list.find(item => playDataMatchesTrack(item, track));
 }
 
+interface RoomTrackMeta {
+  cover?: string;
+  ownerName?: string;
+  ownerMid?: number;
+  duration?: number;
+}
+
+/** 一起听队列只带曲目 ID，封面/作者信息按 ID 惰性补全并缓存，避免每次队列变化都重复请求 */
+const trackMetaCache = new Map<string, RoomTrackMeta>();
+const trackMetaPending = new Set<string>();
+const trackMetaFailedAt = new Map<string, number>();
+const trackMetaQueue: Array<{ key: string; track: SyncplayTrack }> = [];
+const TRACK_META_CONCURRENCY = 2;
+const TRACK_META_RETRY_MS = 30000;
+const TRACK_META_CACHE_LIMIT = 600;
+let trackMetaRunning = 0;
+
+function trackMetaKey(track: SyncplayTrack) {
+  return track.type === "mv" ? `mv:${track.bvid}:${track.pageIndex ?? 1}` : `audio:${track.sid}`;
+}
+
+async function fetchTrackMeta(track: SyncplayTrack): Promise<RoomTrackMeta | undefined> {
+  if (track.type === "mv" && track.bvid) {
+    const res = await getWebInterfaceView({ bvid: track.bvid });
+    const data = res?.data;
+    if (!data) return undefined;
+    const page = data.pages?.find(entry => entry.page === (track.pageIndex ?? 1));
+    const cover = formatUrlProtocol(page?.first_frame || data.pic || "");
+    return {
+      cover: cover || undefined,
+      ownerName: data.owner?.name,
+      ownerMid: data.owner?.mid,
+      duration: page?.duration ?? data.duration,
+    };
+  }
+  if (track.type === "audio" && track.sid) {
+    const res = await getAudioSongInfo({ sid: track.sid });
+    const data = res?.data;
+    if (!data) return undefined;
+    const cover = formatUrlProtocol(data.cover || "");
+    return {
+      cover: cover || undefined,
+      ownerName: data.author || data.uname,
+      ownerMid: data.uid,
+      duration: data.duration,
+    };
+  }
+  return undefined;
+}
+
+function applyTrackMeta(track: SyncplayTrack, meta: RoomTrackMeta) {
+  withSyncplayBypass(() => {
+    usePlayList.setState(state => {
+      for (const item of state.list) {
+        if (!playDataMatchesTrack(item, track)) continue;
+        if (!item.cover && meta.cover) item.cover = meta.cover;
+        if (!item.pageCover && meta.cover && item.type === "mv") item.pageCover = meta.cover;
+        if (!item.ownerName && meta.ownerName) item.ownerName = meta.ownerName;
+        if (!item.ownerMid && meta.ownerMid) item.ownerMid = meta.ownerMid;
+        if (!item.duration && meta.duration) item.duration = meta.duration;
+      }
+    });
+  });
+}
+
+function pumpTrackMetaQueue() {
+  while (trackMetaRunning < TRACK_META_CONCURRENCY && trackMetaQueue.length) {
+    const job = trackMetaQueue.shift()!;
+    trackMetaRunning += 1;
+    void fetchTrackMeta(job.track)
+      .then(meta => {
+        if (!meta) {
+          trackMetaFailedAt.set(job.key, Date.now());
+          return;
+        }
+        trackMetaCache.set(job.key, meta);
+        if (trackMetaCache.size > TRACK_META_CACHE_LIMIT) {
+          const oldest = trackMetaCache.keys().next().value;
+          if (oldest !== undefined) trackMetaCache.delete(oldest);
+        }
+        applyTrackMeta(job.track, meta);
+      })
+      .catch(() => {
+        trackMetaFailedAt.set(job.key, Date.now());
+      })
+      .finally(() => {
+        trackMetaRunning -= 1;
+        trackMetaPending.delete(job.key);
+        setTimeout(pumpTrackMetaQueue, 120);
+      });
+  }
+}
+
+/** 为缺失封面/作者的房间曲目排队补全元数据（只在本地列表里存在该曲目时更新） */
+function ensureTrackMeta(track: SyncplayTrack) {
+  if (track.type === "mv" && !track.bvid) return;
+  if (track.type === "audio" && !track.sid) return;
+  const key = trackMetaKey(track);
+  const cached = trackMetaCache.get(key);
+  if (cached) {
+    applyTrackMeta(track, cached);
+    return;
+  }
+  if (trackMetaPending.has(key)) return;
+  const failedAt = trackMetaFailedAt.get(key);
+  if (failedAt && Date.now() - failedAt < TRACK_META_RETRY_MS) return;
+  trackMetaPending.add(key);
+  trackMetaQueue.push({ key, track });
+  pumpTrackMetaQueue();
+}
+
+/** 把房间队列里所有缺失封面的曲目排进补全队列 */
+function hydrateRoomTrackMeta(tracks: string[]) {
+  const list = usePlayList.getState().list;
+  for (const file of tracks) {
+    const payload = decodeSyncplayFile(file);
+    if (!payload) continue;
+    const target = list.find(item => playDataMatchesTrack(item, payload));
+    if (target && target.cover && target.ownerName) continue;
+    ensureTrackMeta(payload);
+  }
+}
+
 function toPlayItem(track: SyncplayTrack): PlayItem {
+  const meta = trackMetaCache.get(trackMetaKey(track));
   return {
     type: track.type,
     bvid: track.bvid,
@@ -159,9 +307,10 @@ function toPlayItem(track: SyncplayTrack): PlayItem {
     title: track.title,
     pageIndex: track.pageIndex,
     cid: track.cid,
-    duration: track.duration,
-    cover: track.cover,
-    ownerName: track.ownerName,
+    duration: track.duration || meta?.duration,
+    cover: track.cover ?? meta?.cover,
+    ownerName: track.ownerName ?? meta?.ownerName,
+    ownerMid: meta?.ownerMid,
   };
 }
 
@@ -252,9 +401,43 @@ function composeRoomPlaylist(tracks: string[], stateOverride?: RoomControlState)
   return result;
 }
 
-function sendRoomTracks(tracks: string[], stateOverride?: RoomControlState) {
+function roomPublishSignature(tracks: string[], state: RoomControlState) {
+  const store = useSyncplayStore.getState();
+  const ownFace = store.avatars[store.username] ?? "";
+  return [
+    state.host ?? "",
+    state.admins.join(","),
+    state.policy,
+    state.playMode ?? "",
+    state.rate ?? "",
+    ownFace,
+    tracks.length,
+    ...tracks,
+  ].join("\u0001");
+}
+
+function sendRoomTracks(tracks: string[], stateOverride?: RoomControlState, force = false) {
   if (!protocol?.isLogged) return;
+  const state = stateOverride ?? roomControlState();
+  const signature = roomPublishSignature(tracks, state);
+  if (!force && signature === lastPublishedRoomSignature) return;
+  lastPublishedRoomSignature = signature;
   protocol.sendPlaylist(composeRoomPlaylist(tracks, stateOverride));
+}
+
+/** 房主状态额外走一条 Chat 控制消息：共享队列条目偶尔被公共服务器丢失时兜底 */
+function broadcastRoomStateChat(state: RoomControlState = roomControlState()) {
+  if (!protocol?.isLogged || !state.host) return;
+  const text = encodeRoomControl({
+    type: "state",
+    host: state.host,
+    admins: state.admins,
+    policy: state.policy,
+    playMode: state.playMode,
+    rate: state.rate,
+    claimAt: state.claimAt,
+  });
+  if (text.length <= 150) protocol.sendChat(text);
 }
 
 /** 把当前登录账号的头像登记到房间资料里（B 站优先，其次 BBPlayer） */
@@ -270,8 +453,9 @@ function registerOwnProfile() {
 function publishRoomControl() {
   if (!protocol?.isLogged) return;
   const store = useSyncplayStore.getState();
-  // 没有房主状态时先不发，等房主选举广播时一起带上资料与控制条目
-  if (store.hostName) sendRoomTracks(store.playlist);
+  // 没有房主状态或还没拿到房间队列时先不发：避免用空的本地队列覆盖服务器上已有的房间队列
+  if (!store.hostName || !store.playlist.length) return;
+  sendRoomTracks(store.playlist);
 }
 
 function sendRoomControl(message: RoomControlMessage) {
@@ -280,11 +464,17 @@ function sendRoomControl(message: RoomControlMessage) {
 }
 
 /** 当前房主广播完整房间权限状态 */
-function broadcastHostState() {
+function broadcastHostState(force = false) {
   const store = useSyncplayStore.getState();
   if (!store.hostName || store.hostName !== store.username) return;
-  log.info("[syncplay] broadcastHostState", { host: store.hostName, tracks: store.playlist.length });
-  sendRoomTracks(store.playlist);
+  lastHostBroadcastAt = Date.now();
+  log.info("[syncplay] broadcastHostState", { host: store.hostName, tracks: store.playlist.length, force });
+  sendRoomTracks(store.playlist, undefined, force);
+  broadcastRoomStateChat();
+  // 公共服务器偶发丢消息，稍后再补发一次轻量 Chat 状态
+  setTimeout(() => {
+    if (protocol?.isLogged && selfIsHostAuthority()) broadcastRoomStateChat();
+  }, 900);
 }
 
 /** 判断本地播放列表与房间队列是否指向同一批曲目 */
@@ -352,7 +542,7 @@ function clearListRetryTimers() {
 /** 服务端偶尔不回 List（公共实例常见），主动重试请求成员列表 */
 function scheduleListRequests() {
   clearListRetryTimers();
-  for (const delay of [0, 600, 1500, 3000]) {
+  for (const delay of [0, 200, 600, 1200, 2400]) {
     listRetryTimers.push(
       setTimeout(() => {
         if (!protocol?.isLogged || listSynced) return;
@@ -455,10 +645,10 @@ function evaluateHostElection() {
     electSelfAsHost("membership unknown fallback");
     return;
   }
-  scheduleHostElection(400);
+  scheduleHostElection(150);
 }
 
-function scheduleHostElection(delay = 500) {
+function scheduleHostElection(delay = 150) {
   if (hostElectionTimer) return;
   hostElectionTimer = setTimeout(() => {
     hostElectionTimer = undefined;
@@ -567,7 +757,10 @@ function handleRoomControl(sender: string, message: RoomControlMessage) {
       return;
     }
     case "query":
-      if (isRoomHost(roomControlState(), sender)) broadcastHostState();
+      // 新成员进房后查询房间状态：本端是房主时立即广播完整队列与权限状态（节流防风暴）
+      if (isRoomHost(roomControlState(), selfName()) && Date.now() - lastHostBroadcastAt > 1200) {
+        broadcastHostState(true);
+      }
       return;
     case "transfer":
       if (sender !== store.hostName || !message.target) return;
@@ -619,7 +812,10 @@ function mirrorRoomPlaylist(tracks: string[]) {
     });
   }
   const same = current.length === next.length && current.every((item, index) => item.id === next[index].id);
-  if (same) return;
+  if (same) {
+    hydrateRoomTrackMeta(tracks);
+    return;
+  }
   withSyncplayBypass(() => {
     usePlayList.setState(state => {
       state.list = next;
@@ -627,6 +823,7 @@ function mirrorRoomPlaylist(tracks: string[]) {
       if (state.nextId && !next.some(item => item.id === state.nextId)) state.nextId = undefined;
     });
   });
+  hydrateRoomTrackMeta(tracks);
 }
 
 /** 本地乐观切到房间队列中的某首（不等服务端广播） */
@@ -753,7 +950,7 @@ function confirmPendingLocalControl(room: { position: number; paused: boolean; r
 /** 服务端未回声时重发本端控制，避免公共实例偶发丢消息导致操作不生效 */
 function retryPendingLocalControl() {
   if (!pendingLocalControl || !protocol?.isLogged) return;
-  if (Date.now() - pendingLocalControl.at < 1000) return;
+  if (Date.now() - pendingLocalControl.at < 700) return;
   if (pendingLocalControl.attempts >= 2) {
     pendingLocalControl = undefined;
     return;
@@ -809,7 +1006,7 @@ let lastReportLogAt = 0;
 /** 控制者主动点播前把本地时间线预置为播放时，记录房间原本处于暂停，供后续 syncRoomFromLocal 上报播放状态 */
 let pendingLocalPlay = false;
 /** 成员列表缺失时等待 List 的最长时间，超时后回退为自选房主 */
-const LIST_FALLBACK_DELAY = 2500;
+const LIST_FALLBACK_DELAY = 1200;
 
 /** 服务端广播了新房间状态后，把本地播放器对齐过去（在回复 State 之前调用） */
 function applyRoomState(options?: { allowHost?: boolean }) {
@@ -820,7 +1017,7 @@ function applyRoomState(options?: { allowHost?: boolean }) {
   if (!options?.allowHost && selfIsHostAuthority()) return;
   // 远程切歌加载中由 waitForPrepared 负责对齐，避免用旧音频干扰新曲加载；
   // 本地切歌后音频加载完成前也先不对齐，避免把旧音频位置套到新曲上
-  if (switching || Date.now() - trackChangeAt < 1000) return;
+  if (switching || Date.now() - trackChangeAt < 400) return;
   if (!options?.allowHost && Date.now() < reconnectAlignUntil) return;
   const current = getCurrentRoomFile();
   if (!current) return;
@@ -1040,10 +1237,15 @@ function handleMessage(message: SyncplayIncoming) {
         return;
       }
       if (!selfIsHost) return;
+      // 重连后服务器丢了房间队列：用本地当前队列恢复，不能用进房前的 savedLocalPlaylist 覆盖
+      if (wasReconnect) {
+        republishRoomAfterReconnect();
+        return;
+      }
       // 自己是房主：发布进房前/当前的本地列表作为房间队列
       if (publishSavedLocalList(savedLocalPlaylist)) return;
-      broadcastHostState();
-    }, 1800);
+      broadcastHostState(true);
+    }, 600);
     return;
   }
   if (message.Error) {
@@ -1143,8 +1345,10 @@ function handleMessage(message: SyncplayIncoming) {
     });
     const liveStore = useSyncplayStore.getState();
     const selfIsHostNow = Boolean(liveStore.hostName) && liveStore.hostName === liveStore.username;
-    // 自己是房主时收到的空队列回声（自封房主时的状态广播）不清空本地列表
-    if (tracks.length === 0 && selfIsHostNow && user === liveStore.username && usePlayList.getState().list.length > 0) {
+    // 自己是房主时收到的空队列（自封回声/重连后服务端丢状态）不清空本地列表；
+    // 非自己发出的空队列由房主尽快重新发布当前队列
+    if (tracks.length === 0 && selfIsHostNow && usePlayList.getState().list.length > 0) {
+      if (user !== liveStore.username) scheduleHostRepublish(200);
       return;
     }
     if (initialRoomSync) {
@@ -1539,6 +1743,10 @@ function clearRoomSessionTimers() {
     clearTimeout(roomPublishTimer);
     roomPublishTimer = undefined;
   }
+  if (republishTimer) {
+    clearTimeout(republishTimer);
+    republishTimer = undefined;
+  }
   clearListRetryTimers();
 }
 
@@ -1554,21 +1762,64 @@ function clearTimers() {
   clearRoomSessionTimers();
 }
 
-/** 重连前清掉上一连接遗留的房主/成员状态，以服务端当前房间状态为准重新收敛 */
+/** 重连前只清掉成员列表等临时状态，保留房主身份、房间队列与当前索引，避免重连后重新选举与丢队列 */
 function prepareReconnectState() {
   const store = useSyncplayStore.getState();
-  log.info("[syncplay] reset room state for reconnect", { previousHost: store.hostName });
-  store.setHostName(undefined);
-  store.setAdmins([]);
+  log.info("[syncplay] keep room state for reconnect", {
+    previousHost: store.hostName,
+    playlist: store.playlist.length,
+  });
   store.setMembers([]);
-  store.setPlaylistIndex(null);
   listSynced = false;
-  hostClaimAt = 0;
   awaitingRoomSync = true;
-  initialRoomSync = true;
+  initialRoomSync = false;
   pendingHostRecovery = false;
   pendingLocalControl = undefined;
   selfElectedUnsynced = false;
+  lastPublishedRoomSignature = "";
+}
+
+/** 重连或服务器丢失房间队列后，由房主把本地当前队列重新发布并恢复当前曲目索引与时间线 */
+function republishRoomAfterReconnect() {
+  if (!protocol?.isLogged || !selfIsHostAuthority()) return;
+  const store = useSyncplayStore.getState();
+  const files = encodeLocalListToRoomFiles();
+  if (!files.length) {
+    if (store.playlist.length) broadcastHostState(true);
+    return;
+  }
+  const playing = usePlayList.getState().getPlayItem();
+  const currentFile = playing ? encodeSyncplayFile(trackFromPlayData(playing)) : undefined;
+  const index = currentFile
+    ? Math.max(
+        0,
+        files.findIndex(entry => isSameSyncplayName(entry, currentFile)),
+      )
+    : 0;
+  log.info("[syncplay] republish room queue", {
+    files: files.length,
+    index,
+    storePlaylist: store.playlist.length,
+  });
+  sendRoomTracks(files, undefined, true);
+  store.setPlaylist(files, store.username);
+  protocol.sendPlaylistIndex(index);
+  store.setPlaylistIndex(index);
+  if (playing) {
+    const hasAudio = Boolean(audio.src) && Number.isFinite(audio.currentTime);
+    const position = hasAudio ? Math.max(0, audio.currentTime) : 0;
+    const paused = hasAudio ? audio.paused : true;
+    protocol.setLocalTimeline(position, paused, true);
+    protocol.reportLocalState({ position, paused, doSeek: true, stateChange: true });
+  }
+}
+
+function scheduleHostRepublish(delay = 250) {
+  if (republishTimer) return;
+  republishTimer = setTimeout(() => {
+    republishTimer = undefined;
+    republishRoomAfterReconnect();
+  }, delay);
 }
 
 async function disposeTransport() {
@@ -1577,6 +1828,23 @@ async function disposeTransport() {
   unlistenClosed?.();
   unlistenMessage = undefined;
   unlistenClosed = undefined;
+  const socket = wsSocket;
+  wsSocket = undefined;
+  if (socket) {
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    try {
+      socket.close();
+    } catch {
+      // 连接已关闭时忽略
+    }
+  }
+  if (transportMode === "ws") {
+    transportMode = "tcp";
+    return;
+  }
   try {
     await window.electron.syncplayDisconnect();
   } catch {
@@ -1589,6 +1857,18 @@ let outgoingChain: Promise<unknown> = Promise.resolve();
 /** 串行发送，保证 Syncplay 消息按调用顺序到达服务器 */
 function sendOutgoing(message: SyncplayOutgoing) {
   const line = JSON.stringify(message);
+  if (transportMode === "ws") {
+    if (wsSocket && wsSocket.readyState === 1) {
+      try {
+        wsSocket.send(line);
+      } catch (error) {
+        log.warn("[syncplay] ws send failed", String(error));
+      }
+    } else {
+      log.warn("[syncplay] ws send skipped", wsSocket?.readyState);
+    }
+    return;
+  }
   outgoingChain = outgoingChain
     .catch(() => {})
     .then(() =>
@@ -1600,6 +1880,96 @@ function sendOutgoing(message: SyncplayOutgoing) {
     .catch(error => {
       log.warn("[syncplay] send failed", String(error));
     });
+}
+
+function handleTransportMessage(seq: number, text: string) {
+  if (seq !== activeSeq) return;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let parsed: SyncplayIncoming;
+    try {
+      parsed = JSON.parse(line) as SyncplayIncoming;
+    } catch {
+      continue;
+    }
+    protocol?.handleIncoming(parsed);
+    handleMessage(parsed);
+  }
+}
+
+function handleTransportClosed(seq: number, reason: string, ignoreSuppress = false) {
+  if (seq !== activeSeq) return;
+  log.warn("[syncplay] connection closed", reason);
+  if (!ignoreSuppress && Date.now() < suppressClosedUntil) return;
+  protocol?.reset();
+  if (activeConnection) scheduleReconnect();
+}
+
+function closeWebSocketSilently() {
+  const socket = wsSocket;
+  wsSocket = undefined;
+  if (!socket) return;
+  socket.onopen = null;
+  socket.onmessage = null;
+  socket.onerror = null;
+  socket.onclose = null;
+  try {
+    socket.close();
+  } catch {
+    // ignore
+  }
+}
+
+function openWebSocketTransport(seq: number, url: string) {
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const socket = new WebSocket(url);
+    wsSocket = socket;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        socket.close();
+      } catch {
+        // ignore
+      }
+      reject(new Error("WebSocket 连接超时"));
+    }, 12000);
+    socket.onopen = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      log.info("[syncplay] ws connected", { url });
+      resolve();
+    };
+    socket.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error("WebSocket 连接失败"));
+    };
+    socket.onmessage = event => {
+      if (seq !== activeSeq) return;
+      const data = event.data;
+      if (typeof data === "string") {
+        handleTransportMessage(seq, data);
+      } else if (data instanceof ArrayBuffer) {
+        handleTransportMessage(seq, new TextDecoder().decode(data));
+      } else if (typeof Blob !== "undefined" && data instanceof Blob) {
+        void data.text().then(text => handleTransportMessage(seq, text));
+      }
+    };
+    socket.onclose = event => {
+      if (wsSocket === socket) wsSocket = undefined;
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error(`WebSocket 连接已关闭 (${event.code})`));
+        return;
+      }
+      handleTransportClosed(seq, `WebSocket 已关闭 (${event.code}${event.reason ? `: ${event.reason}` : ""})`, true);
+    };
+  });
 }
 
 function scheduleReconnect() {
@@ -1621,10 +1991,18 @@ async function connectTransport(connection: ConnectionParams) {
   const seq = ++connectionSeq;
   activeSeq = seq;
   clearRoomSessionTimers();
-  log.info("[syncplay] connect", { host: connection.host, port: connection.port, room: connection.room, seq });
+  const useWs = isWebSocketHost(connection.host);
+  log.info("[syncplay] connect", {
+    host: connection.host,
+    port: connection.port,
+    room: connection.room,
+    seq,
+    transport: useWs ? "ws" : "tcp",
+  });
   await disposeTransport();
   if (isReconnect) prepareReconnectState();
   protocol?.reset();
+  transportMode = useWs ? "ws" : "tcp";
   protocol = new SyncplayProtocolClient({
     username: connection.username,
     room: connection.room,
@@ -1669,7 +2047,7 @@ async function connectTransport(connection: ConnectionParams) {
       // 同步服务端会用最慢成员的位置校准房间进度，空着不报会把房间进度拉回旧值
       if (
         switching ||
-        sinceTrackChange < 1500 ||
+        sinceTrackChange < 800 ||
         (trackChangeSrc && audio.src === trackChangeSrc && sinceTrackChange < 10000)
       ) {
         return { position: roomPos, paused: reportPaused };
@@ -1705,26 +2083,20 @@ async function connectTransport(connection: ConnectionParams) {
       return { position: reportPosition, paused: reportPaused };
     },
   });
-  unlistenMessage = window.electron.onSyncplayMessage(line => {
-    if (seq !== activeSeq) return;
-    let parsed: SyncplayIncoming;
-    try {
-      parsed = JSON.parse(line) as SyncplayIncoming;
-    } catch {
-      return;
-    }
-    protocol?.handleIncoming(parsed);
-    handleMessage(parsed);
-  });
-  unlistenClosed = window.electron.onSyncplayClosed(reason => {
-    if (seq !== activeSeq) return;
-    log.warn("[syncplay] connection closed", reason);
-    if (Date.now() < suppressClosedUntil) return;
-    protocol?.reset();
-    if (activeConnection) scheduleReconnect();
-  });
+  if (!useWs) {
+    unlistenMessage = window.electron.onSyncplayMessage(line => {
+      handleTransportMessage(seq, line);
+    });
+    unlistenClosed = window.electron.onSyncplayClosed(reason => {
+      handleTransportClosed(seq, reason);
+    });
+  }
   try {
-    await window.electron.syncplayConnect(connection.host, connection.port);
+    if (useWs) {
+      await openWebSocketTransport(seq, resolveWebSocketUrl(connection.host));
+    } else {
+      await window.electron.syncplayConnect(connection.host, connection.port);
+    }
     protocol.connect();
     // 握手超时保护：TCP 连上但服务器不回 Hello 时不能一直卡在“连接中”
     const pendingProtocol = protocol;
@@ -1741,6 +2113,10 @@ async function connectTransport(connection: ConnectionParams) {
     }, 12000);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (useWs) {
+      closeWebSocketSilently();
+      transportMode = "tcp";
+    }
     useSyncplayStore.getState().setError(message);
     if (reconnectAttempts > 0 && activeConnection) {
       // 重连失败：保留 activeConnection，按退避继续重试
@@ -1769,9 +2145,10 @@ export async function joinSyncplayRoom(params: {
   if (!host || !username || !room) {
     throw new Error("服务器、昵称和房间名不能为空");
   }
+  const port = isWebSocketHost(host) ? 443 : params.serverPort;
   log.info("[syncplay] join", {
     host,
-    port: params.serverPort,
+    port,
     room,
     username,
     list: usePlayList.getState().list.length,
@@ -1796,17 +2173,18 @@ export async function joinSyncplayRoom(params: {
     nextId: localPlayList.nextId,
   };
   const store = useSyncplayStore.getState();
+  lastPublishedRoomSignature = "";
   store.resetRoom();
   store.setConnectionParams({
     serverHost: host,
-    serverPort: params.serverPort,
+    serverPort: port,
     username,
     room,
     password: params.password ?? "",
   });
   store.setStatus("connecting");
-  persistSyncplayConnection({ serverHost: host, serverPort: params.serverPort, username, room });
-  activeConnection = { host, port: params.serverPort, username, room, password: params.password };
+  persistSyncplayConnection({ serverHost: host, serverPort: port, username, room });
+  activeConnection = { host, port, username, room, password: params.password };
   installHooks();
   try {
     await connectTransport(activeConnection);
@@ -1819,11 +2197,14 @@ export async function joinSyncplayRoom(params: {
     if (!protocol?.isLogged) return;
     retryPendingLocalControl();
     membersRefreshTicks += 1;
-    if (membersRefreshTicks % 8 === 0) protocol.requestList();
-    if (selfIsHostAuthority()) return;
+    if (membersRefreshTicks % 16 === 0) protocol.requestList();
+    if (selfIsHostAuthority()) {
+      if (membersRefreshTicks % 20 === 0) broadcastRoomStateChat();
+      return;
+    }
     const roomState = protocol.room;
     if (roomState) applyRoomState();
-  }, 1000);
+  }, 500);
 }
 
 /** 通过分享链接的房间邀请直接加入（昵称优先 B 站用户名，其次上次昵称/BBPlayer 名，最后随机） */
@@ -1862,6 +2243,7 @@ export async function leaveSyncplayRoom() {
   switching = false;
   switchingTo = undefined;
   const store = useSyncplayStore.getState();
+  lastPublishedRoomSignature = "";
   store.resetRoom();
   store.setStatus("disconnected");
   store.setError(undefined);
@@ -1921,12 +2303,14 @@ export function grantRoomAdmin(name: string) {
     addToast({ title: "管理员最多 3 人", color: "warning" });
     return;
   }
+  log.info("[syncplay] grant admin", { name });
   useSyncplayStore.getState().setAdmins([...admins, name]);
   broadcastHostState();
 }
 
 export function revokeRoomAdmin(name: string) {
   if (!isRoomHost(roomControlState(), selfName()) || !name) return;
+  log.info("[syncplay] revoke admin", { name });
   useSyncplayStore.getState().setAdmins(useSyncplayStore.getState().admins.filter(admin => admin !== name));
   broadcastHostState();
 }
@@ -1936,17 +2320,28 @@ export function transferRoomHost(name: string) {
   const store = useSyncplayStore.getState();
   const admins = store.admins.filter(admin => admin !== name);
   const claimAt = Date.now();
-  // 先以新房主身份广播一次完整状态（保留当前播放模式/倍速），再由本地切换
-  sendRoomTracks(store.playlist, {
+  log.info("[syncplay] transfer host", { from: selfName(), to: name, claimAt });
+  const nextState: RoomControlState = {
     ...roomControlState(),
     host: name,
     admins,
     policy: store.songRequestPolicy,
     claimAt,
-  });
+  };
+  // 先以新房主身份广播一次完整状态（保留当前播放模式/倍速），再由本地切换
+  sendRoomTracks(store.playlist, nextState);
+  broadcastRoomStateChat(nextState);
   hostClaimAt = claimAt;
   store.setAdmins(admins);
   store.setHostName(name);
+  // 移交后本端已不是房主，周期性广播不会再触发；短时间补发几次 Chat 状态，降低丢包导致新房主收不到的概率
+  for (const delay of [700, 1600]) {
+    setTimeout(() => {
+      if (!protocol?.isLogged) return;
+      if (useSyncplayStore.getState().hostName !== name) return;
+      broadcastRoomStateChat(nextState);
+    }, delay);
+  }
 }
 
 export function setSyncplayReady(ready: boolean) {

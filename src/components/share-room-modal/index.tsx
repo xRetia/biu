@@ -51,7 +51,7 @@ const ShareRoomModal = ({ isOpen, onOpenChange, host, port, room, password }: Pr
             <div className="min-w-0 flex-1">
               <div className="truncate font-medium">{invite.room || "未命名房间"}</div>
               <div className="text-foreground-400 truncate text-xs">
-                {invite.host}:{invite.port}
+                {/^wss?:\/\//i.test(invite.host) ? invite.host : `${invite.host}:${invite.port}`}
                 {invite.password ? " · 含服务器密码" : ""}
               </div>
             </div>

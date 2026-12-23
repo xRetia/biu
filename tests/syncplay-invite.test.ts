@@ -18,6 +18,18 @@ describe("一起听房间分享链接", () => {
     expect(parseSyncplayInvite("biu://room/?host=syncplay.pl&port=8999&room=%E6%88%BF%E9%97%B4")).toEqual(invite);
   });
 
+  it("支持 WebSocket 地址的房间深链与分享页链接", () => {
+    const invite = { host: "wss://biumusic.xyz", port: 443, room: "房间" };
+    expect(parseSyncplayInvite(buildSyncplayDeepLink(invite))).toEqual(invite);
+    expect(parseSyncplayInvite(buildSyncplayShareLink(invite))).toEqual(invite);
+    expect(parseSyncplayInvite("biu://room?host=wss://biumusic.xyz&room=x")).toEqual({
+      host: "wss://biumusic.xyz",
+      port: 443,
+      room: "x",
+    });
+    expect(parseSyncplayInvite("biu://room?host=wss://biumusic.xyz/path&port=443&room=x")).toBeNull();
+  });
+
   it("拒绝非法参数", () => {
     expect(parseSyncplayInvite("biu://room?host=&port=8999&room=x")).toBeNull();
     expect(parseSyncplayInvite("biu://room?host=a/b&port=8999&room=x")).toBeNull();

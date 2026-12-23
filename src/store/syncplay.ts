@@ -75,8 +75,8 @@ interface SyncplayState {
 const CONNECTION_STORAGE_KEY = "syncplay-connection";
 const MAX_CHAT_MESSAGES = 100;
 
-export const DEFAULT_SYNCPLAY_HOST = "syncplay.pl";
-export const DEFAULT_SYNCPLAY_PORT = 8999;
+export const DEFAULT_SYNCPLAY_HOST = "wss://biumusic.xyz";
+export const DEFAULT_SYNCPLAY_PORT = 443;
 
 interface StoredConnection {
   serverHost?: string;
