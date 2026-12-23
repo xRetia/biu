@@ -7,12 +7,6 @@ use tauri::Manager;
 use state::AppState;
 
 pub fn run() {
-    if let Err(error) = services::webview_proxy::start() {
-        eprintln!("[webview-proxy] 启动失败: {error}");
-    }
-    if let Err(error) = services::audio_proxy::start() {
-        eprintln!("[audio-proxy] 启动失败: {error}");
-    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if !services::deep_link::handle_args(app, &args) {
@@ -26,6 +20,13 @@ pub fn run() {
             );
         })
         .setup(|app| {
+            services::logger::init(app.handle());
+            if let Err(error) = services::webview_proxy::start() {
+                crate::backend_log!("ERROR", "[webview-proxy] 启动失败: {error}");
+            }
+            if let Err(error) = services::audio_proxy::start() {
+                crate::backend_log!("ERROR", "[audio-proxy] 启动失败: {error}");
+            }
             if let Ok(data_dir) = app.path().app_data_dir() {
                 let _ = std::fs::create_dir_all(&data_dir);
                 services::bili::init_cookie_store(data_dir.join("cookies.json"));
@@ -33,20 +34,21 @@ pub fn run() {
             }
             app.manage(AppState::new(0.8));
             app.manage(services::download::DownloadManager::new(app.handle().clone()));
+            app.manage(services::syncplay::SyncplayManager::new());
             let window_manager = services::windows::WindowManager::new(app.handle().clone());
             window_manager.start_poller();
             app.manage(window_manager);
             services::proxy::init_from_settings(app.handle());
+            services::legacy_ls::start_sync_watcher(app.handle().clone());
+            services::thumbar::setup(app.handle());
             if let Err(error) = services::windows::create_main_window(app.handle()) {
-                eprintln!("[windows] create main window failed: {:?}", error);
+                crate::backend_log!("ERROR", "[windows] create main window failed: {:?}", error);
             }
             services::deep_link::register_protocol();
             services::deep_link::handle_startup_args(app.handle());
             services::tray::setup(app.handle());
             #[cfg(windows)]
             services::win_mixer::start(app.handle());
-            services::legacy_ls::start_sync_watcher(app.handle().clone());
-            services::thumbar::setup(app.handle());
             services::shortcuts::register_all(app.handle());
             services::updater::start_background_check(app.handle().clone());
             Ok(())
@@ -125,6 +127,7 @@ pub fn run() {
             commands::window::desktop_lyrics_set_hit_rect,
             commands::system::app_version,
             commands::system::system_version,
+            commands::system::is_dev,
             commands::system::get_fonts,
             commands::system::set_proxy_settings,
             commands::system::add_furigana,
@@ -135,6 +138,7 @@ pub fn run() {
             commands::system::select_directory,
             commands::system::select_file,
             commands::system::open_directory,
+            commands::system::open_log_dir,
             commands::system::show_file_in_folder,
             commands::system::write_log,
             commands::system::save_text_file,
@@ -149,7 +153,10 @@ pub fn run() {
             commands::shortcut::shortcut_register,
             commands::shortcut::shortcut_unregister,
             commands::shortcut::shortcut_unregister_all,
-            commands::shortcut::shortcut_register_all
+            commands::shortcut::shortcut_register_all,
+            commands::syncplay::syncplay_connect,
+            commands::syncplay::syncplay_send,
+            commands::syncplay::syncplay_disconnect
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

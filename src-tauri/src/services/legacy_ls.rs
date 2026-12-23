@@ -456,7 +456,7 @@ impl PendingFlush<'_> {
             }
             Err(error) => {
                 if error != "electron-running" {
-                    eprintln!("[legacy-ls] 重试写回 Electron localStorage 失败: {error}");
+                    crate::backend_log!("WARN", "[legacy-ls] 重试写回 Electron localStorage 失败: {error}");
                 }
                 false
             }
@@ -640,7 +640,7 @@ pub fn sync_entries(
                     state.pending.insert(key.clone(), value.clone());
                 }
                 if error != "electron-running" {
-                    eprintln!("[legacy-ls] 写回 Electron localStorage 失败: {error}");
+                    crate::backend_log!("WARN", "[legacy-ls] 写回 Electron localStorage 失败: {error}");
                 }
             }
         }

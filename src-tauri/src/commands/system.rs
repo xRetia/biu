@@ -6,13 +6,19 @@ use crate::services::system;
 
 #[tauri::command]
 pub fn app_version() -> String {
-    // Cargo.toml 写合法 semver（4.0.0-beta.1），对外展示时加上 `v` 前缀（v4.0.0-beta.1）。
+    // Cargo.toml 写合法 semver（4.0.0-beta.2），对外展示时加上 `v` 前缀（v4.0.0-beta.2）。
     format!("v{}", env!("CARGO_PKG_VERSION"))
 }
 
 #[tauri::command]
 pub fn system_version() -> String {
     os_info::get().version().to_string()
+}
+
+/// 与 Electron 版 `isDev`（未打包构建）对齐：debug 构建为 true，release 构建为 false。
+#[tauri::command]
+pub fn is_dev() -> bool {
+    cfg!(debug_assertions)
 }
 
 #[tauri::command]
@@ -67,6 +73,18 @@ pub fn open_directory(app: AppHandle, path: Option<String>) -> bool {
     let target = path
         .filter(|value| !value.trim().is_empty())
         .or_else(|| {
+            crate::services::storage::get(&app, "app-settings")
+                .ok()
+                .flatten()
+                .and_then(|value| {
+                    value
+                        .pointer("/appSettings/downloadPath")
+                        .and_then(|item| item.as_str())
+                        .map(|text| text.trim().to_string())
+                })
+                .filter(|value| !value.is_empty())
+        })
+        .or_else(|| {
             app.path()
                 .download_dir()
                 .ok()
@@ -81,6 +99,17 @@ pub fn open_directory(app: AppHandle, path: Option<String>) -> bool {
 #[tauri::command]
 pub fn show_file_in_folder(file_path: String) -> bool {
     system::show_file_in_folder(&file_path)
+}
+
+#[tauri::command]
+pub fn open_log_dir(app: AppHandle) -> bool {
+    match app.path().app_log_dir() {
+        Ok(dir) => {
+            let _ = std::fs::create_dir_all(&dir);
+            system::open_path(&dir.to_string_lossy()).is_ok()
+        }
+        Err(_) => false,
+    }
 }
 
 #[tauri::command]

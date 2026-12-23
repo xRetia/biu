@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
+use cookie::Cookie;
 use hmac::{Hmac, Mac};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
@@ -24,16 +25,87 @@ struct Session {
     sub_key: String,
 }
 
+#[derive(Clone, Debug)]
+struct CookieEntry {
+    name: String,
+    value: String,
+    /// 过期时间（Unix 秒），None 表示会话 Cookie（持久化保留）
+    expires: Option<i64>,
+}
+
+impl CookieEntry {
+    fn is_expired(&self, now: i64) -> bool {
+        self.expires.map(|timestamp| timestamp <= now).unwrap_or(false)
+    }
+}
+
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
-static JAR: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static JAR: Mutex<Vec<CookieEntry>> = Mutex::new(Vec::new());
 static COOKIE_STORE: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+fn parse_cookie_store(text: &str) -> Vec<CookieEntry> {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let mut list = Vec::new();
+    let Some(items) = value.as_array() else {
+        return list;
+    };
+    for item in items {
+        let entry = if let Some(array) = item.as_array() {
+            let Some(name) = array.first().and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(value) = array.get(1).and_then(Value::as_str) else {
+                continue;
+            };
+            CookieEntry {
+                name: name.to_string(),
+                value: value.to_string(),
+                expires: array.get(2).and_then(Value::as_i64),
+            }
+        } else if let Some(object) = item.as_object() {
+            let Some(name) = object.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(value) = object.get("value").and_then(Value::as_str) else {
+                continue;
+            };
+            CookieEntry {
+                name: name.to_string(),
+                value: value.to_string(),
+                expires: object.get("expires").and_then(Value::as_i64),
+            }
+        } else {
+            continue;
+        };
+        if !entry.name.is_empty() {
+            list.push(entry);
+        }
+    }
+    list
+}
+
+fn serialize_cookie_store(entries: &[CookieEntry]) -> Option<String> {
+    let list: Vec<Value> = entries
+        .iter()
+        .map(|entry| match entry.expires {
+            Some(expires) => serde_json::json!([entry.name, entry.value, expires]),
+            None => serde_json::json!([entry.name, entry.value]),
+        })
+        .collect();
+    serde_json::to_string(&list).ok()
+}
 
 pub fn init_cookie_store(path: std::path::PathBuf) {
     if let Ok(text) = std::fs::read_to_string(&path) {
-        if let Ok(list) = serde_json::from_str::<Vec<(String, String)>>(&text) {
-            if let Ok(mut guard) = JAR.lock() {
-                *guard = list;
-            }
+        let now = unix_secs() as i64;
+        let list: Vec<CookieEntry> = parse_cookie_store(&text)
+            .into_iter()
+            .filter(|entry| !entry.is_expired(now))
+            .collect();
+        if let Ok(mut guard) = JAR.lock() {
+            *guard = list;
         }
     }
     if let Ok(mut guard) = COOKIE_STORE.lock() {
@@ -62,7 +134,7 @@ pub fn migrate_legacy_cookies() {
         if let Ok(guard) = JAR.lock() {
             if guard
                 .iter()
-                .any(|(key, value)| key == "SESSDATA" && !value.is_empty())
+                .any(|entry| entry.name == "SESSDATA" && !entry.value.is_empty())
             {
                 let _ = std::fs::write(&marker, "1");
                 return;
@@ -71,7 +143,7 @@ pub fn migrate_legacy_cookies() {
     }
 
     let now_webkit = (unix_secs() as i128 + 11_644_473_600i128) * 1_000_000i128;
-    let mut migrated: Vec<(String, String)> = Vec::new();
+    let mut migrated: Vec<CookieEntry> = Vec::new();
 
     for root in crate::services::storage::legacy_roots() {
         let db_path = root.join("Network").join("Cookies");
@@ -98,7 +170,7 @@ pub fn migrate_legacy_cookies() {
                 row.get::<_, i64>(2)?,
             ))
         });
-        let mut entries: Vec<(String, String)> = Vec::new();
+        let mut entries: Vec<CookieEntry> = Vec::new();
         let mut has_session = false;
         if let Ok(rows) = rows {
             for row in rows.flatten() {
@@ -112,7 +184,16 @@ pub fn migrate_legacy_cookies() {
                 if name == "SESSDATA" {
                     has_session = true;
                 }
-                entries.push((name, value));
+                let expires = if expires_utc > 0 {
+                    Some(expires_utc / 1_000_000 - 11_644_473_600)
+                } else {
+                    None
+                };
+                entries.push(CookieEntry {
+                    name,
+                    value,
+                    expires,
+                });
             }
         }
         if has_session {
@@ -127,11 +208,11 @@ pub fn migrate_legacy_cookies() {
 
     {
         if let Ok(mut guard) = JAR.lock() {
-            for (name, value) in migrated {
-                if guard.iter().any(|(key, _)| *key == name) {
+            for entry in migrated {
+                if guard.iter().any(|item| item.name == entry.name) {
                     continue;
                 }
-                guard.push((name, value));
+                guard.push(entry);
             }
         }
     }
@@ -147,53 +228,64 @@ fn save_cookie_store() {
         },
         Err(_) => return,
     };
+    let now = unix_secs() as i64;
     if let Ok(guard) = JAR.lock() {
-        if let Ok(text) = serde_json::to_string(&*guard) {
+        let list: Vec<CookieEntry> = guard
+            .iter()
+            .filter(|entry| !entry.is_expired(now))
+            .cloned()
+            .collect();
+        if let Some(text) = serialize_cookie_store(&list) {
             let _ = std::fs::write(&path, text);
         }
     }
 }
 
 fn jar_get(name: &str) -> Option<String> {
+    let now = unix_secs() as i64;
     if let Ok(guard) = JAR.lock() {
-        for (key, value) in guard.iter() {
-            if key == name {
-                return Some(value.clone());
+        for entry in guard.iter() {
+            if entry.name == name && !entry.is_expired(now) {
+                return Some(entry.value.clone());
             }
         }
     }
     None
 }
 
-fn jar_set(name: &str, value: &str) {
+fn jar_upsert(name: &str, value: &str, expires: Option<i64>) {
+    let now = unix_secs() as i64;
     if let Ok(mut guard) = JAR.lock() {
-        let mut found = false;
-        for entry in guard.iter_mut() {
-            if entry.0 == name {
-                entry.1 = String::from(value);
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            guard.push((String::from(name), String::from(value)));
-        }
+        guard.retain(|entry| entry.name != name && !entry.is_expired(now));
+        guard.push(CookieEntry {
+            name: String::from(name),
+            value: String::from(value),
+            expires,
+        });
     }
     save_cookie_store();
 }
 
+fn jar_set(name: &str, value: &str) {
+    jar_upsert(name, value, None);
+}
+
 fn jar_remove(name: &str) {
     if let Ok(mut guard) = JAR.lock() {
-        guard.retain(|entry| entry.0 != name);
+        guard.retain(|entry| entry.name != name);
     }
     save_cookie_store();
 }
 
 fn jar_header() -> String {
+    let now = unix_secs() as i64;
     if let Ok(guard) = JAR.lock() {
         let mut parts: Vec<String> = Vec::new();
-        for (key, value) in guard.iter() {
-            parts.push(format!("{}={}", key, value));
+        for entry in guard.iter() {
+            if entry.is_expired(now) {
+                continue;
+            }
+            parts.push(format!("{}={}", entry.name, entry.value));
         }
         return parts.join("; ");
     }
@@ -220,22 +312,50 @@ fn merge_cookie_header(cookie: &str) {
     }
 }
 
-fn absorb_set_cookie(value: &str) {
-    let first = match value.split(';').next() {
-        Some(first) => first,
-        None => return,
-    };
-    if let Some(eq) = first.find('=') {
-        let name = first[..eq].trim();
-        let val = first[eq + 1..].trim();
-        if name.is_empty() {
-            return;
-        }
-        if val.is_empty() || value.to_lowercase().contains("max-age=0") {
-            jar_remove(name);
+fn expires_from_cookie(cookie: &Cookie, now: i64) -> Option<i64> {
+    if let Some(max_age) = cookie.max_age() {
+        let seconds = max_age.whole_seconds();
+        if seconds <= 0 {
+            Some(now)
         } else {
-            jar_set(name, val);
+            Some(now.saturating_add(seconds))
         }
+    } else {
+        cookie.expires_datetime().map(|time| time.unix_timestamp())
+    }
+}
+
+fn absorb_set_cookie(value: &str) {
+    let Ok(parsed) = Cookie::parse(value) else {
+        let first = match value.split(';').next() {
+            Some(first) => first,
+            None => return,
+        };
+        if let Some(eq) = first.find('=') {
+            let name = first[..eq].trim();
+            let val = first[eq + 1..].trim();
+            if name.is_empty() {
+                return;
+            }
+            if val.is_empty() || value.to_lowercase().contains("max-age=0") {
+                jar_remove(name);
+            } else {
+                jar_set(name, val);
+            }
+        }
+        return;
+    };
+    let name = parsed.name().trim();
+    if name.is_empty() {
+        return;
+    }
+    let val = parsed.value().trim();
+    let now = unix_secs() as i64;
+    let expires = expires_from_cookie(&parsed, now);
+    if val.is_empty() || expires.map(|time| time <= now).unwrap_or(false) {
+        jar_remove(name);
+    } else {
+        jar_upsert(name, val, expires);
     }
 }
 
@@ -557,7 +677,7 @@ fn fetch_bili_ticket() -> Option<String> {
     let mut response = match result {
         Ok(response) => response,
         Err(error) => {
-            eprintln!("[bili_ticket] request failed: {:?}", error);
+            crate::backend_log!("WARN", "[bili_ticket] request failed: {:?}", error);
             return None;
         }
     };
@@ -1051,11 +1171,12 @@ pub fn cookie_get(name: &str) -> Option<String> {
     jar_get(name)
 }
 
-pub fn cookie_set(name: &str, value: &str) {
-    if value.is_empty() {
+pub fn cookie_set(name: &str, value: &str, expiration_date: Option<i64>) {
+    let now = unix_secs() as i64;
+    if value.is_empty() || expiration_date.map(|time| time <= now).unwrap_or(false) {
         jar_remove(name);
     } else {
-        jar_set(name, value);
+        jar_upsert(name, value, expiration_date);
     }
 }
 
@@ -1220,3 +1341,50 @@ pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
 }
 
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cookie_store_parses_legacy_and_new_formats() {
+        let legacy = r#"[["SESSDATA","abc"],["bili_jct","def"]]"#;
+        let parsed = parse_cookie_store(legacy);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "SESSDATA");
+        assert_eq!(parsed[0].expires, None);
+        let text = serialize_cookie_store(&[
+            parsed[0].clone(),
+            CookieEntry {
+                name: String::from("x"),
+                value: String::from("y"),
+                expires: Some(1234),
+            },
+        ])
+        .unwrap();
+        let roundtrip = parse_cookie_store(&text);
+        assert_eq!(roundtrip.len(), 2);
+        assert_eq!(roundtrip[1].expires, Some(1234));
+        let object = r#"[{"name":"a","value":"b","expires":99}]"#;
+        assert_eq!(parse_cookie_store(object)[0].expires, Some(99));
+    }
+
+    #[test]
+    fn set_cookie_expiry_attributes() {
+        let now = 1_000_000;
+        let max_age = Cookie::parse("a=b; Max-Age=60; Path=/").unwrap();
+        assert_eq!(expires_from_cookie(&max_age, now), Some(now + 60));
+        let expired = Cookie::parse("a=b; Max-Age=0").unwrap();
+        assert_eq!(expires_from_cookie(&expired, now), Some(now));
+        let date = Cookie::parse("a=b; Expires=Thu, 01 Jan 1970 00:00:00 GMT").unwrap();
+        assert_eq!(expires_from_cookie(&date, now), Some(0));
+        let session = Cookie::parse("a=b").unwrap();
+        assert_eq!(expires_from_cookie(&session, now), None);
+        let entry = CookieEntry {
+            name: String::from("a"),
+            value: String::from("b"),
+            expires: Some(now),
+        };
+        assert!(entry.is_expired(now));
+    }
+}

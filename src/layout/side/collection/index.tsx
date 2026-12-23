@@ -31,6 +31,7 @@ import { CollectionType } from "@/common/constants/collection";
 import { bbpTracksToPlayItems } from "@/common/utils/bbp-track";
 import { getAllFavMedia } from "@/common/utils/fav";
 import { getBbpPlaylistShareLink, getBiuShareLink, getFavFolderShareLink } from "@/common/utils/fav-link";
+import { isSyncplayRequestBlocked } from "@/common/utils/syncplay-controller";
 import AddFavLinkModal from "@/components/add-fav-link-modal";
 import { type ContextMenuItem } from "@/components/context-menu";
 import MenuGroup from "@/components/menu/menu-group";
@@ -277,7 +278,9 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
         }
         const playItems = bbpTracksToPlayItems(tracks);
         usePlayList.getState().addList(playItems);
-        addToast({ title: `已添加${item.title ? `「${item.title}」` : "歌单"}到播放列表`, color: "success" });
+        if (!isSyncplayRequestBlocked()) {
+          addToast({ title: `已添加${item.title ? `「${item.title}」` : "歌单"}到播放列表`, color: "success" });
+        }
         return;
       }
 
@@ -289,7 +292,9 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
       }
 
       usePlayList.getState().addList(medias);
-      addToast({ title: `已添加${item.title ? `「${item.title}」` : "收藏夹"}到播放列表`, color: "success" });
+      if (!isSyncplayRequestBlocked()) {
+        addToast({ title: `已添加${item.title ? `「${item.title}」` : "收藏夹"}到播放列表`, color: "success" });
+      }
     } catch (error) {
       addToast({ title: "添加到播放列表失败", color: "danger" });
       console.error(error);

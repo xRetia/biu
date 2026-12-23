@@ -1,6 +1,6 @@
 [package]
 name = "biu"
-version = "4.0.0-beta.1"
+version = "4.0.0-beta.2"
 description = "Biu music player"
 authors = ["Biu"]
 edition = "2021"
@@ -30,6 +30,8 @@ cbc = { version = "0.1", features = ["alloc"] }
 hmac = "0.12"
 sha2 = "0.10"
 pbkdf2 = "0.12"
+rand = "0.8"
+cookie = "0.18"
 fontdb = "0.24"
 os_info = "3"
 lindera = { version = "7.4.2" }

@@ -16,6 +16,6 @@
 - `src/pages/desktop-lyrics/index.tsx`：歌词胶囊加 `data-tauri-drag-region`（命中时），工具条加 `data-tauri-drag-region="false"`；
 - `src/index.html`：`no-referrer` meta。
 
-已全部接通旧前端的 `window.electron` API（store、窗口控制、全屏/DevTools、任务栏播放状态、迷你播放器与桌面歌词窗口、下载管理、全局快捷键、歌词搜索/翻译/假名注音、代理设置、本地音乐、字体列表、文件对话框、外部链接等）。前端日志（`src/common/utils/log.ts`）同时输出到控制台和 Rust 的 `write_log` 文件日志（应用日志目录下 `frontend.log`）。
+已全部接通旧前端的 `window.electron` API（store、窗口控制、全屏/DevTools、任务栏播放状态、迷你播放器与桌面歌词窗口、下载管理、全局快捷键、歌词搜索/翻译/假名注音、代理设置、本地音乐、字体列表、文件对话框、外部链接、自动更新、`isDev` 等）。前端日志（`src/common/utils/log.ts`）写入 `frontend.log`，Rust 后端错误日志写入同目录 `backend.log`。
 
-仍保留的降级实现（见 `bridge.ts`）：`isSupportAutoUpdate=false`，检查更新返回明确错误提示（Tauri 发布流水线未接入前无法自动下载安装）；`isDev` 在 Tauri 构建下恒为 false（不显示底部 Dev 工具按钮）。
+`isDev` 由 Rust `is_dev` 按 `cfg!(debug_assertions)` 返回（开发构建显示底部 DevTools 按钮，release 隐藏）；开发数据目录隔离、远程调试端口与内存采样诊断未移植。

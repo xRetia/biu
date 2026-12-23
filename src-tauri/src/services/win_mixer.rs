@@ -55,11 +55,11 @@ pub fn start(app: &AppHandle) {
         .name("win-mixer".into())
         .spawn(move || {
             if let Err(error) = watch_devices(&label) {
-                eprintln!("[win-mixer] 监听音频会话失败: {error}");
+                crate::backend_log!("WARN", "[win-mixer] 监听音频会话失败: {error}");
             }
         });
     if let Err(error) = spawned {
-        eprintln!("[win-mixer] 启动音频会话监听线程失败: {error}");
+        crate::backend_log!("WARN", "[win-mixer] 启动音频会话监听线程失败: {error}");
     }
 }
 

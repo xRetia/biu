@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,9 +10,16 @@ use sha2::Sha512;
 use tauri::{AppHandle, Manager};
 
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
+type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
 
 const APP_SETTINGS_NAME: &str = "app-settings";
 const APP_SETTINGS_SYNC_FILE: &str = "app-settings-sync.json";
+/// 与 Electron 版 electron-store 的 encryptionKey 一致：这两个 store 加密落盘。
+const ENCRYPTED_STORES: [&str; 2] = ["user-login-info", "bbp-account"];
+
+fn is_encrypted_store(name: &str) -> bool {
+    ENCRYPTED_STORES.contains(&name)
+}
 
 #[derive(Serialize, Deserialize, Default)]
 struct AppSettingsSyncState {
@@ -72,18 +79,67 @@ pub fn legacy_roots() -> Vec<PathBuf> {
     roots
 }
 
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn hex_decode(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let text = std::str::from_utf8(pair).ok()?;
+        out.push(u8::from_str_radix(text, 16).ok()?);
+    }
+    Some(out)
+}
+
+fn derive_conf_key(key: &str, iv: &[u8]) -> [u8; 32] {
+    let salt = String::from_utf8_lossy(iv);
+    let mut derived = [0u8; 32];
+    pbkdf2::pbkdf2_hmac::<Sha512>(key.as_bytes(), salt.as_bytes(), 10_000, &mut derived);
+    derived
+}
+
+fn decrypt_conf_buffer(derived: &[u8; 32], iv: &[u8], mut buffer: Vec<u8>) -> Option<Vec<u8>> {
+    let cipher = Aes256CbcDec::new_from_slices(derived, iv).ok()?;
+    let plain = cipher.decrypt_padded_mut::<Pkcs7>(&mut buffer).ok()?;
+    Some(plain.to_vec())
+}
+
 fn decrypt_conf(data: &[u8], key: &str) -> Option<Vec<u8>> {
     if data.len() <= 17 || data[16] != b':' {
         return None;
     }
     let iv = &data[..16];
-    let salt = String::from_utf8_lossy(iv);
-    let mut derived = [0u8; 32];
-    pbkdf2::pbkdf2_hmac::<Sha512>(key.as_bytes(), salt.as_bytes(), 10_000, &mut derived);
-    let cipher = Aes256CbcDec::new_from_slices(&derived, iv).ok()?;
-    let mut buffer = data[17..].to_vec();
-    let plain = cipher.decrypt_padded_mut::<Pkcs7>(&mut buffer).ok()?;
-    Some(plain.to_vec())
+    let derived = derive_conf_key(key, iv);
+    let body = &data[17..];
+    if let Some(hex) = hex_decode(body) {
+        if let Some(plain) = decrypt_conf_buffer(&derived, iv, hex) {
+            return Some(plain);
+        }
+    }
+    decrypt_conf_buffer(&derived, iv, body.to_vec())
+}
+
+/// 对齐 electron-store/conf 的 AES-256-CBC + PBKDF2-SHA512 格式：`16 位十六进制 IV:密文十六进制`。
+fn encrypt_conf(value: &Value, key: &str) -> Option<Vec<u8>> {
+    let plain = serde_json::to_vec(value).ok()?;
+    let iv = hex_encode(&rand::random::<u64>().to_be_bytes());
+    let iv_bytes = iv.as_bytes();
+    let derived = derive_conf_key(key, iv_bytes);
+    let cipher = Aes256CbcEnc::new_from_slices(&derived, iv_bytes).ok()?;
+    let encrypted = cipher.encrypt_padded_vec_mut::<Pkcs7>(&plain);
+    let mut out = Vec::with_capacity(17 + encrypted.len() * 2);
+    out.extend_from_slice(iv_bytes);
+    out.push(b':');
+    out.extend_from_slice(hex_encode(&encrypted).as_bytes());
+    Some(out)
 }
 
 fn parse_store_bytes(data: &[u8], name: &str) -> Option<Value> {
@@ -112,19 +168,38 @@ fn read_legacy(name: &str) -> Option<Value> {
     None
 }
 
-fn read_store_file(file: &Path) -> Result<Option<Value>, String> {
+fn read_store_file(file: &Path, name: &str) -> Result<Option<Value>, String> {
     if !file.exists() {
         return Ok(None);
     }
-    let text = fs::read_to_string(file).map_err(|error| format!("读取存储失败: {:?}", error))?;
-    if text.trim().is_empty() {
+    let data = fs::read(file).map_err(|error| format!("读取存储失败: {:?}", error))?;
+    if data.iter().all(|byte| byte.is_ascii_whitespace()) {
         return Ok(None);
     }
-    let value = serde_json::from_str(&text).map_err(|error| format!("解析存储失败: {:?}", error))?;
-    Ok(Some(value))
+    if let Ok(value) = serde_json::from_slice::<Value>(&data) {
+        if is_encrypted_store(name) {
+            // 兼容之前 Tauri 版写下的明文敏感 store：读到后自动改为加密落盘。
+            let _ = write_store_file(file, name, &value);
+        }
+        return Ok(Some(value));
+    }
+    if let Some(plain) = decrypt_conf(&data, name) {
+        if let Ok(value) = serde_json::from_slice::<Value>(&plain) {
+            return Ok(Some(value));
+        }
+    }
+    Err(format!("解析存储失败: {name}"))
 }
 
-fn write_store_file(file: &Path, value: &Value) -> Result<(), String> {
+fn write_store_file(file: &Path, name: &str, value: &Value) -> Result<(), String> {
+    if is_encrypted_store(name) {
+        let data = encrypt_conf(value, name).ok_or_else(|| String::from("加密存储失败"))?;
+        return fs::write(file, data).map_err(|error| format!("写入存储失败: {:?}", error));
+    }
+    write_plain_store_file(file, value)
+}
+
+fn write_plain_store_file(file: &Path, value: &Value) -> Result<(), String> {
     let text =
         serde_json::to_string_pretty(value).map_err(|error| format!("序列化失败: {:?}", error))?;
     fs::write(file, text).map_err(|error| format!("写入存储失败: {:?}", error))
@@ -215,7 +290,7 @@ fn push_app_settings_to_legacy(legacy_path: &Path, value: &Value) -> Result<(), 
     if let Some(object) = legacy.as_object_mut() {
         object.insert(String::from("appSettings"), settings);
     }
-    write_store_file(legacy_path, &legacy)
+    write_plain_store_file(legacy_path, &legacy)
 }
 
 /// Electron 退出后，把运行期间积压的 Tauri 设置补写回它的 app-settings.json。
@@ -268,7 +343,7 @@ fn sync_app_settings(
     };
 
     let Some(own_value) = own else {
-        write_store_file(own_file, &legacy)?;
+        write_store_file(own_file, APP_SETTINGS_NAME, &legacy)?;
         let hash = hash_value(&settings_of(&legacy));
         save_settings_sync(
             app,
@@ -314,7 +389,7 @@ fn sync_app_settings(
 
     if import {
         let merged = merge_app_settings(&own_value, &legacy);
-        write_store_file(own_file, &merged)?;
+        write_store_file(own_file, APP_SETTINGS_NAME, &merged)?;
         state.electron = legacy_hash;
         state.tauri = hash_value(&settings_of(&merged));
         state.pending = None;
@@ -343,7 +418,7 @@ fn sync_app_settings(
 
 pub fn get(app: &AppHandle, name: &str) -> Result<Option<Value>, String> {
     let file = store_file(app, name)?;
-    let own = read_store_file(&file)?;
+    let own = read_store_file(&file, name)?;
     if name == APP_SETTINGS_NAME {
         return sync_app_settings(app, &file, own);
     }
@@ -361,7 +436,7 @@ pub fn get(app: &AppHandle, name: &str) -> Result<Option<Value>, String> {
 
 pub fn set(app: &AppHandle, name: &str, value: &Value) -> Result<(), String> {
     let file = store_file(app, name)?;
-    write_store_file(&file, value)?;
+    write_store_file(&file, name, value)?;
 
     if name == APP_SETTINGS_NAME {
         if let Some(legacy_path) = legacy_app_settings_path() {
@@ -396,4 +471,42 @@ pub fn clear(app: &AppHandle, name: &str) -> Result<(), String> {
         fs::remove_file(&file).map_err(|error| format!("删除存储失败: {:?}", error))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encrypted_store_roundtrip() {
+        let value = serde_json::json!({"state": {"token": "secret", "mid": 123}, "version": 0});
+        let encrypted = encrypt_conf(&value, "user-login-info").expect("encrypt");
+        assert_eq!(encrypted[16], b':');
+        assert!(serde_json::from_slice::<Value>(&encrypted).is_err());
+        let plain = decrypt_conf(&encrypted, "user-login-info").expect("decrypt");
+        assert_eq!(serde_json::from_slice::<Value>(&plain).unwrap(), value);
+        assert!(decrypt_conf(&encrypted, "bbp-account").is_none());
+    }
+
+    #[test]
+    fn decrypts_raw_ciphertext_conf_format() {
+        let value = serde_json::json!({"state": {"ok": true}});
+        let plain = serde_json::to_vec(&value).unwrap();
+        let iv = *b"0123456789abcdef";
+        let derived = derive_conf_key("user-login-info", &iv);
+        let cipher = Aes256CbcEnc::new_from_slices(&derived, &iv).unwrap();
+        let encrypted = cipher.encrypt_padded_vec_mut::<Pkcs7>(&plain);
+        let mut data = iv.to_vec();
+        data.push(b':');
+        data.extend_from_slice(&encrypted);
+        assert_eq!(parse_store_bytes(&data, "user-login-info").unwrap(), value);
+    }
+
+    #[test]
+    fn sensitive_store_names() {
+        assert!(is_encrypted_store("user-login-info"));
+        assert!(is_encrypted_store("bbp-account"));
+        assert!(!is_encrypted_store("app-settings"));
+        assert!(!is_encrypted_store("lyrics-cache"));
+    }
 }

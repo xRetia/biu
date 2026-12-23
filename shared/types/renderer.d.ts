@@ -43,6 +43,8 @@ declare global {
     selectFile: () => Promise<string | null>;
     /** 打开本地目录（默认打开下载目录） */
     openDirectory: (path?: string) => Promise<boolean>;
+    /** 打开应用日志目录（frontend.log） */
+    openLogDir?: () => Promise<boolean>;
     /** 在外部浏览器打开链接 */
     openExternal: (url: string) => Promise<boolean>;
     /** 订阅 Biu 深链（biu://add?...） */

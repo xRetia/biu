@@ -1,5 +1,7 @@
 import { create } from "zustand";
 
+import { isSyncplayActive } from "@/common/utils/syncplay-hooks";
+
 /** 播放进度写入 localStorage 的最小间隔：保证跨版本同步足够新，又避免频繁写盘。 */
 const PROGRESS_SAVE_INTERVAL_MS = 5000;
 
@@ -25,6 +27,7 @@ export const usePlayProgress = create<ProgressState>((set, get) => ({
     return 0;
   },
   saveCurrentTime: (force = false) => {
+    if (isSyncplayActive()) return;
     const time = get().currentTime;
     if (!time) return;
     const now = Date.now();

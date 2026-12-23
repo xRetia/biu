@@ -10,11 +10,18 @@ const MAX_URL_LEN: usize = 2048;
 
 static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// 校验并规范化深链，只接受 `biu://add?type=fav|bbp&id=...`
+/// 校验并规范化深链：`biu://add?type=fav|bbp&id=...` 或 `biu://room?host=...&port=...&room=...`
 pub fn normalize_deep_link(raw: &str) -> Option<String> {
     let value = raw.trim().trim_matches('"');
     if value.is_empty() || value.len() > MAX_URL_LEN {
         return None;
+    }
+
+    if let Some(query) = value
+        .strip_prefix("biu://room?")
+        .or_else(|| value.strip_prefix("biu://room/?"))
+    {
+        return normalize_room_deep_link(value, query);
     }
 
     let query = value
@@ -67,6 +74,63 @@ pub fn normalize_deep_link(raw: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// 校验一起听房间邀请深链；参数在链接里已做 URL 编码，这里只接受 ASCII 可见字符
+fn normalize_room_deep_link(value: &str, query: &str) -> Option<String> {
+    if query.is_empty() {
+        return None;
+    }
+    let mut host: Option<&str> = None;
+    let mut port: Option<&str> = None;
+    let mut room: Option<&str> = None;
+    let mut password: Option<&str> = None;
+
+    for pair in query.split('&') {
+        let (key, val) = pair.split_once('=')?;
+        let slot = match key {
+            "host" => &mut host,
+            "port" => &mut port,
+            "room" => &mut room,
+            "password" => &mut password,
+            _ => return None,
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(val);
+    }
+
+    let host = host?;
+    let port = port?;
+    let room = room?;
+    if host.is_empty()
+        || host.len() > 128
+        || !host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':'))
+    {
+        return None;
+    }
+    if port.is_empty()
+        || port.len() > 5
+        || !port.bytes().all(|byte| byte.is_ascii_digit())
+        || port
+            .parse::<u32>()
+            .map(|number| number == 0 || number > 65535)
+            .unwrap_or(true)
+    {
+        return None;
+    }
+    if room.is_empty() || room.len() > 400 || !room.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return None;
+    }
+    if let Some(password) = password {
+        if password.len() > 256 || !password.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return None;
+        }
+    }
+    Some(value.to_string())
 }
 
 fn enqueue(link: String) {
@@ -311,5 +375,38 @@ mod tests {
         assert_eq!(normalize_deep_link("biu://add?type=fav&id=000"), None);
         assert_eq!(normalize_deep_link("biu://add?type=bbp&id=abc%20def"), None);
         assert_eq!(normalize_deep_link("biu://add?type=fav&id=1&extra=1"), None);
+    }
+
+    #[test]
+    fn accepts_room_invites() {
+        let link = "biu://room?host=syncplay.pl&port=8999&room=%E6%88%BF%E9%97%B4&password=abc";
+        assert_eq!(normalize_deep_link(link), Some(String::from(link)));
+        // Windows ShellExecute 会把 biu://room? 规范成 biu://room/?
+        let link = "biu://room/?host=syncplay.pl&port=8999&room=test";
+        assert_eq!(normalize_deep_link(link), Some(String::from(link)));
+    }
+
+    #[test]
+    fn rejects_invalid_room_invites() {
+        assert_eq!(
+            normalize_deep_link("biu://room?host=syncplay.pl&port=99999&room=x"),
+            None
+        );
+        assert_eq!(
+            normalize_deep_link("biu://room?host=evil%20host&port=8999&room=x"),
+            None
+        );
+        assert_eq!(
+            normalize_deep_link("biu://room?host=syncplay.pl&port=8999"),
+            None
+        );
+        assert_eq!(
+            normalize_deep_link("biu://room?host=syncplay.pl&port=8999&room="),
+            None
+        );
+        assert_eq!(
+            normalize_deep_link("biu://room?host=syncplay.pl&port=8999&room=x&extra=1"),
+            None
+        );
     }
 }

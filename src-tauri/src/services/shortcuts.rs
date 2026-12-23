@@ -38,7 +38,7 @@ pub fn register(app: &AppHandle, id: &str, accelerator: &str) -> bool {
             true
         }
         Err(error) => {
-            eprintln!("[shortcut] register {} ({}) failed: {:?}", id, accelerator, error);
+            crate::backend_log!("WARN", "[shortcut] register {} ({}) failed: {:?}", id, accelerator, error);
             false
         }
     }

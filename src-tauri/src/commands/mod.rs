@@ -9,3 +9,4 @@ pub mod tray;
 pub mod updater;
 pub mod window;
 pub mod shortcut;
+pub mod syncplay;

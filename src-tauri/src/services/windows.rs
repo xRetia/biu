@@ -247,7 +247,7 @@ impl WindowManager {
                 let _ = win.set_focus();
             }
             Err(error) => {
-                eprintln!("[windows] create mini player failed: {:?}", error);
+                crate::backend_log!("WARN", "[windows] create mini player failed: {:?}", error);
                 if let Some(main) = main {
                     let _ = main.show();
                 }
@@ -328,7 +328,7 @@ impl WindowManager {
         let win = match builder.build() {
             Ok(win) => win,
             Err(error) => {
-                eprintln!("[windows] create desktop lyrics failed: {:?}", error);
+                crate::backend_log!("WARN", "[windows] create desktop lyrics failed: {:?}", error);
                 let mut state = lock(&self.lyrics);
                 state.applied_inside = None;
                 return;

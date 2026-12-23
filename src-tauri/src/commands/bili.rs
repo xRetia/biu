@@ -45,6 +45,6 @@ pub async fn cookie_get(name: String) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-pub fn cookie_set(name: String, value: String) {
-    bili::cookie_set(&name, &value);
+pub fn cookie_set(name: String, value: String, expiration_date: Option<i64>) {
+    bili::cookie_set(&name, &value, expiration_date);
 }

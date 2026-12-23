@@ -157,11 +157,12 @@ const tauriElectron = {
   getPlatform: () => detectPlatform(),
   getSystemVersion: () => systemVersion,
   getAppVersion: () => invoke<string>("app_version"),
-  isDev: () => Promise.resolve(false),
+  isDev: () => invoke<boolean>("is_dev"),
   getFonts: () => invoke<IFontInfo[]>("get_fonts"),
 
   getCookie: (key: string) => invoke<string | null>("cookie_get", { name: key }).then(value => value ?? undefined),
-  setCookie: (name: string, value: string) => invoke("cookie_set", { name, value }),
+  setCookie: (name: string, value: string, expirationDate?: number) =>
+    invoke("cookie_set", { name, value, expirationDate: expirationDate ?? null }),
   openExternal: (url: string) =>
     invoke("open_external", { url })
       .then(() => true)
@@ -172,6 +173,7 @@ const tauriElectron = {
   selectDirectory: (title?: string) => invoke<string | null>("select_directory", { title: title ?? null }),
   selectFile: () => invoke<string | null>("select_file"),
   openDirectory: (path?: string) => invoke<boolean>("open_directory", { path: path ?? null }),
+  openLogDir: () => invoke<boolean>("open_log_dir"),
   showFileInFolder: (filePath: string) => invoke<boolean>("show_file_in_folder", { filePath }),
   saveTextFile: (fileName: string, content: string) => invoke<string | null>("save_text_file", { fileName, content }),
   downloadRemoteFile: (url: string, fileName: string) =>

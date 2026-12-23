@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 
 const RELEASES_URL: &str = "https://api.github.com/repos/xRetia/biu/releases?per_page=30";
@@ -36,6 +37,8 @@ struct Asset {
     name: String,
     url: String,
     size: u64,
+    /// GitHub Release API 提供的摘要，形如 `sha256:<hex>`。
+    digest: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -100,6 +103,11 @@ fn fetch_releases() -> Result<Vec<Release>, String> {
                             name: asset.get("name")?.as_str()?.to_string(),
                             url: asset.get("browser_download_url")?.as_str()?.to_string(),
                             size: asset.get("size").and_then(Value::as_u64).unwrap_or(0),
+                            digest: asset
+                                .get("digest")
+                                .and_then(Value::as_str)
+                                .filter(|text| !text.trim().is_empty())
+                                .map(String::from),
                         })
                     })
                     .collect()
@@ -208,6 +216,22 @@ fn emit_message(app: &AppHandle, payload: Value) {
     let _ = app.emit_to("main", EVENT_MESSAGE, payload);
 }
 
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// GitHub 未提供摘要或使用未知算法时不做校验；提供 `sha256:` 摘要时必须一致。
+fn digest_matches(digest: Option<&str>, actual_hex: &str) -> bool {
+    match digest.and_then(|value| value.strip_prefix("sha256:")) {
+        Some(expected) => expected.eq_ignore_ascii_case(actual_hex),
+        None => true,
+    }
+}
+
 struct DownloadingGuard;
 
 impl Drop for DownloadingGuard {
@@ -304,6 +328,7 @@ pub fn download_update(app: &AppHandle) -> Result<(), String> {
 
     let mut reader = response.body_mut().as_reader();
     let mut buffer = vec![0u8; READ_CHUNK];
+    let mut hasher = Sha256::new();
     let mut transferred: u64 = 0;
     let mut last_emit = Instant::now();
     let mut last_transferred: u64 = 0;
@@ -323,6 +348,7 @@ pub fn download_update(app: &AppHandle) -> Result<(), String> {
             emit_message(app, json!({ "status": "error", "error": message }));
             return Err(message);
         }
+        hasher.update(&buffer[..read]);
         transferred += read as u64;
 
         if last_emit.elapsed() >= EMIT_INTERVAL {
@@ -358,6 +384,23 @@ pub fn download_update(app: &AppHandle) -> Result<(), String> {
 
     if let Err(error) = file.flush() {
         let message = format!("写入更新文件失败: {:?}", error);
+        emit_message(app, json!({ "status": "error", "error": message }));
+        return Err(message);
+    }
+    drop(file);
+
+    if asset.size > 0 && transferred != asset.size {
+        let _ = fs::remove_file(&dest);
+        let message = format!(
+            "更新包大小不匹配：期望 {} 字节，实际 {} 字节",
+            asset.size, transferred
+        );
+        emit_message(app, json!({ "status": "error", "error": message }));
+        return Err(message);
+    }
+    if !digest_matches(asset.digest.as_deref(), &hex_encode(&hasher.finalize())) {
+        let _ = fs::remove_file(&dest);
+        let message = String::from("更新包校验失败：SHA-256 不匹配");
         emit_message(app, json!({ "status": "error", "error": message }));
         return Err(message);
     }
@@ -464,4 +507,18 @@ pub fn quit_and_install(app: &AppHandle) -> Result<(), String> {
     crate::services::storage::flush_pending_app_settings(app);
     app.exit(0);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::digest_matches;
+
+    #[test]
+    fn digest_matching() {
+        let actual = "abcdef0123456789";
+        assert!(digest_matches(Some("sha256:abcdef0123456789"), actual));
+        assert!(digest_matches(Some("sha256:ABCDEF0123456789"), actual));
+        assert!(!digest_matches(Some("sha256:0000"), actual));
+        assert!(digest_matches(None, actual));
+    }
 }

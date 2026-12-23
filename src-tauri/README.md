@@ -44,7 +44,8 @@ src-tauri/
         ├── webview_proxy.rs     # 本地 HTTP 代理（WebView 固定指向它，按当前设置直连/转发 HTTP/SOCKS4/SOCKS5 上游，改设置即时生效）
         ├── furigana.rs          # 日语假名注音（lindera + 首次使用时下载 IPADIC 词典，输出与 kuroshiro 一致的 <ruby> HTML）
         ├── font.rs              # 系统字体列表（fontdb）
-        ├── storage.rs           # 应用数据 JSON 存储（首次读取自动迁移旧 Electron 明文/加密 store；app-settings 与旧版 app-settings.json 按快照双向同步）
+        ├── logger.rs            # Rust 后端日志（应用日志目录 backend.log，5MB 轮转 backend.old.log）
+        ├── storage.rs           # 应用数据 JSON 存储（首次读取自动迁移旧 Electron 明文/加密 store；user-login-info 与 bbp-account 加密落盘；app-settings 与旧版 app-settings.json 按快照双向同步）
         ├── legacy_ls.rs         # 与旧 Electron localStorage 双向同步（rusty-leveldb 读写 LevelDB；Electron 运行时积压待写回、后台 watcher 自动补写，支持删除键）
         ├── local_music.rs       # 本地音乐扫描（symphonia 标签标题 + rodio 时长）/删除与本地音频读取
         ├── shortcuts.rs         # 全局快捷键（tauri-plugin-global-shortcut）
@@ -71,6 +72,8 @@ src-tauri/
 - **旧 localStorage 同步**：用 `rusty-leveldb` 读写旧 Electron `Local Storage/leveldb` 中 `file://` 源条目（`0x00`=UTF-16LE、`0x01`=Latin-1 编码），同步 `play-list-store`、`play-current-time`、`search-history`、`favorites-cache`、`fav-folder-items-cache`、`bbp-playlist-cache`、`full-screen-player-settings` 七个键（不含 `user-token`）。启动时按 `legacy-ls-sync.json` 快照和两端存储 mtime 做双向合并（Electron 较新的数据导入 WebView2，Tauri 较新的数据写回 Electron），运行期监听 Tauri 改动防抖写回；写回前用 `fs2` 检查 Electron 的 LOCK，Electron 运行中时把待写回键记到 `legacy-ls-sync.json` 的 `pending`，后台 watcher 每 3 秒重试，Electron 退出后自动补写；支持把 Tauri 删除的键同步为 Electron 侧删除；写回前在 `app_data_dir/legacy-ls-backup` 保留备份。
 - **设置同步**：`storage.rs` 读取 `app-settings` 时按 `app-settings-sync.json` 快照与旧 Electron `app-settings.json` 做双向同步（主色/背景色/主题/侧边栏宽度/假名注音等全部 appSettings 字段互通；Electron 运行中写入的先挂起，watcher 在 Electron 退出后补写；若 Electron 之后又改过设置则以其为准）。
 - **退出前同步**：托盘「退出程序」与 `closeWindowOption=exit` 通过 `app-quit-requested` 事件让前端先保存播放进度并做最后一次 localStorage 同步，再调用 `app_quit` 退出；`play-current-time` 在播放中每 5 秒、隐藏/卸载/退出时写入 localStorage，避免 Tauri 隐藏到托盘或直接退出时丢进度。
+- **敏感存储与日志**：`storage.rs` 对 `user-login-info`、`bbp-account` 用与 Electron electron-store 相同的 AES-256-CBC + PBKDF2-SHA512 格式加密（key 为 store 名），读取兼容旧明文与旧加密格式；Rust 后端错误经 `backend_log!` 写入应用日志目录 `backend.log`（5MB 轮转 `backend.old.log`），与前端 `frontend.log` 并列。
+- **更新校验**：`updater.rs` 下载 Release 资产时计算 SHA-256，若 GitHub API 返回 `digest`（`sha256:<hex>`）且大小不符/摘要不匹配会删除文件并报错；Windows 自动更新仍只对检测到 `uninstall.exe` 的 NSIS 安装版启用。
 - **图标与资源**：`src-tauri/resources/ffmpeg-libs/*` 为各平台 FFmpeg 静态库（仅当前平台用于进程内 remux，非安装资源）；`src-tauri/resources/ffmpeg/*` 为回退路径的 `include_bytes!` 编译源文件，不随安装包/便携包复制；托盘图标使用 `icons/tray.ico`（debug 用 `icons/dev.ico`，Linux 用 `icons/logo.png`）。
 - **音量合成器名称**：WebView 的音频输出在 `msedgewebview2.exe` 子进程里，Windows 音量合成器默认显示「Microsoft Edge WebView2」；`win_mixer.rs` 通过 Core Audio 会话通知把本应用 WebView2 会话改名为 Biu 并设置图标（缺少 `mmdev.dll` 的系统不生效），`--app-user-model-id` 作为补充尝试。任务管理器中的 WebView2 进程分组为上游已知问题，不在此处理。
 

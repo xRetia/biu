@@ -1,5 +1,36 @@
 # Changelog
 
+## v4.0.0-beta.2
+
+[compare changes](https://github.com/xRetia/biu/compare/v4.0.0-beta.1...v4.0.0-beta.2)
+
+这一版带来一起听（Syncplay）与收藏夹/歌单分享，补上 FFmpeg 进程内无损封装与网络修复，并同步 Electron 版的后端能力。
+
+### 🚀 新功能
+
+- **一起听（Syncplay）**：和好友进入同一房间同步听歌，房主控制播放/暂停、进度、选歌与切歌；支持最多 3 名管理员、点歌权限（所有人 / 仅管理员 / 仅房主）、房间聊天、成员头像与房间分享链接（`biu://room?...` 与分享页）；支持官方服务器（`wss://biumusic.xyz` 主线路、`frp-art.com:43733` 备用线路）、Syncplay 免费服务器（`syncplay.pl`）与自定义服务器，支持 WebSocket（`wss://`）与 Rust 侧 TCP 传输；断线重连后恢复房间队列，房间队列自动补全封面/作者
+- **收藏夹/歌单分享**：收藏夹与 BBPlayer 歌单生成分享链接与分享页，通过链接添加收藏夹、订阅歌单；深链导入前弹出确认框
+- **FFmpeg 进程内无损封装**：下载使用 FFmpeg 静态库在进程内完成 remux，内置 ffmpeg 可执行文件仅作回退 ([2dbe0c2](https://github.com/xRetia/biu/commit/2dbe0c2))
+- **后端日志与更新校验**：后端日志落盘 `backend.log`（5MB 轮转），设置页可打开日志目录；更新包下载时校验 SHA-256 摘要与大小
+
+### 🔥 功能优化
+
+- **网络 TLS**：改用系统证书库校验 TLS，修复代理环境更新失败 ([642f363](https://github.com/xRetia/biu/commit/642f363))
+- **敏感存储与 Cookie**：`user-login-info`、`bbp-account` 使用 AES-256-CBC + PBKDF2 加密落盘并兼容旧数据；Cookie 支持过期时间，写入与启动时清理过期条目
+
+### 🩹 修复问题
+
+- **一起听稳定性**：新成员进房立即收到房主完整状态；发布签名去重避免广播风暴；房主状态 Chat 双通道广播；重连保留房主/队列并恢复时间线；修复房客列表无封面/无作者、切歌进度回跳
+- **收藏夹/歌单**：删除改为仅从侧边栏移除，不再误删 B 站收藏夹与 BBPlayer 歌单
+- **分享与深链**：支持 B 站新版 `/list/ml` 收藏夹地址与完整 mlid fid，兼容 Windows ShellExecute 的 `biu://add/?` 形式；重做分享页视觉与深链导入确认
+- **Windows 音量合成器**：显示 Biu 名称与图标 ([12381cc](https://github.com/xRetia/biu/commit/12381cc))
+- **发布流程**：Windows 移除 MSI 产物，预发布标签标记为 prerelease，重跑发布草稿时同步说明
+
+### 🏡 Chore
+
+- 移除 QQ 群聊入口、配置与 QQ 客户端自动安装实现
+- 更新 README、开发文档与分享页
+
 ## v4.0.0-beta.1
 
 Tauri 版首个版本：应用迁移为 Tauri 2 桌面端，版本号切换为 `v4.0.0-beta.1`，并清理 Electron 时代遗留内容。

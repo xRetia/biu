@@ -38,6 +38,7 @@ import type { BBPMember, BBPTrack } from "@/service/bbp-types";
 import { glassMenuClassName } from "@/common/constants/glass";
 import { bbpTracksToPlayItems } from "@/common/utils/bbp-track";
 import { getBbpPlaylistShareLink, getBiuShareLink } from "@/common/utils/fav-link";
+import { isSyncplayRequestBlocked } from "@/common/utils/syncplay-controller";
 import { openBiliVideoLink } from "@/common/utils/url";
 import { type ContextMenuItem } from "@/components/context-menu";
 import Empty from "@/components/empty";
@@ -327,7 +328,9 @@ const BBPFavorites = () => {
       return;
     }
     usePlayList.getState().addList(playItems);
-    addToast({ title: `已添加 ${playItems.length} 首到播放列表`, color: "success" });
+    if (!isSyncplayRequestBlocked()) {
+      addToast({ title: `已添加 ${playItems.length} 首到播放列表`, color: "success" });
+    }
   }, [playItems]);
 
   const handleRefresh = useCallback(() => {
@@ -399,7 +402,9 @@ const BBPFavorites = () => {
           break;
         case "add-to-playlist":
           usePlayList.getState().addList([item]);
-          addToast({ title: "已添加到播放列表", color: "success" });
+          if (!isSyncplayRequestBlocked()) {
+            addToast({ title: "已添加到播放列表", color: "success" });
+          }
           break;
         case "download-audio":
           if (!track) return;

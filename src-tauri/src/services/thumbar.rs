@@ -205,19 +205,19 @@ mod platform {
                 match CoCreateInstance(&TaskbarList, None::<&IUnknown>, CLSCTX_ALL) {
                     Ok(value) => value,
                     Err(error) => {
-                        eprintln!("[thumbar] create taskbar list failed: {:?}", error);
+                        crate::backend_log!("WARN", "[thumbar] create taskbar list failed: {:?}", error);
                         return false;
                     }
                 };
             let buttons = build_buttons(is_playing);
             if !ADDED.load(Ordering::SeqCst) {
                 if let Err(error) = taskbar.ThumbBarAddButtons(hwnd, &buttons) {
-                    eprintln!("[thumbar] add buttons failed: {:?}", error);
+                    crate::backend_log!("WARN", "[thumbar] add buttons failed: {:?}", error);
                     return false;
                 }
                 ADDED.store(true, Ordering::SeqCst);
             } else if let Err(error) = taskbar.ThumbBarUpdateButtons(hwnd, &buttons) {
-                eprintln!("[thumbar] update buttons failed: {:?}", error);
+                crate::backend_log!("WARN", "[thumbar] update buttons failed: {:?}", error);
                 return false;
             }
             true

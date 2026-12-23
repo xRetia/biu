@@ -1,9 +1,11 @@
 import { addToast } from "@heroui/react";
 
 import { useDeepLinkStore } from "@/store/deep-link";
+import { useModalStore } from "@/store/modal";
 
 import { isBbpLoggedIn, isBiliLoggedIn } from "./fav-action";
 import { parseFavFolderLink } from "./fav-link";
+import { parseSyncplayInvite } from "./syncplay-invite";
 
 let lastLink = "";
 let lastLinkAt = 0;
@@ -12,22 +14,28 @@ function toast(title: string, color: "success" | "warning" | "danger" = "success
   addToast({ title, color });
 }
 
-/** 处理 biu:// 深链：打开导入弹窗，由用户确认后再收藏/订阅 */
+/** 处理 biu:// 深链：房间邀请直接打开一起听弹窗，收藏/歌单链接打开导入弹窗 */
 export async function handleDeepLink(raw: string): Promise<void> {
   const link = raw.trim();
   if (!link) return;
-
-  const target = parseFavFolderLink(link);
-  if (!target) {
-    toast("无法识别分享链接", "warning");
-    return;
-  }
 
   // 同一链接可能同时来自主进程事件与启动暂存队列，短时间内去重
   const now = Date.now();
   if (link === lastLink && now - lastLinkAt < 1000) return;
   lastLink = link;
   lastLinkAt = now;
+
+  const invite = parseSyncplayInvite(link);
+  if (invite) {
+    useModalStore.getState().promptSyncplayInvite(invite);
+    return;
+  }
+
+  const target = parseFavFolderLink(link);
+  if (!target) {
+    toast("无法识别分享链接", "warning");
+    return;
+  }
 
   const store = useDeepLinkStore.getState();
   if (target.source === "bilibili" && !isBiliLoggedIn()) {

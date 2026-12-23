@@ -7,7 +7,7 @@ Biu 音乐播放器 — AI Agent 工作指南
 Biu 是基于哔哩哔哩（B 站）公开接口的跨平台桌面音乐播放器，使用 Tauri 2 + Rust + React + TypeScript 构建。
 
 - **仓库**: `https://github.com/xRetia/biu`（Tauri 版位于 `beta/tauri` 分支）
-- **当前版本**: `v4.0.0-beta.1`
+- **当前版本**: `v4.0.0-beta.2`
 - **许可**: PolyForm Noncommercial 1.0.0
 - **包管理器**: pnpm 10.24.0
 - **Node 要求**: 22.17.1
@@ -58,6 +58,8 @@ biu/
 │   ├── icons/             # 应用图标与 Windows 任务栏缩略按钮图标
 │   ├── capabilities/      # 窗口权限
 │   └── tauri*.conf.json   # 窗口、打包与平台覆盖配置
+├── docs/                  # 静态页面
+│   └── share.html         # 收藏夹/歌单/房间分享页（GitHub Pages）
 ├── shared/                # 前后端共享
 │   ├── types/             # 全局类型声明（.d.ts）
 │   ├── settings/          # 默认设置
@@ -161,14 +163,24 @@ pnpm knip             # 检查未使用的代码
 - 归属：主窗口是设置的唯一写入方（多窗口各持一份内存 settings，歌词条直接写盘会互相覆盖）；歌词条只发命令 + 乐观更新本地 UI
 - 控制器：`startDesktopLyricsController()`（`src/common/utils/desktop-lyrics.ts`）在主窗口按 `desktopLyricsEnabled/Locked` 驱动窗口创建、销毁与穿透切换
 
+## 开发注意事项
+
+1. **不要在渲染进程直接访问 Node API** — 通过 `window.electron.*` 兼容层调用 Tauri command
+2. **新增 IPC 通道** — 在 `src-tauri/src/commands/` 添加 command 并在 `src-tauri/src/lib.rs` 的 `generate_handler!` 注册，前端在 `src/tauri/bridge.ts` 映射到 `window.electron`，`shared/types/renderer.d.ts` 声明类型
+3. **新增设置项** — 在 `shared/types/app-setting.d.ts` 添加字段，`shared/settings/app-settings.ts` 添加默认值，`src/store/settings.ts` 的 `partialize` 中添加持久化
+4. **修改 audio 相关逻辑** — 注意 `play-list.ts` 中的模块级变量和 `subscribe` 回调，切歌逻辑由 `playId` 变化驱动
+5. **CSS 动画** — 全局 `@keyframes` 定义在 `src/app.css`，组件内联 `style.animation` 引用
+6. **Commit 规范** — 使用 conventional commits（`feat:`, `fix:`, `refactor:` 等），husky + commitlint 自动校验
+7. **前端入口** — 渲染层入口为 `src/index.tsx`，构建配置统一在 `rsbuild.config.ts`，路径别名只有 `@/*` 与 `@shared/*`。
+
 ## 版本发布铁律
 
-- Tauri 版（`beta/tauri` 分支）对外版本号使用 `vX.Y.Z-beta.N` 形式（当前 `v4.0.0-beta.1`）。
-- `package.json` 的 `version` 写合法 semver（当前 `4.0.0-beta.1`，不带 `v`）；对外显示、README、CHANGELOG 标题与 git tag 使用带 `v` 的 `v4.0.0-beta.1`。
-- Cargo 只接受合法 semver：`src-tauri/Cargo.toml` 写 `4.0.0-beta.1`，`src-tauri/tauri.conf.json` 写 `4.0.0`（预发布标识保持纯数字，兼容 MSI 打包）；`src-tauri/src/commands/system.rs` 的 `app_version` 在 Cargo 版本前加 `v` 返回给前端展示（`v4.0.0-beta.1`）。
+- Tauri 版（`beta/tauri` 分支）对外版本号使用 `vX.Y.Z-beta.N` 形式（当前 `v4.0.0-beta.2`）。
+- `package.json` 的 `version` 写合法 semver（当前 `4.0.0-beta.2`，不带 `v`）；对外显示、README、CHANGELOG 标题与 git tag 使用带 `v` 的 `v4.0.0-beta.2`。
+- Cargo 只接受合法 semver：`src-tauri/Cargo.toml` 写 `4.0.0-beta.2`，`src-tauri/tauri.conf.json` 写 `4.0.0`（预发布标识保持纯数字，兼容 MSI 打包）；`src-tauri/src/commands/system.rs` 的 `app_version` 在 Cargo 版本前加 `v` 返回给前端展示（`v4.0.0-beta.2`）。
 - 发版必须同步 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与 `CHANGELOG.md` 标题。tag 名与 CHANGELOG 的 `##` 标题逐字符一致。
 - 发布流程：版本变更提交到 `beta/tauri` 并推送，再推送 `vX.Y.Z-beta.N` tag；由 Tauri Build workflow（推送 `beta/tauri` 自动触发或手动触发）或本地 `pnpm build` 构建并上传全平台产物。
 
 ## 修改记录
 
-本文件不再记录开发日志。所有修改记录与开发注意事项统一维护在 [开发文档.md](./开发文档.md)，新增或修改功能后请更新该文档，不要写回 AGENTS.md。
+本文件不再记录开发日志。开发注意事项见本文件「开发注意事项」章节；修改记录统一维护在 [开发文档.md](./开发文档.md)（按天汇总，每天一条，同一天内的多项修改以编号子项列出，日期倒序）。新增或修改功能后请更新该文档，不要写回 AGENTS.md。

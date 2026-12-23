@@ -7,6 +7,7 @@ pub mod font;
 pub mod furigana;
 pub mod legacy_ls;
 pub mod local_music;
+pub mod logger;
 pub mod player;
 pub mod proxy;
 #[cfg(biu_ffmpeg_remux)]
@@ -15,6 +16,7 @@ pub mod storage;
 pub mod webview_proxy;
 pub mod system;
 pub mod shortcuts;
+pub mod syncplay;
 pub mod thumbar;
 pub mod tray;
 pub mod updater;

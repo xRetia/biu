@@ -57,7 +57,7 @@ pub fn release() {
     };
     *lock(&LAST_USED) = None;
     if released {
-        eprintln!("[furigana] dictionary released");
+        crate::backend_log!("INFO", "[furigana] dictionary released");
     }
 }
 
@@ -767,7 +767,7 @@ pub fn add_furigana(text: &str) -> String {
     match convert(trimmed) {
         Ok(converted) if !converted.is_empty() => converted,
         Err(error) => {
-            eprintln!("[furigana] {}", error);
+            crate::backend_log!("WARN", "[furigana] {}", error);
             String::from(text)
         }
         _ => String::from(text),

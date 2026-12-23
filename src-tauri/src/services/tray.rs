@@ -133,7 +133,7 @@ fn native_menu(app: &AppHandle) -> Option<Menu<tauri::Wry>> {
     match build() {
         Ok(menu) => Some(menu),
         Err(error) => {
-            eprintln!("[tray] build menu failed: {:?}", error);
+            crate::backend_log!("WARN", "[tray] build menu failed: {:?}", error);
             None
         }
     }
@@ -229,7 +229,7 @@ pub fn show_menu_at(app: &AppHandle, x: f64, y: f64) {
         });
 
         if let Err(error) = builder.build() {
-            eprintln!("[tray] create menu window failed: {:?}", error);
+            crate::backend_log!("WARN", "[tray] create menu window failed: {:?}", error);
             MENU_CREATING.store(false, std::sync::atomic::Ordering::SeqCst);
         }
     });
@@ -303,7 +303,7 @@ pub fn setup(app: &AppHandle) {
     }
 
     if let Err(error) = builder.build(app) {
-        eprintln!("[tray] create tray failed: {:?}", error);
+        crate::backend_log!("WARN", "[tray] create tray failed: {:?}", error);
     }
 
 }
