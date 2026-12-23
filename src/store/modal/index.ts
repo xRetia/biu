@@ -6,6 +6,7 @@ import { createFullScreenPlayerSlice, type FullScreenPlayerModalState } from "./
 import { createImagePreviewSlice, type ImagePreviewState } from "./image-preview";
 import { createPlayListDrawerSlice, type PlayListDrawerState } from "./play-list-drawer";
 import { createReleaseNoteModalSlice, type ReleaseNoteModalState } from "./release-note-modal";
+import { createSyncplayModalSlice, type SyncplayModalState } from "./syncplay-modal";
 import { createVideoPageDownloadModalSlice, type VideoPageDownloadModalState } from "./video-page-download-modal";
 
 export type { ConfirmModalData } from "./confirm-modal";
@@ -19,7 +20,8 @@ export const useModalStore = create<
     ReleaseNoteModalState &
     FullScreenPlayerModalState &
     PlayListDrawerState &
-    ImagePreviewState
+    ImagePreviewState &
+    SyncplayModalState
 >((...a) => ({
   ...createFavSelectModalSlice(...a),
   ...createConfirmModalSlice(...a),
@@ -28,4 +30,5 @@ export const useModalStore = create<
   ...createFullScreenPlayerSlice(...a),
   ...createPlayListDrawerSlice(...a),
   ...createImagePreviewSlice(...a),
+  ...createSyncplayModalSlice(...a),
 }));

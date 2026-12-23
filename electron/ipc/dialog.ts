@@ -16,6 +16,13 @@ export function registerDialogHandlers() {
     return err === "";
   });
 
+  ipcMain.handle(channel.dialog.openLogDir, async () => {
+    const logDir = path.dirname(log.transports.file.getFile().path);
+    await fs.promises.mkdir(logDir, { recursive: true });
+    const err = await shell.openPath(logDir);
+    return err === "";
+  });
+
   ipcMain.handle(channel.dialog.showFileInFolder, (_event: IpcMainInvokeEvent, filePath: string) => {
     if (!filePath || !fs.existsSync(filePath)) {
       throw new Error("文件路径不存在");

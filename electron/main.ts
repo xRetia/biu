@@ -12,6 +12,7 @@ import { channel } from "./ipc/channel";
 import { quitAndSaveTasks } from "./ipc/download";
 import { destroyFuriganaWorker } from "./ipc/furigana";
 import { registerIpcHandlers } from "./ipc/index";
+import { destroySyncplay } from "./ipc/syncplay";
 import { destroyMiniPlayer } from "./mini-player";
 import { injectAuthCookie } from "./network/cookie";
 import { installWebRequestInterceptors } from "./network/interceptor";
@@ -218,6 +219,8 @@ if (!gotTheLock) {
     } catch (err) {
       log.warn("[main] destroyFuriganaWorker failed:", err);
     }
+
+    destroySyncplay();
 
     try {
       destroyTray();

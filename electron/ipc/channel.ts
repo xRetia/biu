@@ -13,6 +13,7 @@ export const channel = {
     selectFile: "dialog:select-file",
     openDirectory: "dialog:open-directory",
     openExternal: "dialog:open-external",
+    openLogDir: "dialog:open-log-dir",
   },
   font: {
     getFonts: "font:get-fonts",
@@ -82,6 +83,13 @@ export const channel = {
   localMusic: {
     scan: "local-music:scan",
     deleteFile: "local-music:delete-file",
+  },
+  syncplay: {
+    connect: "syncplay:connect",
+    send: "syncplay:send",
+    disconnect: "syncplay:disconnect",
+    message: "syncplay:message",
+    closed: "syncplay:closed",
   },
   window: {
     toggleMini: "window:toggle-mini",

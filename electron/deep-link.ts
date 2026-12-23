@@ -8,10 +8,18 @@ const MAX_URL_LEN = 2048;
 
 let pendingDeepLinks: string[] = [];
 
-/** 校验并规范化深链，只接受 biu://add?type=fav|bbp&id=... */
+/** 校验并规范化深链：biu://add?type=fav|bbp&id=... 或 biu://room?host=...&port=...&room=... */
 export function normalizeDeepLink(raw: string): string | null {
   const value = raw.trim().replace(/^"+|"+$/g, "");
   if (!value || value.length > MAX_URL_LEN) return null;
+
+  if (value.startsWith("biu://room?")) {
+    return normalizeRoomDeepLink(value, value.slice("biu://room?".length));
+  }
+  if (value.startsWith("biu://room/?")) {
+    // Windows ShellExecute 会把 biu://room? 规范成 biu://room/?
+    return normalizeRoomDeepLink(value, value.slice("biu://room/?".length));
+  }
 
   let query: string;
   if (value.startsWith("biu://add?")) {
@@ -49,6 +57,50 @@ export function normalizeDeepLink(raw: string): string | null {
     return /^[A-Za-z0-9_-]{1,64}$/.test(id) ? value : null;
   }
   return null;
+}
+
+function isAsciiGraphic(value: string) {
+  return /^[\x21-\x7e]*$/.test(value);
+}
+
+/** 校验一起听房间邀请深链；参数在链接里已做 URL 编码，这里只接受 ASCII 可见字符 */
+function normalizeRoomDeepLink(value: string, query: string): string | null {
+  if (!query) return null;
+  let host: string | undefined;
+  let port: string | undefined;
+  let room: string | undefined;
+  let password: string | undefined;
+
+  for (const pair of query.split("&")) {
+    const index = pair.indexOf("=");
+    if (index < 0) return null;
+    const key = pair.slice(0, index);
+    const val = pair.slice(index + 1);
+    if (key === "host") {
+      if (host !== undefined) return null;
+      host = val;
+    } else if (key === "port") {
+      if (port !== undefined) return null;
+      port = val;
+    } else if (key === "room") {
+      if (room !== undefined) return null;
+      room = val;
+    } else if (key === "password") {
+      if (password !== undefined) return null;
+      password = val;
+    } else {
+      return null;
+    }
+  }
+
+  if (host === undefined || port === undefined || room === undefined) return null;
+  if (!host || host.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(host)) return null;
+  if (!/^\d{1,5}$/.test(port)) return null;
+  const portNumber = Number(port);
+  if (!Number.isInteger(portNumber) || portNumber <= 0 || portNumber > 65535) return null;
+  if (!room || room.length > 400 || !isAsciiGraphic(room)) return null;
+  if (password !== undefined && (password.length > 256 || !isAsciiGraphic(password))) return null;
+  return value;
 }
 
 export function extractDeepLinks(args: string[]): string[] {

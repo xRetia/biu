@@ -6,6 +6,11 @@ let playerPrevHandler: ((_: Electron.IpcRendererEvent) => void) | null = null;
 let playerNextHandler: ((_: Electron.IpcRendererEvent) => void) | null = null;
 let playerToggleHandler: ((_: Electron.IpcRendererEvent) => void) | null = null;
 
+function normalizeInvokeError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return new Error(message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ""));
+}
+
 const api: ElectronAPI = {
   getStore: name => ipcRenderer.invoke(channel.store.get, name),
   setStore: (name, value: any) => ipcRenderer.invoke(channel.store.set, name, value),
@@ -13,6 +18,7 @@ const api: ElectronAPI = {
   selectDirectory: (title?: string) => ipcRenderer.invoke(channel.dialog.selectDirectory, title),
   selectFile: () => ipcRenderer.invoke(channel.dialog.selectFile),
   openDirectory: path => ipcRenderer.invoke(channel.dialog.openDirectory, path),
+  openLogDir: () => ipcRenderer.invoke(channel.dialog.openLogDir),
   showFileInFolder: filePath => ipcRenderer.invoke(channel.dialog.showFileInFolder, filePath),
   openExternal: url => ipcRenderer.invoke(channel.dialog.openExternal, url),
   onDeepLink: cb => {
@@ -241,6 +247,38 @@ const api: ElectronAPI = {
       ipcRenderer.removeListener(channel.window.enterFullScreen, enterFullScreenHandler);
       ipcRenderer.removeListener(channel.window.leaveFullScreen, leaveFullScreenHandler);
     };
+  },
+  // 一起听：由主进程维持 Syncplay TCP 连接
+  syncplayConnect: (host, port) =>
+    ipcRenderer.invoke(channel.syncplay.connect, host, port).catch(error => {
+      throw normalizeInvokeError(error);
+    }),
+  syncplaySend: line =>
+    ipcRenderer.invoke(channel.syncplay.send, line).catch(error => {
+      throw normalizeInvokeError(error);
+    }),
+  syncplayDisconnect: () => ipcRenderer.invoke(channel.syncplay.disconnect),
+  onSyncplayMessage: cb => {
+    const handler = (_: Electron.IpcRendererEvent, line: string) => {
+      try {
+        cb(line);
+      } catch (error) {
+        console.error("[preload] syncplay message callback failed:", error);
+      }
+    };
+    ipcRenderer.on(channel.syncplay.message, handler);
+    return () => ipcRenderer.removeListener(channel.syncplay.message, handler);
+  },
+  onSyncplayClosed: cb => {
+    const handler = (_: Electron.IpcRendererEvent, reason: string) => {
+      try {
+        cb(reason);
+      } catch (error) {
+        console.error("[preload] syncplay closed callback failed:", error);
+      }
+    };
+    ipcRenderer.on(channel.syncplay.closed, handler);
+    return () => ipcRenderer.removeListener(channel.syncplay.closed, handler);
   },
   // 获取下载任务列表
   getMediaDownloadTaskList: () => ipcRenderer.invoke(channel.download.getList),

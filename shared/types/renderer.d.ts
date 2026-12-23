@@ -37,6 +37,8 @@ declare global {
     selectFile: () => Promise<string | null>;
     /** 打开本地目录（默认打开下载目录） */
     openDirectory: (path?: string) => Promise<boolean>;
+    /** 打开应用日志目录 */
+    openLogDir: () => Promise<boolean>;
     /** 在外部浏览器打开链接 */
     openExternal: (url: string) => Promise<boolean>;
     /** 订阅 Biu 深链（biu://add?...） */
@@ -99,6 +101,16 @@ declare global {
     quitAndInstall: () => Promise<void>;
     /** 切换 mini/主窗口 */
     toggleMiniPlayer: () => Promise<void>;
+    /** 连接一起听（Syncplay）服务器 */
+    syncplayConnect: (host: string, port: number) => Promise<void>;
+    /** 向一起听服务器发送一行协议消息 */
+    syncplaySend: (line: string) => Promise<void>;
+    /** 断开一起听服务器连接 */
+    syncplayDisconnect: () => Promise<void>;
+    /** 订阅一起听服务器下发的消息行 */
+    onSyncplayMessage: (cb: (line: string) => void) => VoidFunction;
+    /** 订阅一起听连接断开事件 */
+    onSyncplayClosed: (cb: (reason: string) => void) => VoidFunction;
     /** 显示/隐藏桌面歌词窗口 */
     setDesktopLyricsVisible: (visible: boolean) => Promise<void>;
     /** 桌面歌词锁定开关（锁定后整条鼠标穿透） */

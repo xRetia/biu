@@ -13,8 +13,10 @@ import ImagePreview from "@/components/image-preview";
 import MarqueeLights from "@/components/marquee-lights";
 import PlayListDrawer from "@/components/music-playlist-drawer";
 import ReleaseNoteModal from "@/components/release-note-modal";
+import SyncplayModal from "@/components/syncplay-modal";
 import VideoPagesDownloadSelectModal from "@/components/video-pages-download-select-modal";
 import PlayBar from "@/layout/playbar";
+import { useModalStore } from "@/store/modal";
 import { usePlayList } from "@/store/play-list";
 import { useSettings } from "@/store/settings";
 import { useUser } from "@/store/user";
@@ -26,6 +28,8 @@ const Layout = () => {
   const updateUser = useUser(state => state.updateUser);
   const location = useLocation();
   const playbarCollapsed = useSettings(s => s.playbarCollapsed);
+  const syncplayModalOpen = useModalStore(s => s.isSyncplayModalOpen);
+  const setSyncplayModalOpen = useModalStore(s => s.setSyncplayModalOpen);
   const init = usePlayList(s => s.init);
   const fullScreenCovered = useFullScreenCovered();
 
@@ -83,6 +87,7 @@ const Layout = () => {
       <ImagePreview />
       <PlayListDrawer />
       <FullScreenPlayer />
+      <SyncplayModal isOpen={syncplayModalOpen} onOpenChange={setSyncplayModalOpen} />
     </ErrorBoundary>
   );
 };

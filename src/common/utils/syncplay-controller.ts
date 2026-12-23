@@ -1,0 +1,1999 @@
+import { addToast } from "@heroui/react";
+import log from "electron-log/renderer";
+
+import type { SyncplayRoomInvite } from "@/common/utils/syncplay-invite";
+
+import { PlayMode } from "@/common/constants/audio";
+import {
+  decodeSyncplayFile,
+  encodeSyncplayFile,
+  isSameSyncplayName,
+  syncplayFileForTrack,
+  trackFromPlayData,
+  type SyncplayFilePayload,
+  type SyncplayTrack,
+} from "@/common/utils/syncplay-file";
+import { setSyncplayHooks, withSyncplayBypass, type SyncplayHooks } from "@/common/utils/syncplay-hooks";
+import {
+  SyncplayProtocolClient,
+  type SyncplayIncoming,
+  type SyncplayOutgoing,
+  type SyncplayServerHello,
+  type SyncplaySetUserInfo,
+  type SyncplayUser,
+} from "@/common/utils/syncplay-protocol";
+import {
+  canControlPlayback,
+  canHostControl,
+  canRequestSongs,
+  decodeRoomControl,
+  decodeRoomProfile,
+  encodeRoomControl,
+  encodeRoomProfile,
+  isRoomControlEntry,
+  isRoomAdmin,
+  isRoomHost,
+  preferHostClaim,
+  type RoomControlMessage,
+  type RoomControlState,
+  type SongRequestPolicy,
+} from "@/common/utils/syncplay-room-control";
+import { useBBPTokenStore } from "@/store/bbp-token";
+import { audio, isSame, usePlayList, type PlayData, type PlayItem } from "@/store/play-list";
+import { persistSyncplayConnection, useSyncplayStore } from "@/store/syncplay";
+import { useUser } from "@/store/user";
+
+/**
+ * 一起听同步控制器。
+ *
+ * 数据面：每个客户端自己向 B 站取流并本地播放；控制面走 Syncplay 服务器。
+ * 队列存在 Syncplay 的共享播放列表里（字符串数组，每条是 encodeSyncplayFile 的结果），
+ * 播放进度/暂停由服务端每秒广播的 State 对齐。
+ */
+
+/** 房间时间线与本端偏差超过该值直接 seek 对齐；不再做变速追赶，避免听感加速 */
+const SEEK_THRESHOLD = 1;
+/** 远程切歌加载音频期间，等待元数据就绪的轮询间隔 */
+const PREPARE_POLL_INTERVAL = 120;
+const PREPARE_POLL_LIMIT = 80;
+/** 自动重连退避：最长 12 秒，避免掉线后等太久才恢复 */
+const RECONNECT_DELAYS = [1000, 2000, 3000, 5000, 8000, 12000];
+/** 重连后等待房主上报真实位置的时间窗，期间不做强制对齐，避免把本地正在播的歌拉回旧位置 */
+const RECONNECT_ALIGN_WINDOW = 2500;
+
+let protocol: SyncplayProtocolClient | undefined;
+let unlistenMessage: (() => void) | undefined;
+let unlistenClosed: (() => void) | undefined;
+let reconcileTimer: ReturnType<typeof setInterval> | undefined;
+let reconnectAttempts = 0;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let activeConnection: ConnectionParams | undefined;
+let switching = false;
+let switchingTo: string | undefined;
+let switchSeq = 0;
+let lastSwitchFailedAt = 0;
+let lastControlRebroadcastAt = 0;
+let hostElectionTimer: ReturnType<typeof setTimeout> | undefined;
+let roomPublishTimer: ReturnType<typeof setTimeout> | undefined;
+let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+let suppressClosedUntil = 0;
+let connectionSeq = 0;
+let reconnectAlignUntil = 0;
+/** 是否已收到服务端 List 成员列表（未收到时成员顺序不可靠，不能据此选举房主） */
+let listSynced = false;
+/** 当前房主声明的毫秒时间戳：并发自封时先声明者优先，房主不再被后来者抢走 */
+let hostClaimAt = 0;
+/** 服务端 List 请求重试定时器 */
+let listRetryTimers: ReturnType<typeof setTimeout>[] = [];
+/** 本次连接收到 Hello 的时间，用于成员列表缺失时的房主选举兜底 */
+let helloAt = 0;
+/** 首次进房/重连后，在确认房间队列前保留本地队列，不因服务端空队列立即清空 */
+let awaitingRoomSync = false;
+/** 最近一次本地切歌/重置时间线的时间，用于切歌加载期间暂停上报本地进度 */
+let trackChangeAt = 0;
+/** 切歌瞬间 audio 还停留的旧曲 src，用于判断新曲是否已真正加载 */
+let trackChangeSrc = "";
+/** 最近一次按房间状态尝试恢复本地播放的时间（避免每次对齐都重启加载） */
+let lastResumeAttemptAt = 0;
+/** 本端控制上报后等待房间状态确认，未确认时定时重发（应对公共服务器偶发丢包） */
+interface PendingLocalControl {
+  position: number;
+  paused: boolean;
+  at: number;
+  attempts: number;
+}
+let pendingLocalControl: PendingLocalControl | undefined;
+/** 本端是否是在成员列表未同步时兜底自选的房主（冲突时按字典序收敛，避免各执一词） */
+let selfElectedUnsynced = false;
+interface SavedLocalPlaylist {
+  list: PlayData[];
+  playId?: string;
+  nextId?: string;
+}
+let savedLocalPlaylist: SavedLocalPlaylist | undefined;
+/** 首次进入房间后的第一份房间队列是否已处理（用于房主列表优先覆盖旧房间队列） */
+let initialRoomSync = false;
+/** 收到过失效房主状态（旧房间残留），重新选举出房主后需要恢复进房前的列表 */
+let pendingHostRecovery = false;
+let activeSeq = 0;
+
+interface ConnectionParams {
+  host: string;
+  port: number;
+  username: string;
+  room: string;
+  password?: string;
+}
+
+interface CurrentRoomFile {
+  file: string;
+  payload: SyncplayFilePayload;
+  index: number;
+}
+
+function getCurrentRoomFile(): CurrentRoomFile | undefined {
+  const { playlist, playlistIndex } = useSyncplayStore.getState();
+  if (playlistIndex === null || playlistIndex < 0 || playlistIndex >= playlist.length) return undefined;
+  const file = playlist[playlistIndex];
+  const payload = decodeSyncplayFile(file);
+  if (!payload) return undefined;
+  return { file, payload, index: playlistIndex };
+}
+
+function playDataMatchesTrack(item: PlayData | undefined, track: SyncplayTrack): boolean {
+  if (!item) return false;
+  if (!isSame(item, { type: track.type, bvid: track.bvid, sid: track.sid })) return false;
+  return track.pageIndex === undefined || (item.pageIndex ?? 1) === track.pageIndex;
+}
+
+function findPlayDataByTrack(track: SyncplayTrack): PlayData | undefined {
+  const { list } = usePlayList.getState();
+  return list.find(item => playDataMatchesTrack(item, track));
+}
+
+function toPlayItem(track: SyncplayTrack): PlayItem {
+  return {
+    type: track.type,
+    bvid: track.bvid,
+    sid: track.sid,
+    title: track.title,
+    pageIndex: track.pageIndex,
+    cid: track.cid,
+    duration: track.duration,
+    cover: track.cover,
+    ownerName: track.ownerName,
+  };
+}
+
+function roomControlState(): RoomControlState {
+  const store = useSyncplayStore.getState();
+  const playList = usePlayList.getState();
+  return {
+    host: store.hostName,
+    admins: store.admins,
+    policy: store.songRequestPolicy,
+    playMode: store.roomPlayMode ?? playList.playMode,
+    rate: store.roomRate ?? playList.rate,
+    claimAt: hostClaimAt || undefined,
+  };
+}
+
+function selfName() {
+  return useSyncplayStore.getState().username;
+}
+
+function canControl() {
+  return canControlPlayback(roomControlState(), selfName());
+}
+
+/** 切歌（上一首/下一首/点播/自动切歌）与拖动进度只允许房主 */
+function canHostControlAction() {
+  return canHostControl(roomControlState(), selfName());
+}
+
+function canRequest() {
+  return canRequestSongs(roomControlState(), selfName());
+}
+
+/** Syncplay 服务器 playlistIsValid 上限：总字符 10000、条目 250，这里留出余量 */
+const SERVER_PLAYLIST_MAX_CHARS = 9960;
+const SERVER_PLAYLIST_MAX_ITEMS = 240;
+let playlistOverflowNoticeAt = 0;
+
+function notifyPlaylistOverflow(kept: number) {
+  log.warn("[syncplay] playlist overflow, truncated", { kept });
+  if (Date.now() - playlistOverflowNoticeAt < 10000) return;
+  playlistOverflowNoticeAt = Date.now();
+  addToast({ title: `房间队列超过服务器上限，仅同步前 ${kept} 首`, color: "warning" });
+}
+
+/** 把曲目列表与控制条目（成员资料、房主/权限状态）拼成完整的共享播放列表；控制条目始终排在末尾 */
+function composeRoomPlaylist(tracks: string[], stateOverride?: RoomControlState) {
+  const store = useSyncplayStore.getState();
+  const state: RoomControlState = stateOverride ?? roomControlState();
+  const entries: string[] = [];
+  const memberNames = new Set(store.members.map(member => member.name));
+  memberNames.add(store.username);
+  for (const [name, face] of Object.entries(store.avatars)) {
+    if (face && memberNames.has(name)) entries.push(encodeRoomProfile({ name, face }));
+  }
+  if (state.host) {
+    entries.push(
+      encodeRoomControl({
+        type: "state",
+        host: state.host,
+        admins: state.admins,
+        policy: state.policy,
+        playMode: state.playMode,
+        rate: state.rate,
+        claimAt: state.claimAt,
+      }),
+    );
+  }
+  // 服务器会拒绝超限的整份播放列表，这里按顺序装入能放下的曲目（控制条目优先保留）
+  let budget = SERVER_PLAYLIST_MAX_CHARS - entries.reduce((sum, entry) => sum + entry.length, 0);
+  const maxItems = SERVER_PLAYLIST_MAX_ITEMS - entries.length;
+  const kept: string[] = [];
+  for (const track of tracks) {
+    if (kept.length >= maxItems || track.length > budget) break;
+    budget -= track.length;
+    kept.push(track);
+  }
+  if (kept.length < tracks.length) notifyPlaylistOverflow(kept.length);
+  const result = [...kept, ...entries];
+  log.info("[syncplay] compose playlist", {
+    tracks: tracks.length,
+    kept: kept.length,
+    entries: entries.length,
+    chars: result.reduce((sum, entry) => sum + entry.length, 0),
+    host: state.host,
+    policy: state.policy,
+  });
+  return result;
+}
+
+function sendRoomTracks(tracks: string[], stateOverride?: RoomControlState) {
+  if (!protocol?.isLogged) return;
+  protocol.sendPlaylist(composeRoomPlaylist(tracks, stateOverride));
+}
+
+/** 把当前登录账号的头像登记到房间资料里（B 站优先，其次 BBPlayer） */
+function registerOwnProfile() {
+  const user = useUser.getState().user;
+  const bbp = useBBPTokenStore.getState().account;
+  const rawFace = user?.isLogin ? user.face : bbp?.face || undefined;
+  const face = rawFace ? rawFace.replace(/^http:\/\//, "https://") : undefined;
+  if (face) useSyncplayStore.getState().setAvatar(selfName(), face);
+}
+
+/** 把本端资料/房主状态同步给房间（通过共享播放列表的保留条目，不依赖聊天） */
+function publishRoomControl() {
+  if (!protocol?.isLogged) return;
+  const store = useSyncplayStore.getState();
+  // 没有房主状态时先不发，等房主选举广播时一起带上资料与控制条目
+  if (store.hostName) sendRoomTracks(store.playlist);
+}
+
+function sendRoomControl(message: RoomControlMessage) {
+  if (!protocol?.isLogged) return;
+  protocol.sendChat(encodeRoomControl(message));
+}
+
+/** 当前房主广播完整房间权限状态 */
+function broadcastHostState() {
+  const store = useSyncplayStore.getState();
+  if (!store.hostName || store.hostName !== store.username) return;
+  log.info("[syncplay] broadcastHostState", { host: store.hostName, tracks: store.playlist.length });
+  sendRoomTracks(store.playlist);
+}
+
+/** 判断本地播放列表与房间队列是否指向同一批曲目 */
+function sameTrackKeys(list: PlayData[], tracks: string[]) {
+  if (list.length !== tracks.length) return false;
+  return list.every((item, index) => {
+    const file = encodeSyncplayFile(trackFromPlayData(item));
+    return Boolean(file) && isSameSyncplayName(file, tracks[index]);
+  });
+}
+
+/** 用房主进房前保存的列表恢复并发布房间队列（旧房间残留/房主列表优先） */
+function publishSavedLocalList(snapshot: SavedLocalPlaylist | undefined): boolean {
+  if (!protocol?.isLogged || !snapshot || !snapshot.list.length) return false;
+  const files = snapshot.list
+    .map(item => encodeSyncplayFile(trackFromPlayData(item)))
+    .filter((file): file is string => Boolean(file));
+  if (!files.length) return false;
+  const playId =
+    snapshot.playId && snapshot.list.some(item => item.id === snapshot.playId) ? snapshot.playId : undefined;
+  const nextId =
+    snapshot.nextId && snapshot.list.some(item => item.id === snapshot.nextId) ? snapshot.nextId : undefined;
+  withSyncplayBypass(() => {
+    usePlayList.setState(state => {
+      state.list = structuredClone(snapshot.list);
+      state.playId = playId;
+      state.nextId = nextId;
+    });
+  });
+  const store = useSyncplayStore.getState();
+  store.setPlaylist(files, store.username);
+  log.info("[syncplay] publishSavedLocalList", {
+    files: files.length,
+    playId: Boolean(playId),
+    audio: Boolean(audio.src),
+    paused: audio.paused,
+  });
+  sendRoomTracks(files);
+  mirrorRoomPlaylist(files);
+  const playing = usePlayList.getState().getPlayItem();
+  const currentFile = playing ? encodeSyncplayFile(trackFromPlayData(playing)) : undefined;
+  const index = currentFile
+    ? Math.max(
+        0,
+        files.findIndex(entry => isSameSyncplayName(entry, currentFile)),
+      )
+    : 0;
+  protocol.sendPlaylistIndex(index);
+  store.setPlaylistIndex(index);
+  // 把房主本地当前播放位置作为房间时间线，避免被旧位置/0 秒拉回
+  const hasAudio = Boolean(audio.src) && Number.isFinite(audio.currentTime);
+  const position = hasAudio ? audio.currentTime : 0;
+  const paused = hasAudio ? audio.paused : true;
+  protocol.setLocalTimeline(position, paused, true);
+  pendingLocalControl = { position, paused, at: Date.now(), attempts: 0 };
+  protocol.reportLocalState({ position, paused, doSeek: true, stateChange: true });
+  return true;
+}
+
+function clearListRetryTimers() {
+  for (const timer of listRetryTimers) clearTimeout(timer);
+  listRetryTimers = [];
+}
+
+/** 服务端偶尔不回 List（公共实例常见），主动重试请求成员列表 */
+function scheduleListRequests() {
+  clearListRetryTimers();
+  for (const delay of [0, 600, 1500, 3000]) {
+    listRetryTimers.push(
+      setTimeout(() => {
+        if (!protocol?.isLogged || listSynced) return;
+        protocol.requestList();
+      }, delay),
+    );
+  }
+}
+
+/** 房主是否仍在当前房间（成员列表未同步时不做否定判断，避免误清房主） */
+function hostIsKnown(name: string) {
+  const store = useSyncplayStore.getState();
+  if (!name) return false;
+  if (name === store.username) return true;
+  if (!listSynced || store.members.length === 0) return true;
+  return store.members.some(member => member.name === name);
+}
+
+/** 当前是否由本端担任房主（房主本地播放为准，不跟随房容上报/服务端校准） */
+function selfIsHostAuthority() {
+  const store = useSyncplayStore.getState();
+  return Boolean(store.hostName) && store.hostName === store.username;
+}
+
+/** 冲突时是否应让位于新的房主主张：成员顺序已同步时按进入顺序，否则按声明时间/字典序 */
+function shouldAdoptHostClaim(claimedHost: string, claimedAt: number, existingHost: string, sender: string) {
+  const store = useSyncplayStore.getState();
+  const self = store.username;
+  const members = store.members.map(member => member.name);
+  // 房间队列里残留的旧房主（没有声明时间且成员列表未同步）遇到在场客户端自报房主时让位
+  if (
+    !listSynced &&
+    hostClaimAt === 0 &&
+    existingHost !== self &&
+    sender === claimedHost &&
+    claimedHost !== existingHost
+  ) {
+    return true;
+  }
+  const existingKnown = hostIsKnown(existingHost);
+  if (!existingKnown) return true;
+  const claimedAcceptable =
+    claimedHost === self || !listSynced || members.length === 0 || members.includes(claimedHost);
+  if (!claimedAcceptable) return false;
+  if (listSynced && members.includes(existingHost) && members.includes(claimedHost)) {
+    return preferHostClaim(claimedHost, existingHost, members, true);
+  }
+  if (claimedAt > 0 && hostClaimAt > 0 && claimedAt !== hostClaimAt) {
+    return claimedAt < hostClaimAt;
+  }
+  return preferHostClaim(claimedHost, existingHost, members, listSynced);
+}
+
+function electSelfAsHost(reason: string) {
+  const store = useSyncplayStore.getState();
+  selfElectedUnsynced = !listSynced;
+  hostClaimAt = Date.now();
+  store.setHostName(store.username);
+  log.info("[syncplay] elected host", { reason, host: store.username, members: store.members.map(m => m.name) });
+  const restore = pendingHostRecovery;
+  pendingHostRecovery = false;
+  if (restore && publishSavedLocalList(savedLocalPlaylist)) return;
+  if (!useSyncplayStore.getState().playlist.length && publishSavedLocalList(savedLocalPlaylist)) return;
+  broadcastHostState();
+}
+
+function evaluateHostElection() {
+  if (!protocol?.isLogged) return;
+  const store = useSyncplayStore.getState();
+  if (store.hostName) {
+    if (hostIsKnown(store.hostName)) return;
+    log.info("[syncplay] host invalid, re-electing", {
+      host: store.hostName,
+      members: store.members.map(m => m.name),
+      listSynced,
+    });
+    store.setHostName(undefined);
+    hostClaimAt = 0;
+    pendingHostRecovery = true;
+  }
+  if (listSynced && store.members.length > 0) {
+    // List 的成员顺序来自服务端 watcher 插入顺序，取第一个作为“最早进入者”
+    const candidate = store.members[0]?.name || store.username;
+    if (candidate === store.username) {
+      electSelfAsHost("earliest member");
+    } else {
+      selfElectedUnsynced = false;
+      hostClaimAt = 0;
+      useSyncplayStore.getState().setHostName(candidate);
+      if (!useSyncplayStore.getState().playlist.length) mirrorRoomPlaylist([]);
+      log.info("[syncplay] host decided by member order", {
+        host: candidate,
+        members: store.members.map(m => m.name),
+      });
+    }
+    return;
+  }
+  // 成员列表还没同步：等 List 重试；超时仍无结果再回退为自选房主，多端同时自选时按昵称字典序收敛
+  if (Date.now() - helloAt >= LIST_FALLBACK_DELAY) {
+    electSelfAsHost("membership unknown fallback");
+    return;
+  }
+  scheduleHostElection(400);
+}
+
+function scheduleHostElection(delay = 500) {
+  if (hostElectionTimer) return;
+  hostElectionTimer = setTimeout(() => {
+    hostElectionTimer = undefined;
+    evaluateHostElection();
+  }, delay);
+}
+
+function ensureHostElection() {
+  scheduleHostElection();
+}
+
+function handleRoomControl(sender: string, message: RoomControlMessage) {
+  const store = useSyncplayStore.getState();
+  switch (message.type) {
+    case "state": {
+      const existingHost = store.hostName;
+      const claimedHost = message.host;
+      if (!claimedHost) return;
+      const self = store.username;
+      const claimedAt = message.claimAt ?? 0;
+
+      const applyPlaySettings = () => {
+        const playMode = message.playMode;
+        const rate = message.rate;
+        if (playMode) {
+          store.setRoomPlaySettings({ playMode });
+          if (usePlayList.getState().playMode !== playMode) {
+            withSyncplayBypass(() => {
+              usePlayList.setState({ playMode: playMode as PlayMode });
+              audio.loop = playMode === PlayMode.Single;
+            });
+          }
+        }
+        if (rate) {
+          store.setRoomPlaySettings({ rate });
+          if (usePlayList.getState().rate !== rate) {
+            withSyncplayBypass(() => usePlayList.getState().setRate(rate));
+          }
+        }
+      };
+
+      // 已有房主时只接受房主本人的状态；成员/管理员回传的队列条目不能改房主与权限设置
+      if (existingHost && sender !== existingHost) {
+        if (claimedHost === existingHost) {
+          // 管理员调整播放模式/倍速会随队列条目同步：只接受这两项，不覆盖房主/管理员/点歌策略
+          const adminUpdate = isRoomAdmin(
+            { host: existingHost, admins: store.admins, policy: store.songRequestPolicy },
+            sender,
+          );
+          if (!adminUpdate) {
+            log.info("[syncplay] ignore member control state", { sender, host: claimedHost, existingHost });
+            return;
+          }
+          applyPlaySettings();
+          return;
+        }
+        // 有人主张不同的房主：按成员顺序/声明时间确定性收敛，房主不会无谓让位
+        if (!shouldAdoptHostClaim(claimedHost, claimedAt, existingHost, sender)) {
+          log.info("[syncplay] ignore control state from non-host", {
+            sender,
+            host: claimedHost,
+            existingHost,
+            claimedAt,
+            hostClaimAt,
+          });
+          return;
+        }
+      }
+
+      log.info("[syncplay] control state", {
+        sender,
+        host: message.host,
+        admins: message.admins,
+        policy: message.policy,
+        playMode: message.playMode,
+        rate: message.rate,
+        claimAt: message.claimAt,
+      });
+      const hostPresent =
+        claimedHost === self ||
+        sender === claimedHost ||
+        !listSynced ||
+        store.members.length === 0 ||
+        store.members.some(member => member.name === claimedHost);
+      if (hostPresent) {
+        if (claimedHost !== existingHost) {
+          hostClaimAt = claimedAt;
+        } else if (claimedAt && hostClaimAt === 0) {
+          hostClaimAt = claimedAt;
+        }
+        if (claimedHost !== store.username && existingHost === store.username) selfElectedUnsynced = false;
+        store.setHostName(claimedHost);
+        pendingHostRecovery = false;
+        // 刚得知房主时补发一次本端资料（头像/昵称）到房间队列保留条目
+        if (claimedHost !== existingHost && claimedHost !== store.username) publishRoomControl();
+      } else {
+        // 状态里的房主已经不在房间（旧房间残留）：不采用旧房主，交给重新选举
+        pendingHostRecovery = true;
+        store.setHostName(undefined);
+        hostClaimAt = 0;
+        ensureHostElection();
+      }
+      store.setAdmins(message.admins);
+      store.setSongRequestPolicy(message.policy);
+      applyPlaySettings();
+      return;
+    }
+    case "query":
+      if (isRoomHost(roomControlState(), sender)) broadcastHostState();
+      return;
+    case "transfer":
+      if (sender !== store.hostName || !message.target) return;
+      hostClaimAt = Date.now();
+      store.setHostName(message.target);
+      store.setAdmins(store.admins.filter(admin => admin !== message.target));
+      if (message.target === store.username) broadcastHostState();
+      return;
+    case "grant":
+      if (sender !== store.hostName || !message.target) return;
+      store.setAdmins([...store.admins, message.target]);
+      return;
+    case "revoke":
+      if (sender !== store.hostName || !message.target) return;
+      store.setAdmins(store.admins.filter(admin => admin !== message.target));
+      return;
+    case "policy":
+      if (sender !== store.hostName) return;
+      store.setSongRequestPolicy(message.policy);
+      return;
+  }
+}
+
+/** 把房间共享队列镜像到软件播放列表：进入房间后软件播放列表默认跟随房主 */
+function mirrorRoomPlaylist(tracks: string[]) {
+  const current = usePlayList.getState().list;
+  const next: PlayData[] = [];
+  const used = new Set<string>();
+  for (const file of tracks) {
+    const payload = decodeSyncplayFile(file);
+    if (!payload) continue;
+    const existing = current.find(item => !used.has(item.id) && playDataMatchesTrack(item, payload));
+    if (existing) {
+      used.add(existing.id);
+      next.push(existing);
+      continue;
+    }
+    next.push({
+      id: `sp${Date.now()}${Math.random().toString(36).slice(2, 8)}`,
+      type: payload.type,
+      bvid: payload.bvid,
+      sid: payload.sid,
+      title: payload.title,
+      pageIndex: payload.pageIndex,
+      cid: payload.cid,
+      duration: payload.duration,
+      cover: payload.cover,
+      ownerName: payload.ownerName,
+    });
+  }
+  const same = current.length === next.length && current.every((item, index) => item.id === next[index].id);
+  if (same) return;
+  withSyncplayBypass(() => {
+    usePlayList.setState(state => {
+      state.list = next;
+      if (state.playId && !next.some(item => item.id === state.playId)) state.playId = undefined;
+      if (state.nextId && !next.some(item => item.id === state.nextId)) state.nextId = undefined;
+    });
+  });
+}
+
+/** 本地乐观切到房间队列中的某首（不等服务端广播） */
+function playLocalRoomFile(index: number) {
+  const file = useSyncplayStore.getState().playlist[index];
+  const payload = decodeSyncplayFile(file);
+  if (!payload) return;
+  withSyncplayBypass(() => {
+    void usePlayList.getState().play(toPlayItem(payload));
+  });
+}
+
+/** 把本地播放列表编码成房间队列（无法共享的本地曲目会被过滤） */
+function encodeLocalListToRoomFiles(): string[] {
+  return usePlayList
+    .getState()
+    .list.map(item => encodeSyncplayFile(trackFromPlayData(item)))
+    .filter((file): file is string => Boolean(file));
+}
+
+/** 房主/管理员在软件里完成操作后，把本地列表与当前曲目同步到房间 */
+function syncRoomFromLocal(ensurePlaying = false) {
+  if (!protocol?.isLogged) return;
+  const wasPendingLocalPlay = pendingLocalPlay;
+  pendingLocalPlay = false;
+  const store = useSyncplayStore.getState();
+  const prevPlaylist = store.playlist;
+  const prevIndex = store.playlistIndex;
+  const prevCurrent = prevIndex !== null ? prevPlaylist[prevIndex] : undefined;
+  const files = encodeLocalListToRoomFiles();
+  if (!files.length) {
+    log.info("[syncplay] syncRoomFromLocal (empty queue)");
+    sendRoomTracks([]);
+    store.setPlaylist([], store.username);
+    mirrorRoomPlaylist([]);
+    protocol.sendPlaylistIndex(0);
+    store.setPlaylistIndex(null);
+    return;
+  }
+  const playing = usePlayList.getState().getPlayItem();
+  const currentFile = playing ? encodeSyncplayFile(trackFromPlayData(playing)) : undefined;
+  if (!currentFile) {
+    // 当前播放项不可共享（本地音乐等）：只同步列表，不改房间当前曲目，避免误切到第一首
+    log.info("[syncplay] syncRoomFromLocal (list only, unshareable current)", {
+      files: files.length,
+      playing: playing?.title,
+    });
+    sendRoomTracks(files);
+    store.setPlaylist(files, store.username);
+    mirrorRoomPlaylist(files);
+    return;
+  }
+  const index = Math.max(
+    0,
+    files.findIndex(entry => isSameSyncplayName(entry, currentFile)),
+  );
+  const trackChanged = !prevCurrent || !isSameSyncplayName(prevCurrent, currentFile);
+  log.info("[syncplay] syncRoomFromLocal", {
+    files: files.length,
+    index,
+    prevIndex,
+    trackChanged,
+    playing: playing?.title,
+  });
+  sendRoomTracks(files);
+  store.setPlaylist(files, store.username);
+  mirrorRoomPlaylist(files);
+  if (trackChanged) {
+    protocol.sendPlaylistIndex(index);
+    useSyncplayStore.getState().setPlaylistIndex(index);
+    resetRoomTimelineForNewTrack();
+  } else if (prevIndex !== index) {
+    protocol.sendPlaylistIndex(index);
+    useSyncplayStore.getState().setPlaylistIndex(index);
+  }
+  // 本地正在播放，或控制者主动点播/切歌（音频可能还在异步加载）而房间仍停在暂停时，把播放状态同步给房间；
+  // 切歌分支已经 resetRoomTimelineForNewTrack 上报过，这里只处理同一首恢复/点播的情况
+  const roomWasPaused = wasPendingLocalPlay || protocol.getRoomPaused();
+  if (!trackChanged && (ensurePlaying || !audio.paused) && roomWasPaused) {
+    log.info("[syncplay] syncRoomFromLocal: ensure playing state", {
+      position: audio.currentTime,
+      paused: audio.paused,
+      ensurePlaying,
+      wasPendingLocalPlay,
+    });
+    reportLocalControl(audio.currentTime, false);
+  }
+}
+
+/** 本地发起控制后上报服务端，stateChange 会触发服务端强制广播 */
+function reportLocalControl(position?: number, paused?: boolean) {
+  if (!protocol?.isLogged) return;
+  const item = usePlayList.getState().getPlayItem();
+  if (!item) return;
+  const actualPosition = position ?? audio.currentTime;
+  const reportPosition = Number.isFinite(actualPosition) ? Math.max(0, actualPosition) : 0;
+  const reportPaused = paused ?? audio.paused;
+  log.info("[syncplay] report local control", { position: reportPosition, paused: reportPaused, title: item.title });
+  // 先乐观更新本地房间时间线，避免回声到达前被对齐定时器按旧状态暂停/拉回
+  protocol.setLocalTimeline(reportPosition, reportPaused, true);
+  pendingLocalControl = { position: reportPosition, paused: reportPaused, at: Date.now(), attempts: 0 };
+  protocol.reportLocalState({
+    position: reportPosition,
+    paused: reportPaused,
+    doSeek: true,
+    stateChange: true,
+  });
+}
+
+/** 服务端状态应用后确认本端控制是否已生效，生效后停止重发 */
+function confirmPendingLocalControl(room: { position: number; paused: boolean; receivedAt: number }) {
+  if (!pendingLocalControl) return;
+  if (room.paused !== pendingLocalControl.paused) return;
+  const elapsed = room.paused ? 0 : Math.max(0, (Date.now() - room.receivedAt) / 1000);
+  const roomPosition = room.position + elapsed;
+  if (Math.abs(roomPosition - pendingLocalControl.position) > 3) return;
+  log.info("[syncplay] local control confirmed", {
+    position: pendingLocalControl.position,
+    paused: pendingLocalControl.paused,
+  });
+  pendingLocalControl = undefined;
+}
+
+/** 服务端未回声时重发本端控制，避免公共实例偶发丢消息导致操作不生效 */
+function retryPendingLocalControl() {
+  if (!pendingLocalControl || !protocol?.isLogged) return;
+  if (Date.now() - pendingLocalControl.at < 1000) return;
+  if (pendingLocalControl.attempts >= 2) {
+    pendingLocalControl = undefined;
+    return;
+  }
+  pendingLocalControl.attempts += 1;
+  pendingLocalControl.at = Date.now();
+  log.warn("[syncplay] retry local control", {
+    position: pendingLocalControl.position,
+    paused: pendingLocalControl.paused,
+    attempt: pendingLocalControl.attempts,
+  });
+  protocol.setLocalTimeline(pendingLocalControl.position, pendingLocalControl.paused, true);
+  protocol.reportLocalState({
+    position: pendingLocalControl.position,
+    paused: pendingLocalControl.paused,
+    doSeek: true,
+    stateChange: true,
+  });
+}
+
+/** 切到新曲目时把房间时间线重置到 0 并开始播放 */
+function resetRoomTimelineForNewTrack() {
+  if (!protocol?.isLogged) return;
+  trackChangeAt = Date.now();
+  trackChangeSrc = audio.src;
+  log.info("[syncplay] reset room timeline → 0 playing");
+  protocol.setLocalTimeline(0, false, true);
+  pendingLocalControl = { position: 0, paused: false, at: Date.now(), attempts: 0 };
+  protocol.reportLocalState({ position: 0, paused: false, doSeek: true, stateChange: true });
+}
+
+/** 房主/管理员主动点播/切歌前，若房间还停在暂停，先把本端时间线预置为播放，
+ *  避免 loadAndPlay 读到房间暂停而停在 prepared 不播放（第一首/同曲恢复点播场景） */
+function prepareLocalTimelineForPlayback(position: number) {
+  if (!protocol?.isLogged || !protocol.room || !canControl()) return;
+  if (!protocol.getRoomPaused()) return;
+  const safePosition = Math.max(0, Number.isFinite(position) ? position : 0);
+  protocol.setLocalTimeline(safePosition, false);
+  pendingLocalPlay = true;
+  log.info("[syncplay] preset local timeline playing before action", { position: safePosition });
+}
+
+function resetPlaybackRate() {
+  const rate = usePlayList.getState().rate || 1;
+  if (audio.playbackRate !== rate) audio.playbackRate = rate;
+}
+
+/** 异常/对齐日志节流时间戳 */
+let lastAbnormalLogAt = 0;
+let lastStateLogAt = 0;
+let lastStateLogPaused: boolean | undefined;
+let lastReportLogAt = 0;
+/** 控制者主动点播前把本地时间线预置为播放时，记录房间原本处于暂停，供后续 syncRoomFromLocal 上报播放状态 */
+let pendingLocalPlay = false;
+/** 成员列表缺失时等待 List 的最长时间，超时后回退为自选房主 */
+const LIST_FALLBACK_DELAY = 2500;
+
+/** 服务端广播了新房间状态后，把本地播放器对齐过去（在回复 State 之前调用） */
+function applyRoomState(options?: { allowHost?: boolean }) {
+  if (!protocol?.isLogged) return;
+  // 还没收到服务端 State 时不做对齐（getRoomPaused 默认 true 会误暂停并把进度归零）
+  if (!protocol.room) return;
+  // 房主本地播放为准，不跟随服务端/房客上报的进度校准；仅显式控制（如管理员暂停/seek）可让房主跟随
+  if (!options?.allowHost && selfIsHostAuthority()) return;
+  // 远程切歌加载中由 waitForPrepared 负责对齐，避免用旧音频干扰新曲加载；
+  // 本地切歌后音频加载完成前也先不对齐，避免把旧音频位置套到新曲上
+  if (switching || Date.now() - trackChangeAt < 1000) return;
+  if (!options?.allowHost && Date.now() < reconnectAlignUntil) return;
+  const current = getCurrentRoomFile();
+  if (!current) return;
+
+  const targetKey = `${current.file}`;
+  const playing = usePlayList.getState().getPlayItem();
+  // 曲目匹配但音频还没加载（刚进房/同曲恢复等）时也走切换加载流程，确保第一首能起播
+  if (!playDataMatchesTrack(playing, current.payload) || !audio.src) {
+    if (switching && switchingTo === targetKey) return;
+    log.info("[syncplay] applyRoomState → switchToRemoteTrack", {
+      index: current.index,
+      title: current.payload.title,
+      reason: !audio.src ? "audio-not-loaded" : "track-mismatch",
+      playing: playing?.title,
+    });
+    void switchToRemoteTrack(current.payload, targetKey);
+    return;
+  }
+
+  const roomPosition = protocol.getRoomPosition();
+  const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+  // 房间位置超出当前曲目时长（旧曲位置残留等异常状态）时忽略，避免把本地拉到结尾停住
+  if (duration > 0 && roomPosition > duration + 1) {
+    if (Date.now() - lastAbnormalLogAt > 5000) {
+      lastAbnormalLogAt = Date.now();
+      log.warn("[syncplay] ignore abnormal room state", { roomPosition, duration, title: current.payload.title });
+    }
+    return;
+  }
+  const seekTarget =
+    duration > 0 ? Math.min(Math.max(0, roomPosition), Math.max(0, duration - 0.25)) : Math.max(0, roomPosition);
+  const roomPaused = protocol.getRoomPaused();
+  const drift = audio.currentTime - roomPosition;
+
+  if (roomPaused) {
+    if (!audio.paused) {
+      log.info("[syncplay] room paused → pause local", { position: audio.currentTime });
+      audio.pause();
+      usePlayList.setState({ isPlaying: false });
+    }
+    if (Math.abs(drift) > 0.25) audio.currentTime = seekTarget;
+    resetPlaybackRate();
+    return;
+  }
+
+  audio.loop = false;
+  if (audio.paused) {
+    if (audio.ended) {
+      // 本地已播完：房间还没到曲末（提前结束）就回到房间位置续播；否则等房主切歌广播
+      if (duration > 0 && roomPosition < duration - 5) {
+        log.warn("[syncplay] local ended early, resume from room position", { roomPosition, duration });
+        audio.currentTime = seekTarget;
+        void audio.play().catch(() => {});
+      }
+      return;
+    }
+    if (Math.abs(drift) > SEEK_THRESHOLD) {
+      log.info("[syncplay] resume local at room position", { from: audio.currentTime, to: seekTarget, drift });
+      audio.currentTime = seekTarget;
+    }
+    // 走原生恢复播放流程：缓存链接失效时会自动重新取流/重试，比裸 audio.play() 可靠
+    if (Date.now() - lastResumeAttemptAt > 2500) {
+      lastResumeAttemptAt = Date.now();
+      void withSyncplayBypass(() => usePlayList.getState().togglePlay());
+    }
+  } else {
+    // 不做变速追赶，偏差超过阈值时直接跳齐，保证几个人同一时间听同一首歌
+    if (Math.abs(drift) > SEEK_THRESHOLD) {
+      log.info("[syncplay] seek align", { from: audio.currentTime, to: seekTarget, drift });
+      audio.currentTime = seekTarget;
+    }
+    resetPlaybackRate();
+  }
+}
+
+/** 远程切歌：把房间曲目加入本地队列并驱动播放，等元数据就绪后对齐位置 */
+async function switchToRemoteTrack(track: SyncplayTrack, targetKey: string) {
+  if (Date.now() - lastSwitchFailedAt < 3000) return;
+  const seq = ++switchSeq;
+  switching = true;
+  switchingTo = targetKey;
+  trackChangeAt = Date.now();
+  log.info("[syncplay] switchToRemoteTrack", {
+    title: track.title,
+    bvid: track.bvid,
+    sid: track.sid,
+    page: track.pageIndex,
+  });
+  try {
+    const existing = findPlayDataByTrack(track);
+    if (existing) {
+      // playListItem 在曲目已存在时会设置 playId 并记录随机历史；同一首但音频未加载/暂停时会 resume 起播
+      await withSyncplayBypass(() => usePlayList.getState().playListItem(existing.id));
+    } else {
+      await withSyncplayBypass(async () => {
+        await usePlayList.getState().play(toPlayItem(track));
+      });
+    }
+    if (seq === switchSeq) await waitForPrepared(track);
+  } catch (error) {
+    lastSwitchFailedAt = Date.now();
+    log.warn("[syncplay] switch track failed", String(error));
+  } finally {
+    if (seq === switchSeq) {
+      switching = false;
+      switchingTo = undefined;
+    }
+  }
+}
+
+async function waitForPrepared(track: SyncplayTrack) {
+  for (let i = 0; i < PREPARE_POLL_LIMIT; i++) {
+    if (!protocol?.isLogged) return;
+    const current = usePlayList.getState().getPlayItem();
+    const ready =
+      playDataMatchesTrack(current, track) && audio.src && !Number.isNaN(audio.duration) && audio.duration > 0;
+    if (ready) {
+      const roomPosition = protocol.getRoomPosition();
+      const maxSafe = Math.max(0, audio.duration - 0.25);
+      // 切歌瞬间可能还拿着旧曲目的位置，超出时长时从头开始，避免直接跳到结尾
+      const safePosition = roomPosition > audio.duration ? 0 : Math.min(roomPosition, maxSafe);
+      if (Math.abs(audio.currentTime - safePosition) > 0.25) audio.currentTime = safePosition;
+      const shouldPlay = !protocol.getRoomPaused() && audio.paused;
+      if (shouldPlay) {
+        await audio.play().catch(() => {});
+      }
+      log.info("[syncplay] waitForPrepared ready", {
+        title: track.title,
+        position: Number(audio.currentTime.toFixed(2)),
+        paused: audio.paused,
+        duration: audio.duration,
+        roomPosition: Number(roomPosition.toFixed(2)),
+      });
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, PREPARE_POLL_INTERVAL));
+  }
+  log.warn("[syncplay] waitForPrepared timeout", {
+    title: track.title,
+    src: Boolean(audio.src),
+    duration: audio.duration,
+  });
+}
+
+function announceLocalFile() {
+  const item = usePlayList.getState().getPlayItem();
+  if (!item) return;
+  const file = syncplayFileForTrack(trackFromPlayData(item));
+  if (file) protocol?.sendFile(file);
+}
+
+function handleMessage(message: SyncplayIncoming) {
+  const store = useSyncplayStore.getState();
+  if (message.Hello) {
+    const hello = message.Hello as SyncplayServerHello;
+    listSynced = false;
+    helloAt = Date.now();
+    clearListRetryTimers();
+    store.setMotd(hello.motd || undefined);
+    store.setServerVersion(hello.realversion || hello.version);
+    const previousName = store.username;
+    if (hello.username) store.setConnectionParams({ username: hello.username });
+    if (hello.username && hello.username !== previousName) {
+      const current = useSyncplayStore.getState();
+      // 只有自己原本是房主/管理员时才需要把名字改成服务端分配的新名字，别把别人的房主状态清掉
+      if (current.hostName === previousName) current.setHostName(hello.username);
+      if (current.admins.includes(previousName)) {
+        current.setAdmins(current.admins.map(admin => (admin === previousName ? hello.username! : admin)));
+      }
+    }
+    store.setStatus("connected");
+    store.setError(undefined);
+    log.info("[syncplay] hello", {
+      username: hello.username,
+      room: hello.room?.name,
+      server: hello.realversion || hello.version,
+      reconnect: reconnectAttempts > 0,
+    });
+    const wasReconnect = reconnectAttempts > 0;
+    reconnectAttempts = 0;
+    scheduleListRequests();
+    protocol?.sendSetReady(true);
+    sendRoomControl({ type: "query" });
+    registerOwnProfile();
+    announceLocalFile();
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    // 心跳降到 3 秒：和官方客户端接近，减少公共服务器压力与限流概率
+    heartbeatTimer = setInterval(() => protocol?.heartbeat(), 3000);
+    ensureHostElection();
+    if (wasReconnect) {
+      // 重连后先等房主/管理员把本地真实播放位置同步回房间，期间不做强制对齐
+      reconnectAlignUntil = Date.now() + RECONNECT_ALIGN_WINDOW;
+      setTimeout(() => {
+        if (!protocol?.isLogged || !canControl()) return;
+        const currentTrack = getCurrentRoomFile();
+        const playing = usePlayList.getState().getPlayItem();
+        if (!currentTrack || !playDataMatchesTrack(playing, currentTrack.payload) || !audio.src) return;
+        reportLocalControl(audio.currentTime, audio.paused);
+      }, 1200);
+    }
+    publishRoomControl();
+    // 进入空房间且本地有队列：稍等列表同步完成后确认房间确实为空，再把本地队列发布为房间队列，
+    // 避免进入已有房间时用本地镜像列表覆盖房主的房间列表
+    if (roomPublishTimer) clearTimeout(roomPublishTimer);
+    roomPublishTimer = setTimeout(() => {
+      roomPublishTimer = undefined;
+      initialRoomSync = false;
+      awaitingRoomSync = false;
+      if (!protocol?.isLogged) return;
+      const current = useSyncplayStore.getState();
+      if (current.playlist.length) return;
+      const selfIsHost = Boolean(current.hostName) && current.hostName === current.username;
+      const otherHost = Boolean(current.hostName) && current.hostName !== current.username;
+      if (otherHost) {
+        // 房主是别人且队列为空：跟随房主的空队列
+        mirrorRoomPlaylist([]);
+        return;
+      }
+      if (!selfIsHost) return;
+      // 自己是房主：发布进房前/当前的本地列表作为房间队列
+      if (publishSavedLocalList(savedLocalPlaylist)) return;
+      broadcastHostState();
+    }, 1800);
+    return;
+  }
+  if (message.Error) {
+    const text = message.Error.message || "Syncplay 服务器返回错误";
+    log.warn("[syncplay] server error", text);
+    store.setError(text);
+    addToast({ title: text, color: "danger" });
+    if (store.status === "connecting") {
+      // 握手阶段被服务端拒绝（如密码错误），不再自动重连
+      activeConnection = undefined;
+      reconnectAttempts = 0;
+      store.setStatus("disconnected");
+      setSyncplayHooks(undefined);
+    }
+    return;
+  }
+  if (message.Chat) {
+    const control = decodeRoomControl(message.Chat.message);
+    if (control) {
+      handleRoomControl(message.Chat.username, control);
+      return;
+    }
+    // 控制消息即使被服务端截断也不进入聊天
+    if (message.Chat.message.startsWith("[[BIU]]")) return;
+    store.pushChat({ username: message.Chat.username, message: message.Chat.message, at: Date.now() });
+    return;
+  }
+  if (message.List) {
+    const members: {
+      name: string;
+      room?: string;
+      file?: SyncplayUser["file"];
+      isReady?: boolean | null;
+      controller?: boolean;
+    }[] = [];
+    for (const [room, roomUsers] of Object.entries(message.List)) {
+      for (const [name, info] of Object.entries(roomUsers)) {
+        members.push({ name, room, file: info.file, isReady: info.isReady, controller: info.controller });
+      }
+    }
+    const selfName = store.username;
+    if (selfName && !members.some(member => member.name === selfName)) {
+      members.push({ name: selfName, room: useSyncplayStore.getState().room });
+    }
+    listSynced = true;
+    clearListRetryTimers();
+    store.setMembers(members);
+    if (selfElectedUnsynced) {
+      const earliest = members[0]?.name;
+      if (earliest && earliest !== selfName) {
+        // 之前是成员列表缺失时兜底自选的房主，拿到完整成员列表后让给最早进入者
+        useSyncplayStore.getState().setHostName(undefined);
+        hostClaimAt = 0;
+      }
+      selfElectedUnsynced = false;
+    }
+    log.info("[syncplay] members", {
+      self: selfName,
+      members: members.map(member => member.name),
+      host: store.hostName,
+    });
+    ensureHostElection();
+    return;
+  }
+  if (!message.Set) return;
+  const set = message.Set;
+  if (set.playlistChange) {
+    const rawFiles = Array.isArray(set.playlistChange.files) ? set.playlistChange.files : [];
+    const user = set.playlistChange.user ?? null;
+    const tracks: string[] = [];
+    const hostStateHosts: string[] = [];
+    for (const file of rawFiles) {
+      if (!isRoomControlEntry(file)) {
+        tracks.push(file);
+        continue;
+      }
+      const profile = decodeRoomProfile(file);
+      if (profile) {
+        useSyncplayStore.getState().setAvatar(profile.name, profile.face);
+        continue;
+      }
+      const control = decodeRoomControl(file);
+      if (control) {
+        if (control.type === "state") hostStateHosts.push(control.host);
+        handleRoomControl(user ?? "", control);
+      }
+    }
+    const previous = useSyncplayStore.getState().playlist;
+    const same = previous.length === tracks.length && previous.every((file, index) => file === tracks[index]);
+    log.info("[syncplay] playlistChange", {
+      user,
+      tracks: tracks.length,
+      raw: rawFiles.length,
+      chars: rawFiles.reduce((sum, file) => sum + file.length, 0),
+      hostStates: hostStateHosts,
+      same,
+    });
+    const liveStore = useSyncplayStore.getState();
+    const selfIsHostNow = Boolean(liveStore.hostName) && liveStore.hostName === liveStore.username;
+    // 自己是房主时收到的空队列回声（自封房主时的状态广播）不清空本地列表
+    if (tracks.length === 0 && selfIsHostNow && user === liveStore.username && usePlayList.getState().list.length > 0) {
+      return;
+    }
+    if (initialRoomSync) {
+      initialRoomSync = false;
+      const current = useSyncplayStore.getState();
+      const selfIsHost = Boolean(current.hostName) && current.hostName === current.username;
+      if (
+        selfIsHost &&
+        tracks.length > 0 &&
+        savedLocalPlaylist &&
+        savedLocalPlaylist.list.length > 0 &&
+        !sameTrackKeys(savedLocalPlaylist.list, tracks)
+      ) {
+        // 房主首次进入残留旧队列的房间（同名房间/旧昵称残留）：以房主进房前的列表为准
+        if (publishSavedLocalList(savedLocalPlaylist)) return;
+      }
+    }
+    store.setPlaylist(tracks, user);
+    if (tracks.length > 0) awaitingRoomSync = false;
+    // 刚进房间/重连时服务器会先推一份空列表 / 房主自己发出的空队列回声：保留本地列表
+    if (!(tracks.length === 0 && (roomPublishTimer || awaitingRoomSync || selfIsHostNow))) {
+      mirrorRoomPlaylist(tracks);
+    }
+    if (user && user !== store.username && !same) {
+      addToast({ title: `${user} 更新了播放列表`, color: "default" });
+    }
+    if (!same) applyRoomState();
+    // 房主状态条目被其他客户端（旧版/未同步状态的成员）的队列更新覆盖时，房主自动补发
+    const current = useSyncplayStore.getState();
+    const selfIsHost = Boolean(current.hostName) && current.hostName === current.username;
+    const hostStateValid = hostStateHosts.length > 0 && hostStateHosts.every(host => host === current.username);
+    if (selfIsHost && !hostStateValid && user !== current.username && Date.now() - lastControlRebroadcastAt > 1500) {
+      lastControlRebroadcastAt = Date.now();
+      broadcastHostState();
+    }
+    return;
+  }
+  if (set.playlistIndex) {
+    const index = typeof set.playlistIndex.index === "number" ? set.playlistIndex.index : null;
+    const previousIndex = store.playlistIndex;
+    store.setPlaylistIndex(index);
+    const user = set.playlistIndex.user ?? null;
+    const title = index !== null ? decodeSyncplayFile(useSyncplayStore.getState().playlist[index])?.title : undefined;
+    log.info("[syncplay] playlistIndex", { user, index, previousIndex, title });
+    if (user && user !== store.username && index !== null) {
+      const payload = decodeSyncplayFile(useSyncplayStore.getState().playlist[index]);
+      if (payload?.title) addToast({ title: `${user} 切到了《${payload.title}》`, color: "default" });
+    }
+    if (index !== previousIndex) applyRoomState();
+    return;
+  }
+  if (set.ready) {
+    const ready = Boolean(set.ready.isReady);
+    if (!set.ready.username || set.ready.username === store.username) store.setReady(ready);
+    return;
+  }
+  if (set.user) {
+    handleUserUpdate(set.user);
+    return;
+  }
+  if (set.room?.name) {
+    store.setConnectionParams({ room: set.room.name });
+  }
+}
+
+function handleUserUpdate(users: Record<string, SyncplaySetUserInfo>) {
+  const store = useSyncplayStore.getState();
+  const current = new Map(store.members.map(member => [member.name, member]));
+  const leftNames: string[] = [];
+  const joinedNames: string[] = [];
+  for (const [name, info] of Object.entries(users)) {
+    if (info.event?.left) {
+      leftNames.push(name);
+      current.delete(name);
+      continue;
+    }
+    if (info.event?.joined) joinedNames.push(name);
+    const existing = current.get(name);
+    current.set(name, {
+      name,
+      room: info.room?.name ?? existing?.room,
+      file: info.file ?? existing?.file,
+      isReady: existing?.isReady ?? null,
+      controller: existing?.controller,
+    });
+  }
+  // 服务端用户事件里不包含自己时补上自己，保证成员顺序与房主离开后的候选列表完整
+  if (store.username && !current.has(store.username)) {
+    current.set(store.username, { name: store.username, room: store.room });
+  }
+  store.setMembers([...current.values()]);
+  if (joinedNames.length || leftNames.length) {
+    log.info("[syncplay] userUpdate", { joined: joinedNames, left: leftNames, host: store.hostName });
+  }
+
+  // 房主离开：优先移交给管理员，否则按成员顺序选最早进入者，所有端结果一致
+  if (store.hostName && leftNames.includes(store.hostName)) {
+    const remaining = [...current.values()].map(member => member.name);
+    const nextHost = store.admins.find(admin => remaining.includes(admin)) || remaining[0];
+    if (nextHost) {
+      hostClaimAt = nextHost === store.username ? Date.now() : 0;
+      store.setHostName(nextHost);
+      pendingHostRecovery = false;
+      if (nextHost === store.username) broadcastHostState();
+    }
+  }
+  // 房主不在剩余成员里（加入前就已离开/旧状态残留）：清掉后重新选举
+  const latest = useSyncplayStore.getState();
+  if (
+    latest.hostName &&
+    latest.hostName !== latest.username &&
+    listSynced &&
+    current.size > 0 &&
+    !current.has(latest.hostName)
+  ) {
+    hostClaimAt = 0;
+    latest.setHostName(undefined);
+  }
+  // 新房主/管理员广播当前房间状态，新成员才能知道权限
+  if (isRoomHost(roomControlState(), store.username) && (joinedNames.length || leftNames.length)) {
+    broadcastHostState();
+  }
+  ensureHostElection();
+}
+
+function installHooks() {
+  audio.loop = false;
+  const hooks: SyncplayHooks = {
+    togglePlay: () => {
+      if (!protocol?.isLogged) return false;
+      if (!canControl()) {
+        addToast({ title: "只有房主或管理员可以控制播放", color: "warning" });
+        return true;
+      }
+      if (!usePlayList.getState().getPlayItem()) {
+        if (!canHostControlAction()) {
+          addToast({ title: "只有房主可以切歌/选歌，可先把歌曲添加到播放列表", color: "warning" });
+          return true;
+        }
+        // 房间已有队列但本地还没有当前播放项：直接起播房间当前（或第一首）曲目
+        const { playlist, playlistIndex } = useSyncplayStore.getState();
+        if (!playlist.length) return false;
+        const index =
+          playlistIndex !== null && playlistIndex >= 0 && playlistIndex < playlist.length ? playlistIndex : 0;
+        protocol.sendPlaylistIndex(index);
+        useSyncplayStore.getState().setPlaylistIndex(index);
+        resetRoomTimelineForNewTrack();
+        playLocalRoomFile(index);
+        return true;
+      }
+      // 放行软件本身的完整播放逻辑，再把结果同步给房间
+      const wasPaused = audio.paused;
+      const targetPaused = !wasPaused;
+      const position = audio.currentTime;
+      // 先乐观更新本地时间线，loadAndPlay 与对齐定时器都看到目标状态，避免被旧状态按回暂停
+      protocol.setLocalTimeline(position, targetPaused, true);
+      withSyncplayBypass(() => usePlayList.getState().togglePlay());
+      reportLocalControl(position, targetPaused);
+      return true;
+    },
+    seek: seconds => {
+      if (!protocol?.isLogged) return false;
+      if (!canHostControlAction()) {
+        addToast({ title: "只有房主可以拖动播放进度", color: "warning" });
+        return true;
+      }
+      const paused = protocol.getRoomPaused();
+      withSyncplayBypass(() => usePlayList.getState().seek(seconds));
+      reportLocalControl(seconds, paused);
+      return true;
+    },
+    next: () => {
+      if (!protocol?.isLogged) return false;
+      if (!canHostControlAction()) {
+        addToast({ title: "只有房主可以切歌", color: "warning" });
+        return true;
+      }
+      prepareLocalTimelineForPlayback(0);
+      void (async () => {
+        await withSyncplayBypass(() => usePlayList.getState().next());
+        syncRoomFromLocal(true);
+      })();
+      return true;
+    },
+    prev: () => {
+      if (!protocol?.isLogged) return false;
+      if (!canHostControlAction()) {
+        addToast({ title: "只有房主可以切歌", color: "warning" });
+        return true;
+      }
+      prepareLocalTimelineForPlayback(0);
+      void (async () => {
+        await withSyncplayBypass(() => usePlayList.getState().prev());
+        syncRoomFromLocal(true);
+      })();
+      return true;
+    },
+    togglePlayMode: () => {
+      if (!protocol?.isLogged) return false;
+      if (!canControl()) {
+        addToast({ title: "只有房主或管理员可以调整播放模式", color: "warning" });
+        return true;
+      }
+      withSyncplayBypass(() => usePlayList.getState().togglePlayMode());
+      useSyncplayStore.getState().setRoomPlaySettings({ playMode: usePlayList.getState().playMode });
+      sendRoomTracks(useSyncplayStore.getState().playlist);
+      return true;
+    },
+    setRate: rate => {
+      if (!protocol?.isLogged) return false;
+      if (!canControl()) {
+        addToast({ title: "只有房主或管理员可以调整播放速度", color: "warning" });
+        return true;
+      }
+      withSyncplayBypass(() => usePlayList.getState().setRate(rate));
+      useSyncplayStore.getState().setRoomPlaySettings({ rate });
+      sendRoomTracks(useSyncplayStore.getState().playlist);
+      return true;
+    },
+    playItemById: id => {
+      if (!protocol?.isLogged) return false;
+      if (!canHostControlAction()) {
+        addToast({ title: "只有房主可以切歌/选歌，可先把歌曲添加到播放列表", color: "warning" });
+        return true;
+      }
+      const sameTrack = usePlayList.getState().playId === id;
+      prepareLocalTimelineForPlayback(sameTrack ? audio.currentTime : 0);
+      void (async () => {
+        await withSyncplayBypass(() => usePlayList.getState().playListItem(id));
+        syncRoomFromLocal(true);
+      })();
+      return true;
+    },
+    play: item => {
+      if (!protocol?.isLogged) return false;
+      if (!canHostControlAction()) {
+        addToast({ title: "只有房主可以切歌/选歌，可先把歌曲添加到播放列表", color: "warning" });
+        return true;
+      }
+      const currentItem = usePlayList.getState().getPlayItem();
+      const sameTrack = Boolean(
+        currentItem &&
+        isSame(currentItem, { type: item.type, bvid: item.bvid, sid: item.sid }) &&
+        (item.pageIndex === undefined || (currentItem.pageIndex ?? 1) === item.pageIndex),
+      );
+      prepareLocalTimelineForPlayback(sameTrack ? audio.currentTime : 0);
+      void (async () => {
+        await withSyncplayBypass(() => usePlayList.getState().play(item));
+        syncRoomFromLocal(true);
+      })();
+      return true;
+    },
+    playList: items => {
+      if (!protocol?.isLogged) return false;
+      if (!canHostControlAction()) {
+        addToast({ title: "只有房主可以切歌/选歌，可先把歌曲添加到播放列表", color: "warning" });
+        return true;
+      }
+      prepareLocalTimelineForPlayback(0);
+      void (async () => {
+        await withSyncplayBypass(() => usePlayList.getState().playList(items));
+        syncRoomFromLocal(true);
+      })();
+      return true;
+    },
+    addList: items => {
+      if (!protocol?.isLogged) return false;
+      if (!canRequest()) {
+        addToast({ title: "没有点歌权限，请向房主或管理员申请", color: "warning" });
+        return true;
+      }
+      void (async () => {
+        await withSyncplayBypass(() => usePlayList.getState().addList(items));
+        syncRoomFromLocal();
+      })();
+      return true;
+    },
+    addToNext: item => {
+      if (!protocol?.isLogged) return false;
+      if (!canRequest()) {
+        addToast({ title: "没有点歌权限，请向房主或管理员申请", color: "warning" });
+        return true;
+      }
+      void (async () => {
+        await withSyncplayBypass(() => usePlayList.getState().addToNext(item));
+        syncRoomFromLocal();
+      })();
+      return true;
+    },
+    remove: item => {
+      if (!protocol?.isLogged) return false;
+      if (!canRequest()) {
+        addToast({ title: "没有点歌权限，请向房主或管理员申请", color: "warning" });
+        return true;
+      }
+      void (async () => {
+        await withSyncplayBypass(() => usePlayList.getState().del(item.id));
+        syncRoomFromLocal();
+      })();
+      return true;
+    },
+    delPage: id => {
+      if (!protocol?.isLogged) return false;
+      if (!canRequest()) {
+        addToast({ title: "没有点歌权限，请向房主或管理员申请", color: "warning" });
+        return true;
+      }
+      void (async () => {
+        await withSyncplayBypass(() => usePlayList.getState().delPage(id));
+        syncRoomFromLocal();
+      })();
+      return true;
+    },
+    clear: () => {
+      if (!protocol?.isLogged) return false;
+      if (!canRequest()) {
+        addToast({ title: "没有点歌权限，请向房主或管理员申请", color: "warning" });
+        return true;
+      }
+      withSyncplayBypass(() => usePlayList.getState().clear());
+      syncRoomFromLocal();
+      return true;
+    },
+    onEnded: () => {
+      if (!protocol?.isLogged) return false;
+      // 自动切歌只由房主端触发，管理员/成员端播完等待房主广播
+      if (!canHostControlAction()) return true;
+      const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+      const roomPosition = protocol.getRoomPosition();
+      // 本地提前播完但房间进度离曲末还远（时长不一致/位置偏差）：不切歌，回到房间位置续播
+      if (!protocol.getRoomPaused() && duration > 0 && roomPosition < duration - 5) {
+        log.warn("[syncplay] ended early, realign instead of next", { duration, roomPosition });
+        const target = Math.min(Math.max(0, roomPosition), Math.max(0, duration - 0.25));
+        audio.currentTime = target;
+        void audio.play().catch(() => {});
+        return true;
+      }
+      log.info("[syncplay] ended → next", {
+        duration,
+        roomPosition,
+        title: usePlayList.getState().getPlayItem()?.title,
+      });
+      // 放行软件本身的切歌逻辑（随机/顺序/历史记录），再把新曲目同步给房间
+      prepareLocalTimelineForPlayback(0);
+      void (async () => {
+        await withSyncplayBypass(() => usePlayList.getState().next());
+        syncRoomFromLocal(true);
+      })();
+      return true;
+    },
+    getTarget: () => {
+      if (!protocol?.isLogged || !protocol.room) return undefined;
+      return { position: protocol.getRoomPosition(), paused: protocol.getRoomPaused() };
+    },
+    onLocalTrackChanged: item => {
+      trackChangeAt = Date.now();
+      trackChangeSrc = audio.src;
+      log.info("[syncplay] local track changed", {
+        title: item.title,
+        switching,
+        playlistIndex: useSyncplayStore.getState().playlistIndex,
+      });
+      if (!protocol?.isLogged || switching) return;
+      // 本地切到房间队列里的另一首（如点了房间队列或列表里点歌）：把房间索引指过去
+      const file = encodeSyncplayFile(trackFromPlayData(item));
+      if (!file) return;
+      const { playlist, playlistIndex } = useSyncplayStore.getState();
+      const index = playlist.findIndex(entry => isSameSyncplayName(entry, file));
+      if (index === -1) return;
+      const info = syncplayFileForTrack(trackFromPlayData(item));
+      if (info) protocol.sendFile(info);
+      if (index !== playlistIndex) {
+        protocol.sendPlaylistIndex(index);
+        useSyncplayStore.getState().setPlaylistIndex(index);
+        resetRoomTimelineForNewTrack();
+      }
+    },
+  };
+  setSyncplayHooks(hooks);
+}
+
+function clearRoomSessionTimers() {
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = undefined;
+  }
+  if (hostElectionTimer) {
+    clearTimeout(hostElectionTimer);
+    hostElectionTimer = undefined;
+  }
+  if (roomPublishTimer) {
+    clearTimeout(roomPublishTimer);
+    roomPublishTimer = undefined;
+  }
+  clearListRetryTimers();
+}
+
+function clearTimers() {
+  if (reconcileTimer) {
+    clearInterval(reconcileTimer);
+    reconcileTimer = undefined;
+  }
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+  }
+  clearRoomSessionTimers();
+}
+
+/** 重连前清掉上一连接遗留的房主/成员状态，以服务端当前房间状态为准重新收敛 */
+function prepareReconnectState() {
+  const store = useSyncplayStore.getState();
+  log.info("[syncplay] reset room state for reconnect", { previousHost: store.hostName });
+  store.setHostName(undefined);
+  store.setAdmins([]);
+  store.setMembers([]);
+  store.setPlaylistIndex(null);
+  listSynced = false;
+  hostClaimAt = 0;
+  awaitingRoomSync = true;
+  initialRoomSync = true;
+  pendingHostRecovery = false;
+  pendingLocalControl = undefined;
+  selfElectedUnsynced = false;
+}
+
+async function disposeTransport() {
+  suppressClosedUntil = Date.now() + 1500;
+  unlistenMessage?.();
+  unlistenClosed?.();
+  unlistenMessage = undefined;
+  unlistenClosed = undefined;
+  try {
+    await window.electron.syncplayDisconnect();
+  } catch {
+    // 未连接时忽略
+  }
+}
+
+let outgoingChain: Promise<unknown> = Promise.resolve();
+
+/** 串行发送，保证 Syncplay 消息按调用顺序到达服务器 */
+function sendOutgoing(message: SyncplayOutgoing) {
+  const line = JSON.stringify(message);
+  outgoingChain = outgoingChain
+    .catch(() => {})
+    .then(() =>
+      Promise.race([
+        window.electron.syncplaySend(line),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("syncplay send timeout")), 5000)),
+      ]),
+    )
+    .catch(error => {
+      log.warn("[syncplay] send failed", String(error));
+    });
+}
+
+function scheduleReconnect() {
+  if (!activeConnection) return;
+  const delay = RECONNECT_DELAYS[Math.min(reconnectAttempts, RECONNECT_DELAYS.length - 1)];
+  reconnectAttempts += 1;
+  log.warn("[syncplay] schedule reconnect", { delay, attempt: reconnectAttempts });
+  useSyncplayStore.getState().setStatus("reconnecting");
+  useSyncplayStore.getState().setError(undefined);
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => {
+    if (!activeConnection) return;
+    void connectTransport(activeConnection).catch(() => {});
+  }, delay);
+}
+
+async function connectTransport(connection: ConnectionParams) {
+  const isReconnect = reconnectAttempts > 0;
+  const seq = ++connectionSeq;
+  activeSeq = seq;
+  clearRoomSessionTimers();
+  log.info("[syncplay] connect", { host: connection.host, port: connection.port, room: connection.room, seq });
+  await disposeTransport();
+  if (isReconnect) prepareReconnectState();
+  protocol?.reset();
+  protocol = new SyncplayProtocolClient({
+    username: connection.username,
+    room: connection.room,
+    password: connection.password,
+    send: message => {
+      sendOutgoing(message);
+    },
+    onStateApplied: (state, room) => {
+      const now = Date.now();
+      if (now - lastStateLogAt > 5000 || room.paused !== lastStateLogPaused) {
+        lastStateLogAt = now;
+        lastStateLogPaused = room.paused;
+        log.info("[syncplay] state", {
+          position: Number(room.position.toFixed(2)),
+          paused: room.paused,
+          setBy: room.setBy,
+        });
+      }
+      confirmPendingLocalControl(room);
+      if (selfIsHostAuthority()) {
+        // 房主默认忽略周期状态校准；只有别人主动控制（管理员暂停/seek 等）带 doSeek 的广播才跟随
+        const playstate = state.playstate;
+        if (playstate?.doSeek && playstate.setBy && playstate.setBy !== selfName()) {
+          log.info("[syncplay] host follow explicit control", {
+            setBy: playstate.setBy,
+            paused: playstate.paused,
+            position: Number((playstate.position ?? 0).toFixed(2)),
+          });
+          applyRoomState({ allowHost: true });
+        }
+        return;
+      }
+      applyRoomState();
+    },
+    getLocalPlaystate: () => {
+      if (!protocol?.room) return undefined;
+      const roomPosition = protocol.getRoomPosition();
+      const roomPos = Number.isFinite(roomPosition) ? Math.max(0, roomPosition) : 0;
+      const reportPaused = protocol.getRoomPaused();
+      const sinceTrackChange = Date.now() - trackChangeAt;
+      // 切歌/加载期间本地音频不可信，但必须继续上报房间推算位置：
+      // 同步服务端会用最慢成员的位置校准房间进度，空着不报会把房间进度拉回旧值
+      if (
+        switching ||
+        sinceTrackChange < 1500 ||
+        (trackChangeSrc && audio.src === trackChangeSrc && sinceTrackChange < 10000)
+      ) {
+        return { position: roomPos, paused: reportPaused };
+      }
+      const current = getCurrentRoomFile();
+      const playing = usePlayList.getState().getPlayItem();
+      const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+      const localValid =
+        current !== undefined &&
+        playDataMatchesTrack(playing, current.payload) &&
+        Boolean(audio.src) &&
+        !audio.error &&
+        Number.isFinite(audio.currentTime) &&
+        (duration === 0 || audio.currentTime <= duration + 1);
+      // 只有本地确实在播放时才上报本机进度；暂停/加载失败时上报房间位置，避免把服务端进度拖住
+      const local = localValid && !audio.paused ? Math.max(0, audio.currentTime) : 0;
+      // 房间位置超出当前曲目时长（旧位置残留）时不采用
+      const safeRoom = duration > 0 && roomPos > duration + 1 ? 0 : roomPos;
+      // 上报本地实际进度供服务端校准房间位置：本地落后时取房间推算位置避免拖住进度，
+      // 本地超前（如重连后房间位置还停在旧值）时用本地值把房间位置拉回正常
+      const reportPosition = Math.max(local, safeRoom);
+      const now = Date.now();
+      if (now - lastReportLogAt > 5000) {
+        lastReportLogAt = now;
+        log.info("[syncplay] report local position", {
+          position: Number(reportPosition.toFixed(2)),
+          local: Number(local.toFixed(2)),
+          room: Number(roomPos.toFixed(2)),
+          paused: reportPaused,
+          title: playing?.title,
+        });
+      }
+      return { position: reportPosition, paused: reportPaused };
+    },
+  });
+  unlistenMessage = window.electron.onSyncplayMessage(line => {
+    if (seq !== activeSeq) return;
+    let parsed: SyncplayIncoming;
+    try {
+      parsed = JSON.parse(line) as SyncplayIncoming;
+    } catch {
+      return;
+    }
+    protocol?.handleIncoming(parsed);
+    handleMessage(parsed);
+  });
+  unlistenClosed = window.electron.onSyncplayClosed(reason => {
+    if (seq !== activeSeq) return;
+    log.warn("[syncplay] connection closed", reason);
+    if (Date.now() < suppressClosedUntil) return;
+    protocol?.reset();
+    if (activeConnection) scheduleReconnect();
+  });
+  try {
+    await window.electron.syncplayConnect(connection.host, connection.port);
+    protocol.connect();
+    // 握手超时保护：TCP 连上但服务器不回 Hello 时不能一直卡在“连接中”
+    const pendingProtocol = protocol;
+    setTimeout(() => {
+      if (protocol !== pendingProtocol || pendingProtocol.isLogged) return;
+      if (activeConnection !== connection) return;
+      log.warn("[syncplay] handshake timeout");
+      pendingProtocol.reset();
+      void disposeTransport();
+      useSyncplayStore.getState().setStatus("reconnecting");
+      useSyncplayStore.getState().setError("连接超时：服务器未完成 Syncplay 握手，正在重试");
+      addToast({ title: "一起听连接超时，正在重试", color: "warning" });
+      scheduleReconnect();
+    }, 12000);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    useSyncplayStore.getState().setError(message);
+    if (reconnectAttempts > 0 && activeConnection) {
+      // 重连失败：保留 activeConnection，按退避继续重试
+      useSyncplayStore.getState().setStatus("reconnecting");
+      scheduleReconnect();
+    } else {
+      useSyncplayStore.getState().setStatus("disconnected");
+      addToast({ title: message, color: "danger" });
+      activeConnection = undefined;
+      setSyncplayHooks(undefined);
+    }
+    throw error;
+  }
+}
+
+export async function joinSyncplayRoom(params: {
+  serverHost: string;
+  serverPort: number;
+  username: string;
+  room: string;
+  password?: string;
+}) {
+  const host = params.serverHost.trim();
+  const username = params.username.trim().slice(0, 16);
+  const room = params.room.trim().slice(0, 35);
+  if (!host || !username || !room) {
+    throw new Error("服务器、昵称和房间名不能为空");
+  }
+  log.info("[syncplay] join", {
+    host,
+    port: params.serverPort,
+    room,
+    username,
+    list: usePlayList.getState().list.length,
+    playing: usePlayList.getState().getPlayItem()?.title,
+  });
+  clearTimers();
+  reconnectAttempts = 0;
+  reconnectAlignUntil = 0;
+  initialRoomSync = true;
+  awaitingRoomSync = true;
+  listSynced = false;
+  hostClaimAt = 0;
+  helloAt = 0;
+  pendingHostRecovery = false;
+  pendingLocalControl = undefined;
+  selfElectedUnsynced = false;
+  // 保存进房前的本地播放列表：非房主退出房间后恢复，房间期间本地列表只是临时跟随房主
+  const localPlayList = usePlayList.getState();
+  savedLocalPlaylist = {
+    list: structuredClone(localPlayList.list),
+    playId: localPlayList.playId,
+    nextId: localPlayList.nextId,
+  };
+  const store = useSyncplayStore.getState();
+  store.resetRoom();
+  store.setConnectionParams({
+    serverHost: host,
+    serverPort: params.serverPort,
+    username,
+    room,
+    password: params.password ?? "",
+  });
+  store.setStatus("connecting");
+  persistSyncplayConnection({ serverHost: host, serverPort: params.serverPort, username, room });
+  activeConnection = { host, port: params.serverPort, username, room, password: params.password };
+  installHooks();
+  try {
+    await connectTransport(activeConnection);
+  } catch (error) {
+    savedLocalPlaylist = undefined;
+    throw error;
+  }
+  let membersRefreshTicks = 0;
+  reconcileTimer = setInterval(() => {
+    if (!protocol?.isLogged) return;
+    retryPendingLocalControl();
+    membersRefreshTicks += 1;
+    if (membersRefreshTicks % 8 === 0) protocol.requestList();
+    if (selfIsHostAuthority()) return;
+    const roomState = protocol.room;
+    if (roomState) applyRoomState();
+  }, 1000);
+}
+
+/** 通过分享链接的房间邀请直接加入（昵称优先 B 站用户名，其次上次昵称/BBPlayer 名，最后随机） */
+export async function joinSyncplayRoomFromInvite(invite: SyncplayRoomInvite) {
+  const user = useUser.getState().user;
+  const biliName = user?.isLogin ? user.uname : "";
+  const stored = useSyncplayStore.getState().username;
+  const bbp = useBBPTokenStore.getState().account;
+  const preferred = (biliName || stored || bbp?.name || "").slice(0, 16);
+  const username = preferred || `Biu${Math.floor(1000 + Math.random() * 9000)}`;
+  await joinSyncplayRoom({
+    serverHost: invite.host,
+    serverPort: invite.port,
+    username,
+    room: invite.room,
+    password: invite.password,
+  });
+}
+
+export async function leaveSyncplayRoom() {
+  const leavingStore = useSyncplayStore.getState();
+  const wasHost = Boolean(leavingStore.hostName) && leavingStore.hostName === leavingStore.username;
+  log.info("[syncplay] leave", { wasHost, room: leavingStore.room });
+  const snapshot = savedLocalPlaylist;
+  clearTimers();
+  activeSeq = 0;
+  activeConnection = undefined;
+  reconnectAttempts = 0;
+  reconnectAlignUntil = 0;
+  setSyncplayHooks(undefined);
+  audio.loop = usePlayList.getState().playMode === PlayMode.Single;
+  resetPlaybackRate();
+  await disposeTransport();
+  protocol?.reset();
+  protocol = undefined;
+  switching = false;
+  switchingTo = undefined;
+  const store = useSyncplayStore.getState();
+  store.resetRoom();
+  store.setStatus("disconnected");
+  store.setError(undefined);
+  // 房主保留房间队列作为自己的播放列表；管理员/成员退出后恢复进房前的本地播放列表
+  if (snapshot && !wasHost) {
+    const playId =
+      snapshot.playId && snapshot.list.some(item => item.id === snapshot.playId) ? snapshot.playId : undefined;
+    const nextId =
+      snapshot.nextId && snapshot.list.some(item => item.id === snapshot.nextId) ? snapshot.nextId : undefined;
+    withSyncplayBypass(() => {
+      usePlayList.setState(state => {
+        state.list = snapshot.list;
+        state.playId = playId;
+        state.nextId = nextId;
+      });
+    });
+  }
+  savedLocalPlaylist = undefined;
+  initialRoomSync = false;
+  awaitingRoomSync = false;
+  listSynced = false;
+  hostClaimAt = 0;
+  helloAt = 0;
+  pendingHostRecovery = false;
+  pendingLocalControl = undefined;
+  selfElectedUnsynced = false;
+}
+
+/** 房间内且当前用户没有点歌权限（供调用方在添加操作后避免再弹成功提示） */
+export function isSyncplayRequestBlocked() {
+  return Boolean(protocol?.isLogged) && !canRequest();
+}
+
+export function sendSyncplayChat(message: string) {
+  const text = message.trim().slice(0, 150);
+  if (!text) return;
+  if (!protocol?.isLogged) {
+    addToast({ title: "尚未连接到一起听房间", color: "warning" });
+    return;
+  }
+  protocol.sendChat(text);
+  // 乐观显示，服务端回显会被 pushChat 去重
+  useSyncplayStore.getState().pushChat({ username: selfName(), message: text, at: Date.now() });
+}
+
+/** 房主设置点歌权限 */
+export function setRoomSongRequestPolicy(policy: SongRequestPolicy) {
+  if (!isRoomHost(roomControlState(), selfName())) return;
+  useSyncplayStore.getState().setSongRequestPolicy(policy);
+  broadcastHostState();
+}
+
+export function grantRoomAdmin(name: string) {
+  if (!isRoomHost(roomControlState(), selfName()) || !name) return;
+  const admins = useSyncplayStore.getState().admins;
+  if (!admins.includes(name) && admins.length >= 3) {
+    addToast({ title: "管理员最多 3 人", color: "warning" });
+    return;
+  }
+  useSyncplayStore.getState().setAdmins([...admins, name]);
+  broadcastHostState();
+}
+
+export function revokeRoomAdmin(name: string) {
+  if (!isRoomHost(roomControlState(), selfName()) || !name) return;
+  useSyncplayStore.getState().setAdmins(useSyncplayStore.getState().admins.filter(admin => admin !== name));
+  broadcastHostState();
+}
+
+export function transferRoomHost(name: string) {
+  if (!isRoomHost(roomControlState(), selfName()) || !name || name === selfName()) return;
+  const store = useSyncplayStore.getState();
+  const admins = store.admins.filter(admin => admin !== name);
+  const claimAt = Date.now();
+  // 先以新房主身份广播一次完整状态（保留当前播放模式/倍速），再由本地切换
+  sendRoomTracks(store.playlist, {
+    ...roomControlState(),
+    host: name,
+    admins,
+    policy: store.songRequestPolicy,
+    claimAt,
+  });
+  hostClaimAt = claimAt;
+  store.setAdmins(admins);
+  store.setHostName(name);
+}
+
+export function setSyncplayReady(ready: boolean) {
+  if (!protocol?.isLogged) return;
+  protocol.sendSetReady(ready);
+  useSyncplayStore.getState().setReady(ready);
+}
+
+/** 本地切歌（曲目已在队列里）后告诉房间当前在播什么 */
+export function announceSyncplayLocalFile() {
+  announceLocalFile();
+}
+
+/** 本地自然切到下一首后，把播放列表索引同步到房间 */
+export function syncPlaylistIndexFromLocalItem() {
+  if (!protocol?.isLogged) return;
+  const item = usePlayList.getState().getPlayItem();
+  if (!item) return;
+  const file = encodeSyncplayFile(trackFromPlayData(item));
+  if (!file) return;
+  const { playlist } = useSyncplayStore.getState();
+  const index = playlist.findIndex(entry => isSameSyncplayName(entry, file));
+  if (index === -1) return;
+  if (useSyncplayStore.getState().playlistIndex !== index) {
+    protocol.sendPlaylistIndex(index);
+    useSyncplayStore.getState().setPlaylistIndex(index);
+  }
+}
+
+export function isSyncplayLoggedIn() {
+  return Boolean(protocol?.isLogged);
+}
+
+/** 主动刷新房间成员列表（打开一起听弹窗/窗口回到前台时调用） */
+export function refreshSyncplayMembers() {
+  if (!protocol?.isLogged) return;
+  protocol.requestList();
+}
+
+/** 切到房间共享队列的指定下标（队列面板点击用） */
+export function selectSyncplayIndex(index: number) {
+  if (!protocol?.isLogged) return;
+  const { playlist } = useSyncplayStore.getState();
+  if (index < 0 || index >= playlist.length) return;
+  protocol.sendPlaylistIndex(index);
+  useSyncplayStore.getState().setPlaylistIndex(index);
+  resetRoomTimelineForNewTrack();
+  playLocalRoomFile(index);
+  applyRoomState();
+}

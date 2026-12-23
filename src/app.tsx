@@ -10,6 +10,7 @@ import { startDesktopLyricsController } from "./common/utils/desktop-lyrics";
 import { toggleMiniMode } from "./common/utils/mini-player";
 import { mapKeyToElectronAccelerator } from "./common/utils/shortcut";
 import ImportFavLinkModal from "./components/import-fav-link-modal";
+import SyncplayInviteModal from "./components/syncplay-invite-modal";
 import Theme from "./components/theme";
 import routes from "./routes";
 import { useAppUpdateStore } from "./store/app-update";
@@ -235,6 +236,7 @@ export function App() {
       />
       <Theme>{routeElement}</Theme>
       <ImportFavLinkModal />
+      <SyncplayInviteModal />
     </HeroUIProvider>
   );
 }

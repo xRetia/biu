@@ -1,5 +1,7 @@
 import { create } from "zustand";
 
+import { isSyncplayActive } from "@/common/utils/syncplay-hooks";
+
 interface ProgressState {
   currentTime: number;
   setCurrentTime: (time: number) => void;
@@ -20,6 +22,7 @@ export const usePlayProgress = create<ProgressState>((set, get) => ({
     return 0;
   },
   saveCurrentTime: () => {
+    if (isSyncplayActive()) return;
     if (get().currentTime) {
       localStorage.setItem("play-current-time", get().currentTime.toString());
     }

@@ -10,6 +10,7 @@ import { registerLocalMusicHandlers } from "./local-music";
 import { registerLyricsHandlers } from "./lyrics";
 import { registerShortcutHandlers } from "./shortcut";
 import { registerStoreHandlers } from "./store";
+import { registerSyncplayHandlers } from "./syncplay";
 import { registerWindowHandlers } from "./window";
 
 export function registerIpcHandlers(props: IpcHandlerProps) {
@@ -24,4 +25,5 @@ export function registerIpcHandlers(props: IpcHandlerProps) {
   registerLyricsHandlers();
   registerLocalMusicHandlers();
   registerDeepLinkHandlers();
+  registerSyncplayHandlers(props);
 }
