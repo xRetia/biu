@@ -1,5 +1,28 @@
 # Changelog
 
+## v3.3.0-xretia
+
+[compare changes](https://github.com/xRetia/biu/compare/v3.2.1-xretia...v3.3.0-xretia)
+
+这一版把一起听（Syncplay）与收藏夹/歌单分享带到 Electron 版，并优化了歌词匹配、登录状态与收藏夹删除体验。
+
+### 🚀 新功能
+
+- **一起听（Syncplay）**：通过 Syncplay 服务器与好友在同一房间同步听歌，房主控制播放与切歌，支持管理员、点歌权限、房间聊天、房间分享与 `biu://room` 深链邀请；同步 Tauri 版最新实现，支持 WebSocket（`wss://`）传输、官方/备用/免费/自定义服务器下拉、房间队列封面与作者补全、断线重连后恢复房间队列 ([700d4a8](https://github.com/xRetia/biu/commit/700d4a8), [74516a0](https://github.com/xRetia/biu/commit/74516a0))
+- **收藏夹/歌单分享**：支持生成收藏夹/BBPlayer 歌单分享链接与分享页，通过链接添加收藏夹、订阅歌单，深链导入前弹出确认 ([d11735a](https://github.com/xRetia/biu/commit/d11735a), [89c7e88](https://github.com/xRetia/biu/commit/89c7e88), [a28933d](https://github.com/xRetia/biu/commit/a28933d))
+- **分享页支持房间链接**：分享页可直接唤起客户端确认加入一起听房间 ([1087777](https://github.com/xRetia/biu/commit/1087777))
+
+### 🩹 修复问题
+
+- **歌词**：切到下一首后重新抓取歌词，修复后续歌曲没有歌词；优化歌手版本匹配与跨阶段择优，修复纯音乐占位误选与歌手过滤误伤同名歌名，补充跨语言标题匹配 ([2eada89](https://github.com/xRetia/biu/commit/2eada89), [122ed4b](https://github.com/xRetia/biu/commit/122ed4b), [56c3d82](https://github.com/xRetia/biu/commit/56c3d82), [9dd4280](https://github.com/xRetia/biu/commit/9dd4280))
+- **登录状态**：修复提示登录成功但实际未登录 ([95ce3ef](https://github.com/xRetia/biu/commit/95ce3ef))
+- **收藏夹/歌单删除**：删除改为仅从侧边栏移除，不再误删 B 站收藏夹与 BBPlayer 歌单 ([4248f50](https://github.com/xRetia/biu/commit/4248f50), [cf03a4d](https://github.com/xRetia/biu/commit/cf03a4d))
+- **分享链接与深链**：支持 B 站新版 `/list/ml` 收藏夹地址与已是完整 mlid 的 fid，兼容 Windows ShellExecute 的 `biu://add/?` 形式 ([ec92e3d](https://github.com/xRetia/biu/commit/ec92e3d), [efcdf45](https://github.com/xRetia/biu/commit/efcdf45), [0c71705](https://github.com/xRetia/biu/commit/0c71705))
+
+### 🏡 Chore
+
+- 移除 QQ 群聊入口、配置与 QQ 客户端自动安装实现 ([5593714](https://github.com/xRetia/biu/commit/5593714))
+
 ## v3.2.1-xretia
 
 [compare changes](https://github.com/xRetia/biu/compare/v3.1.0-xretia...v3.2.1-xretia)
