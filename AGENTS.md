@@ -58,8 +58,10 @@ biu/
 │   ├── icons/             # 应用图标与 Windows 任务栏缩略按钮图标
 │   ├── capabilities/      # 窗口权限
 │   └── tauri*.conf.json   # 窗口、打包与平台覆盖配置
-├── docs/                  # 静态页面
-│   └── share.html         # 收藏夹/歌单/房间分享页（GitHub Pages）
+├── docs/                  # 静态页面（GitHub Pages）
+│   ├── index.html         # 官网首页（与 master 发布目录保持一致）
+│   ├── screenshots/       # 官网首页与分享页引用的截图/图标
+│   └── share.html         # 收藏夹/歌单/房间分享页
 ├── shared/                # 前后端共享
 │   ├── types/             # 全局类型声明（.d.ts）
 │   ├── settings/          # 默认设置
