@@ -520,4 +520,18 @@ describe("一起听成员资料", () => {
     expect(isRoomControlEntry("biu://mv/BV1?x=1")).toBe(false);
     expect(decodeRoomControl(encoded)).toBeUndefined();
   });
+
+  it("头像资料仅保留 http(s) 头像地址，忽略非链接协议", () => {
+    expect(decodeRoomProfile(encodeRoomProfile({ name: "甲", face: "http://i0.hdslb.com/a.jpg" }))?.face).toBe(
+      "http://i0.hdslb.com/a.jpg",
+    );
+    expect(decodeRoomProfile(encodeRoomProfile({ name: "乙", face: "javascript:alert(1)" }))).toEqual({
+      name: "乙",
+      face: undefined,
+    });
+    expect(decodeRoomProfile(encodeRoomProfile({ name: "丙", face: "data:text/html,x" }))).toEqual({
+      name: "丙",
+      face: undefined,
+    });
+  });
 });

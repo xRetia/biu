@@ -76,6 +76,60 @@ pub fn normalize_deep_link(raw: &str) -> Option<String> {
     }
 }
 
+fn decode_ascii_percent(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return None;
+            }
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok()?;
+            let byte = u8::from_str_radix(hex, 16).ok()?;
+            if !byte.is_ascii() {
+                return None;
+            }
+            decoded.push(byte);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn valid_room_host(value: &str) -> Option<bool> {
+    let host = decode_ascii_percent(value)?;
+    let host = host.trim();
+    if host.is_empty() || host.len() > 128 {
+        return None;
+    }
+
+    let lower = host.to_ascii_lowercase();
+    let ws_scheme = ["wss://", "ws://"]
+        .iter()
+        .find(|scheme| lower.starts_with(**scheme))
+        .and_then(|scheme| host.get(scheme.len()..));
+    match ws_scheme {
+        Some(authority) => {
+            let valid = !authority.is_empty()
+                && authority.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric()
+                        || matches!(byte, b'.' | b'_' | b'-' | b':' | b'[' | b']')
+                });
+            valid.then_some(true)
+        }
+        None => {
+            let valid = host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':'));
+            valid.then_some(false)
+        }
+    }
+}
+
 /// 校验一起听房间邀请深链；参数在链接里已做 URL 编码，这里只接受 ASCII 可见字符
 fn normalize_room_deep_link(value: &str, query: &str) -> Option<String> {
     if query.is_empty() {
@@ -102,25 +156,20 @@ fn normalize_room_deep_link(value: &str, query: &str) -> Option<String> {
     }
 
     let host = host?;
-    let port = port?;
+    let is_ws_host = valid_room_host(host)?;
     let room = room?;
-    if host.is_empty()
-        || host.len() > 128
-        || !host
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':'))
-    {
-        return None;
-    }
-    if port.is_empty()
-        || port.len() > 5
-        || !port.bytes().all(|byte| byte.is_ascii_digit())
-        || port
-            .parse::<u32>()
-            .map(|number| number == 0 || number > 65535)
-            .unwrap_or(true)
-    {
-        return None;
+    if !is_ws_host {
+        let port = port?;
+        if port.is_empty()
+            || port.len() > 5
+            || !port.bytes().all(|byte| byte.is_ascii_digit())
+            || port
+                .parse::<u32>()
+                .map(|number| number == 0 || number > 65535)
+                .unwrap_or(true)
+        {
+            return None;
+        }
     }
     if room.is_empty() || room.len() > 400 || !room.bytes().all(|byte| byte.is_ascii_graphic()) {
         return None;
@@ -383,6 +432,10 @@ mod tests {
         assert_eq!(normalize_deep_link(link), Some(String::from(link)));
         // Windows ShellExecute 会把 biu://room? 规范成 biu://room/?
         let link = "biu://room/?host=syncplay.pl&port=8999&room=test";
+        assert_eq!(normalize_deep_link(link), Some(String::from(link)));
+        let link = "biu://room?host=wss%3A%2F%2Fbiumusic.xyz&port=443&room=test";
+        assert_eq!(normalize_deep_link(link), Some(String::from(link)));
+        let link = "biu://room?host=wss%3A%2F%2Fbiumusic.xyz&room=test";
         assert_eq!(normalize_deep_link(link), Some(String::from(link)));
     }
 

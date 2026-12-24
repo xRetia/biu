@@ -9,7 +9,7 @@
  * - 客户端自己发起控制时带 `stateChange`，会在后续消息里附带 `ignoringOnTheFly.client`，
  *   让服务端知道这是自己刚改的，期间忽略回灌的旧状态。
  */
-export const SYNCPLAY_CLIENT_VERSION = "1.7.5";
+const SYNCPLAY_CLIENT_VERSION = "1.7.5";
 
 export interface SyncplayFeatures {
   sharedPlaylists?: boolean;

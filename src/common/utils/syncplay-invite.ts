@@ -8,7 +8,7 @@ export interface SyncplayRoomInvite {
 }
 
 const INVITE_HOST_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
-const INVITE_WS_HOST_PATTERN = /^wss?:\/\/[A-Za-z0-9._:[\]]{1,128}$/i;
+const INVITE_WS_HOST_PATTERN = /^wss?:\/\/[A-Za-z0-9._:[\]-]{1,128}$/i;
 const INVITE_PORT_PATTERN = /^\d{1,5}$/;
 const ROOM_MAX_LENGTH = 35;
 const PASSWORD_MAX_LENGTH = 64;

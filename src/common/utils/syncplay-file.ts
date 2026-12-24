@@ -74,7 +74,7 @@ export function encodeSyncplayFile(track: SyncplayTrack): string | undefined {
 
 /** 解析 Syncplay 播放列表里的 name；不是 Biu 生成的条目返回 undefined */
 export function decodeSyncplayFile(raw: string | undefined | null): SyncplayFilePayload | undefined {
-  if (!raw) return undefined;
+  if (typeof raw !== "string" || !raw) return undefined;
   if (raw.startsWith(FILE_PREFIX_V3)) {
     const rest = raw.slice(FILE_PREFIX_V3.length);
     const hashIndex = rest.indexOf("#");
@@ -190,7 +190,7 @@ export function syncplayFileForTrack(
 
 /** 判断两个 Syncplay name 是否指向同一首歌（按类型/ID/分P 比较，忽略标题差异） */
 export function isSameSyncplayName(a: string | undefined, b: string | undefined): boolean {
-  if (!a || !b) return false;
+  if (typeof a !== "string" || typeof b !== "string" || !a || !b) return false;
   if (a === b) return true;
   const decodedA = decodeSyncplayFile(a);
   const decodedB = decodeSyncplayFile(b);

@@ -28,6 +28,10 @@ describe("一起听房间分享链接", () => {
       room: "x",
     });
     expect(parseSyncplayInvite("biu://room?host=wss://biumusic.xyz/path&port=443&room=x")).toBeNull();
+    expect(parseSyncplayInvite(buildSyncplayDeepLink({ ...invite, host: "wss://biu-music.xyz" }))).toEqual({
+      ...invite,
+      host: "wss://biu-music.xyz",
+    });
   });
 
   it("拒绝非法参数", () => {
