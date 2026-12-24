@@ -40,6 +40,25 @@ interface RawHttpResponse {
   body: string;
 }
 
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, character => {
+    switch (character) {
+      case "&":
+        return "&amp;";
+      case "<":
+        return "&lt;";
+      case ">":
+        return "&gt;";
+      case '"':
+        return "&quot;";
+      case "'":
+        return "&#39;";
+      default:
+        return character;
+    }
+  });
+}
+
 function buildQuery(params: Record<string, unknown>): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -321,7 +340,7 @@ const tauriElectron = {
   searchLrclibLyrics: (params: SearchSongByLrclibParams) =>
     httpJson<SearchSongByLrclibResponse[]>(`https://lrclib.net/api/search${buildQuery({ ...params })}`),
   translateLyrics: (texts: string[]) => translateTextsToZh(texts),
-  addFurigana: (text: string) => invoke<string>("add_furigana", { text }).catch(() => text),
+  addFurigana: (text: string) => invoke<string>("add_furigana", { text }).catch(() => escapeHtml(text)),
   prepareFurigana: () => invoke("prepare_furigana").then(() => undefined),
   getFuriganaStatus: () => invoke<FuriganaDictStatusInfo>("furigana_status"),
   releaseFurigana: () => invoke("release_furigana").then(() => undefined),

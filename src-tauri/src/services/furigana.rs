@@ -625,6 +625,21 @@ fn match_pattern(parts: &[Part], text: &str) -> Option<Vec<String>> {
     }
 }
 
+fn escape_html(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
 fn convert_tokens(tokens: &mut Vec<AnalyzedToken>) -> String {
     patch_tokens(tokens);
 
@@ -708,11 +723,12 @@ fn convert_tokens(tokens: &mut Vec<AnalyzedToken>) -> String {
 
     let mut result = String::new();
     for (surface, kind, reading) in notations {
+        let surface = escape_html(&surface);
         if kind == 1 {
             result.push_str("<ruby>");
             result.push_str(&surface);
             result.push_str("<rp>(</rp><rt>");
-            result.push_str(&reading);
+            result.push_str(&escape_html(&reading));
             result.push_str("</rt><rp>)</rp></ruby>");
         } else {
             result.push_str(&surface);
@@ -762,14 +778,47 @@ fn convert(text: &str) -> Result<String, String> {
 pub fn add_furigana(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() || !has_japanese(trimmed) {
-        return String::from(text);
+        return escape_html(text);
     }
     match convert(trimmed) {
         Ok(converted) if !converted.is_empty() => converted,
         Err(error) => {
             crate::backend_log!("WARN", "[furigana] {}", error);
-            String::from(text)
+            escape_html(text)
         }
-        _ => String::from(text),
+        _ => escape_html(text),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{convert_tokens, escape_html, AnalyzedToken};
+
+    #[test]
+    fn escapes_markup_for_html_output() {
+        assert_eq!(
+            escape_html("あ<img src=x onerror='x'>&"),
+            "あ&lt;img src=x onerror=&#39;x&#39;&gt;&amp;"
+        );
+    }
+
+    #[test]
+    fn convert_tokens_does_not_emit_executable_html_from_lyrics() {
+        let mut tokens = vec![
+            AnalyzedToken {
+                surface: "心".to_string(),
+                pos: "名詞".to_string(),
+                reading: "ココロ".to_string(),
+            },
+            AnalyzedToken {
+                surface: "<img src=x onerror=alert(1)>".to_string(),
+                pos: "助詞".to_string(),
+                reading: "".to_string(),
+            },
+        ];
+        let html = convert_tokens(&mut tokens);
+        assert!(html.contains("<ruby>心"));
+        assert!(!html.contains("<img"));
+        assert!(html.contains("&lt;img src=x onerror=alert(1)&gt;"));
     }
 }

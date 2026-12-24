@@ -1195,26 +1195,54 @@ pub struct HttpResponse {
     pub body: String,
 }
 
-pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
-    if let Ok(session) = ensure_session() {
-        merge_cookie_header(&session.cookie);
-    }
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{domain}"))
+}
 
-    let url_lower = request.url.to_lowercase();
-    let is_bilibili = url_lower.contains("bilibili.com")
-        || url_lower.contains("bilivideo.com")
-        || url_lower.contains("hdslb.com")
-        || url_lower.contains("biliapi.net")
-        || url_lower.contains("bilivideo.cn")
-        || url_lower.contains("mountaintoys.cn");
+fn request_host(url: &str) -> Option<String> {
+    let parsed = tauri::Url::parse(url).ok()?;
+    Some(parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase())
+}
+
+fn is_bilibili_url(url: &str) -> bool {
+    let Some(host) = request_host(url) else {
+        return false;
+    };
+    [
+        "bilibili.com",
+        "bilivideo.com",
+        "hdslb.com",
+        "biliapi.net",
+        "bilivideo.cn",
+        "mountaintoys.cn",
+    ]
+    .iter()
+    .any(|domain| host_matches_domain(&host, domain))
+}
+
+fn can_use_bilibili_cookies(url: &str) -> bool {
+    let Some(host) = request_host(url) else {
+        return false;
+    };
+    ["bilibili.com", "biliapi.net", "hdslb.com"]
+        .iter()
+        .any(|domain| host_matches_domain(&host, domain))
+}
+
+fn build_request_headers(
+    request_headers: Vec<(String, String)>,
+    is_bilibili: bool,
+    allow_cookies: bool,
+    jar_cookie: &str,
+) -> Vec<(String, String)> {
     let mut headers: Vec<(String, String)> = Vec::new();
     let mut has_ua = false;
     let mut has_referer = false;
     let mut has_origin = false;
     let mut has_cookie = false;
 
-    for (name, value) in request.headers {
-        let lower = name.to_lowercase();
+    for (name, value) in request_headers {
+        let lower = name.to_ascii_lowercase();
         if lower == "host"
             || lower == "content-length"
             || lower == "connection"
@@ -1229,6 +1257,9 @@ pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
         } else if lower == "origin" {
             has_origin = true;
         } else if lower == "cookie" {
+            if !allow_cookies {
+                continue;
+            }
             has_cookie = true;
         }
         headers.push((name, value));
@@ -1243,12 +1274,23 @@ pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
     if is_bilibili && !has_origin {
         headers.push((String::from("Origin"), String::from("https://www.bilibili.com")));
     }
-    if !has_cookie {
-        let jar_cookie = jar_header();
-        if !jar_cookie.is_empty() {
-            headers.push((String::from("Cookie"), jar_cookie));
+    if allow_cookies && !has_cookie && !jar_cookie.is_empty() {
+        headers.push((String::from("Cookie"), String::from(jar_cookie)));
+    }
+    headers
+}
+
+pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
+    let is_bilibili = is_bilibili_url(&request.url);
+    let allow_cookies = can_use_bilibili_cookies(&request.url);
+    if allow_cookies {
+        if let Ok(session) = ensure_session() {
+            merge_cookie_header(&session.cookie);
         }
     }
+
+    let jar_cookie = if allow_cookies { jar_header() } else { String::new() };
+    let headers = build_request_headers(request.headers, is_bilibili, allow_cookies, &jar_cookie);
 
     let mut agent_builder = ureq::Agent::config_builder()
         .http_status_as_error(false)
@@ -1317,7 +1359,7 @@ pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
     let mut response_headers: Vec<(String, String)> = Vec::new();
     for (name, value) in response.headers().iter() {
         let text = value.to_str().unwrap_or("").to_string();
-        if name.as_str().to_lowercase() == "set-cookie" {
+        if allow_cookies && name.as_str().eq_ignore_ascii_case("set-cookie") {
             absorb_set_cookie(&text);
         }
         response_headers.push((name.as_str().to_string(), text));
@@ -1345,6 +1387,95 @@ pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absorb_set_cookie_updates_cookie_jar() {
+        jar_remove("bili_jct");
+        absorb_set_cookie("bili_jct=new-csrf; Path=/; Max-Age=3600");
+        assert_eq!(jar_get("bili_jct").as_deref(), Some("new-csrf"));
+        jar_remove("bili_jct");
+    }
+
+    #[test]
+    fn http_request_does_not_leak_or_absorb_cookies_for_third_party() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        jar_remove("SESSDATA");
+        jar_upsert("SESSDATA", "real-session-secret", None);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_head = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                request_head.push_str(&line);
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nSet-Cookie: SESSDATA=hijacked; Path=/\r\nConnection: close\r\n\r\n{}",
+                )
+                .unwrap();
+            request_head
+        });
+
+        let response = http_request(HttpRequest {
+            method: String::from("GET"),
+            url: format!("http://127.0.0.1:{}/api", port),
+            headers: Vec::new(),
+            body: None,
+        })
+        .unwrap();
+        let request_head = server.join().unwrap();
+
+        assert!(!request_head.to_ascii_lowercase().contains("cookie:"));
+        assert_eq!(jar_get("SESSDATA").as_deref(), Some("real-session-secret"));
+        assert_eq!(response.status, 200);
+
+        jar_remove("SESSDATA");
+    }
+
+    #[test]
+    fn third_party_headers_do_not_receive_bilibili_cookies() {
+        let headers = build_request_headers(
+            vec![(String::from("Cookie"), String::from("caller=value"))],
+            false,
+            false,
+            "SESSDATA=secret",
+        );
+        assert!(!headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("cookie")));
+    }
+
+    #[test]
+    fn bilibili_headers_receive_cookie_jar_only_when_allowed() {
+        let headers = build_request_headers(
+            Vec::new(),
+            true,
+            true,
+            "SESSDATA=secret; bili_jct=csrf",
+        );
+        assert_eq!(
+            headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+                .map(|(_, value)| value.as_str()),
+            Some("SESSDATA=secret; bili_jct=csrf")
+        );
+        assert!(is_bilibili_url("https://api.bilibili.com/x/web-interface/nav"));
+        assert!(can_use_bilibili_cookies("https://aisubtitle.hdslb.com/bfs/ai_subtitle/1"));
+        assert!(!can_use_bilibili_cookies("https://be.bbplayer.roitium.com/auth/me"));
+        assert!(!can_use_bilibili_cookies("https://interface.music.163.com/api/search/get"));
+        assert!(!is_bilibili_url("https://evilbilibili.com/"));
+        assert!(!can_use_bilibili_cookies("https://evilhdslb.com/"));
+    }
 
     #[test]
     fn cookie_store_parses_legacy_and_new_formats() {
