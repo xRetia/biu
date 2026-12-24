@@ -146,6 +146,10 @@ fn value_to_i64(value: &Value) -> Option<i64> {
     value.as_str().and_then(|text| text.trim().parse::<i64>().ok())
 }
 
+fn stream_is_complete(offset: u64, stream_total: i64) -> bool {
+    stream_total > 0 && offset >= stream_total as u64
+}
+
 fn value_to_string(value: &Value) -> Option<String> {
     if let Some(text) = value.as_str() {
         if !text.trim().is_empty() {
@@ -1253,13 +1257,15 @@ impl DownloadManager {
         task: &Arc<Mutex<DownloadTask>>,
         control: &Arc<Control>,
     ) -> Result<(), String> {
-        let (audio_url, video_url, output_type, total) = {
+        let (audio_url, video_url, output_type, total, audio_total, video_total) = {
             let current = task_lock(task);
             (
                 current.audio_url.clone(),
                 current.video_url.clone(),
                 current.output_file_type.clone(),
                 current.total_bytes.unwrap_or(0),
+                current.audio_total_bytes.unwrap_or(0),
+                current.video_total_bytes.unwrap_or(0),
             )
         };
 
@@ -1284,11 +1290,11 @@ impl DownloadManager {
         }
 
         if let Some(url) = audio_url {
-            self.download_file(task, control, &url, &audio_path, total, "audio")?;
+            self.download_file(task, control, &url, &audio_path, audio_total, total, "audio")?;
         }
         if output_type == "video" {
             if let Some(url) = video_url {
-                self.download_file(task, control, &url, &video_path, total, "video")?;
+                self.download_file(task, control, &url, &video_path, video_total, total, "video")?;
             }
         }
         Ok(())
@@ -1300,14 +1306,15 @@ impl DownloadManager {
         control: &Arc<Control>,
         url: &str,
         dest: &Path,
-        total: i64,
+        stream_total: i64,
+        task_total: i64,
         kind: &str,
     ) -> Result<(), String> {
         let audio_total = task_lock(task).audio_total_bytes.unwrap_or(0);
         let base = if kind == "video" { audio_total } else { 0 };
 
         let mut offset = fs::metadata(dest).map(|meta| meta.len()).unwrap_or(0);
-        if total > 0 && (base + offset as i64) >= total {
+        if stream_is_complete(offset, stream_total) {
             return Ok(());
         }
 
@@ -1360,8 +1367,8 @@ impl DownloadManager {
             {
                 let mut current = task_lock(task);
                 current.downloaded_bytes = Some(downloaded);
-                current.download_progress = Some(if total > 0 {
-                    ((downloaded as f64 / total as f64) * 100.0).min(99.0) as i64
+                current.download_progress = Some(if task_total > 0 {
+                    ((downloaded as f64 / task_total as f64) * 100.0).min(99.0) as i64
                 } else {
                     0
                 });
@@ -1708,5 +1715,19 @@ impl DownloadManager {
         {
             self.convert_external(task, control)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stream_is_complete;
+
+    #[test]
+    fn completed_audio_is_skipped_when_video_is_still_partial() {
+        let audio_size: i64 = 1_000_000;
+        let video_size: i64 = 5_000_000;
+        assert!(stream_is_complete(audio_size as u64, audio_size));
+        assert!(!stream_is_complete(500_000, audio_size));
+        assert!(stream_is_complete(video_size as u64, video_size));
     }
 }

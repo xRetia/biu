@@ -226,6 +226,7 @@ pub fn show_menu_at(app: &AppHandle, x: f64, y: f64) {
         .on_page_load(|win, _| {
             let _ = win.show();
             let _ = win.set_focus();
+            MENU_CREATING.store(false, std::sync::atomic::Ordering::SeqCst);
         });
 
         if let Err(error) = builder.build() {

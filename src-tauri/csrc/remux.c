@@ -48,18 +48,21 @@ static int biu_open_input(BiuInput *input, const char *path, enum AVMediaType ty
     ret = avformat_find_stream_info(input->ctx, NULL);
     if (ret < 0) {
         biu_set_av_error(error_buffer, error_buffer_size, "读取媒体信息失败", ret);
+        avformat_close_input(&input->ctx);
         return ret;
     }
     int index = av_find_best_stream(input->ctx, type, -1, -1, NULL, 0);
     if (index < 0) {
         biu_set_error(error_buffer, error_buffer_size,
                       type == AVMEDIA_TYPE_VIDEO ? "未找到视频流" : "未找到音频流");
+        avformat_close_input(&input->ctx);
         return index;
     }
     input->stream_index = index;
     input->packet = av_packet_alloc();
     if (input->packet == NULL) {
         biu_set_error(error_buffer, error_buffer_size, "分配 packet 失败");
+        avformat_close_input(&input->ctx);
         return AVERROR(ENOMEM);
     }
     input->has_packet = 0;
