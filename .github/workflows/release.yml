@@ -36,7 +36,7 @@ jobs:
               src-tauri/target/release/bundle/nsis/*.exe
               src-tauri/target/release/biu.exe
           - name: macOS arm64
-            os: macos-26
+            os: macos-15
             artifact: biu-macos-arm64
             paths: |
               src-tauri/target/release/bundle/dmg/*.dmg
