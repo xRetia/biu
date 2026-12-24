@@ -61,6 +61,8 @@ declare global {
     searchLrclibLyrics: (params: SearchSongByLrclibParams) => Promise<SearchSongByLrclibResponse[]>;
     /** 为日文歌词添加假名注音（返回带 ruby 标记的 HTML 片段） */
     addFurigana: (text: string) => Promise<string>;
+    /** 关闭假名注音时立即释放词典子进程以回收内存 */
+    releaseFurigana: () => Promise<void>;
     /** 机器翻译歌词文本为简体中文（按传入顺序返回结果，失败条目为空字符串） */
     translateLyrics: (texts: string[]) => Promise<string[]>;
     /** 获取当前应用平台：macos | windows | linux */

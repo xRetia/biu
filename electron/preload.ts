@@ -40,6 +40,7 @@ const api: ElectronAPI = {
   getNeteaseLyrics: params => ipcRenderer.invoke(channel.lyrics.getNeteaseLyrics, params),
   searchLrclibLyrics: params => ipcRenderer.invoke(channel.lyrics.searchLrclib, params),
   addFurigana: text => ipcRenderer.invoke(channel.lyrics.addFurigana, text),
+  releaseFurigana: () => ipcRenderer.invoke(channel.lyrics.releaseFurigana),
   translateLyrics: texts => ipcRenderer.invoke(channel.lyrics.translate, texts),
   setProxySettings: proxySettings => ipcRenderer.invoke(channel.app.setProxySettings, proxySettings),
   scanLocalMusic: dirs => ipcRenderer.invoke(channel.localMusic.scan, dirs),

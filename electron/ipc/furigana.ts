@@ -3,6 +3,8 @@ import log from "electron-log";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { escapeHtml } from "../../src/common/utils/ruby-html";
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -86,52 +88,57 @@ function destroyFuriganaWorker() {
 function ensureWorker(): Promise<void> {
   if (worker && worker.pid) return workerReady ?? Promise.resolve();
 
-  workerReady ??= new Promise<void>((resolve, reject) => {
-    let settled = false;
-
-    worker = utilityProcess.fork(path.join(__dirname, "furigana-worker.mjs"), [], {
+  if (!workerReady) {
+    const proc = utilityProcess.fork(path.join(__dirname, "furigana-worker.mjs"), [], {
       serviceName: "biu-furigana",
     });
+    worker = proc;
 
-    const onMessage = (msg: WorkerMessage) => {
-      if (msg.type === "ready" && !settled) {
-        settled = true;
-        resolve();
-        return;
-      }
+    workerReady = new Promise<void>((resolve, reject) => {
+      let settled = false;
 
-      if (msg.type === "converted") {
-        const entry = pending.get(msg.id);
-        if (!entry) return;
-
-        pending.delete(msg.id);
-        clearTimeout(entry.timer);
-        if (msg.ok) {
-          entry.resolve(msg.text);
-        } else {
-          // 转换失败时按既有语义返回原文
-          entry.resolve("");
+      const onMessage = (msg: WorkerMessage) => {
+        if (msg.type === "ready" && !settled) {
+          settled = true;
+          resolve();
+          return;
         }
-      }
-    };
 
-    const onExit = () => {
-      worker?.off("message", onMessage);
-      worker?.off("exit", onExit);
-      worker = null;
-      workerReady = null;
+        if (msg.type === "converted") {
+          const entry = pending.get(msg.id);
+          if (!entry) return;
 
-      settleAllPending();
+          pending.delete(msg.id);
+          clearTimeout(entry.timer);
+          if (msg.ok) {
+            entry.resolve(msg.text);
+          } else {
+            // 转换失败时按既有语义返回原文
+            entry.resolve("");
+          }
+        }
+      };
 
-      if (!settled) {
-        settled = true;
-        reject(new Error("furigana worker exited before ready"));
-      }
-    };
+      const onExit = () => {
+        proc.off("message", onMessage);
+        proc.off("exit", onExit);
+        // 旧进程被销毁后可能已有新进程接替，迟到 exit 不能清空新进程的引用与挂起请求
+        if (worker === proc) {
+          worker = null;
+          workerReady = null;
+          settleAllPending();
+        }
 
-    worker.on("message", onMessage);
-    worker.on("exit", onExit);
-  });
+        if (!settled) {
+          settled = true;
+          reject(new Error("furigana worker exited before ready"));
+        }
+      };
+
+      proc.on("message", onMessage);
+      proc.on("exit", onExit);
+    });
+  }
 
   return workerReady;
 }
@@ -169,8 +176,9 @@ function requestConvert(text: string): Promise<string> {
  * @returns 注音后的 HTML 字符串；失败时返回原文本
  */
 export async function addFurigana(text: string): Promise<string> {
-  const trimmed = text?.trim();
-  if (!trimmed) return text;
+  if (typeof text !== "string") return "";
+  const trimmed = text.trim();
+  if (!trimmed) return escapeHtml(text);
 
   resetIdleTimer();
 
@@ -178,11 +186,11 @@ export async function addFurigana(text: string): Promise<string> {
     await ensureWorker();
   } catch (err) {
     log.warn("[furigana] worker not available, returning original text:", err);
-    return text;
+    return escapeHtml(text);
   }
 
   const result = await requestConvert(trimmed);
-  return result || text;
+  return result || escapeHtml(text);
 }
 
 /**

@@ -9,6 +9,7 @@ import type { WebPlayerParams } from "@/service/web-player";
 
 import { postDesktopLyricsOffset } from "@/common/utils/desktop-lyrics";
 import { postLyricsOffset } from "@/common/utils/mini-player";
+import { escapeHtml } from "@/common/utils/ruby-html";
 import { usePlayList } from "@/store/play-list";
 import { usePlayProgress } from "@/store/play-progress";
 import { useSettings } from "@/store/settings";
@@ -423,7 +424,7 @@ const Lyrics = ({
           setFuriganaMap({ ...furiganaMapRef.current });
         })
         .catch(() => {
-          furiganaMapRef.current[text] = text;
+          furiganaMapRef.current[text] = escapeHtml(text);
           setFuriganaMap({ ...furiganaMapRef.current });
         });
     });

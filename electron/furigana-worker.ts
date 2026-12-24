@@ -7,6 +7,8 @@
  */
 import { createRequire } from "node:module";
 
+import { sanitizeRubyHtml } from "../src/common/utils/ruby-html";
+
 const require = createRequire(import.meta.url);
 
 type KuroshiroInstance = {
@@ -77,8 +79,8 @@ parentPort.on("message", async (event: { data: WorkerRequest }) => {
   let response: WorkerResponse;
   try {
     const kuroshiro = await getKuroshiro();
-    const text = await kuroshiro.convert(msg.text, { mode: "furigana", to: "hiragana" });
-    response = { type: "converted", id: msg.id, ok: true, text };
+    const converted = await kuroshiro.convert(msg.text, { mode: "furigana", to: "hiragana" });
+    response = { type: "converted", id: msg.id, ok: true, text: sanitizeRubyHtml(converted) };
   } catch (err) {
     response = {
       type: "converted",
