@@ -488,16 +488,20 @@ export class DownloadCore extends EventEmitter {
       // 累加已存在的字节数（可能是部分下载）
       this.downloadedBytes += currentSize;
 
-      this.chunkQueue?.add(() =>
-        this.downloadChunk({
-          type: chunk.type,
-          name: chunk.name,
-          start: chunk.start,
-          end: chunk.end,
-          destPath: chunkPath,
-          offset: currentSize,
-        }),
-      );
+      this.chunkQueue
+        ?.add(() =>
+          this.downloadChunk({
+            type: chunk.type,
+            name: chunk.name,
+            start: chunk.start,
+            end: chunk.end,
+            destPath: chunkPath,
+            offset: currentSize,
+          }),
+        )
+        .catch(() => {
+          // 分块错误已由队列的 error 事件统一处理，避免未接管的 Promise 触发 unhandledRejection
+        });
     }
 
     await new Promise<void>((resolve, reject) => {
@@ -532,6 +536,23 @@ export class DownloadCore extends EventEmitter {
     offset?: number;
   }): Promise<void> {
     await this.processDownload({ type, destPath, range: { start, end }, offset });
+
+    // 服务器忽略 Range 返回 200 时追加写入会让分块超出预期大小，直接合并会损坏文件；
+    // 大小不符时删除整个分块文件（含原续传部分）并从头重下一次，仍不符则报错阻止合并；
+    // 计数器需扣除被删文件的完整大小 actualSize，否则原 offset 字节会被重复计入总进度
+    const expectedSize = end - start + 1;
+    let actualSize = fs.existsSync(destPath) ? fs.statSync(destPath).size : -1;
+    if (actualSize !== expectedSize) {
+      if (actualSize > 0) {
+        this.downloadedBytes = Math.max(0, this.downloadedBytes - actualSize);
+      }
+      await removeDirOrFile(destPath);
+      await this.processDownload({ type, destPath, range: { start, end }, offset: 0 });
+      actualSize = fs.existsSync(destPath) ? fs.statSync(destPath).size : -1;
+      if (actualSize !== expectedSize) {
+        throw new Error(`分块大小异常: ${name}（期望 ${expectedSize}，实际 ${actualSize}）`);
+      }
+    }
 
     const chunkIndex = this.chunks.findIndex(c => c.name === name);
     if (chunkIndex > -1) {

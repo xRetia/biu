@@ -40,11 +40,16 @@ export function installWebRequestInterceptors() {
     const cookies = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
 
     const rewritten = cookies.map(cookie => {
-      const setCookieObject = httpCookie.parseSetCookie(cookie);
-      setCookieObject.sameSite = "none";
-      setCookieObject.secure = true;
+      try {
+        const setCookieObject = httpCookie.parseSetCookie(cookie);
+        setCookieObject.sameSite = "none";
+        setCookieObject.secure = true;
 
-      return httpCookie.stringifySetCookie(setCookieObject);
+        return httpCookie.stringifySetCookie(setCookieObject);
+      } catch {
+        // 异常 Cookie 字符串无法解析时保留原值，确保回调一定执行
+        return cookie;
+      }
     });
 
     responseHeaders[setCookieKey] = rewritten;
