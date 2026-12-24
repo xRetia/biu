@@ -36,10 +36,11 @@ jobs:
               src-tauri/target/release/bundle/nsis/*.exe
               src-tauri/target/release/biu.exe
           - name: macOS arm64
-            os: macos-15
+            os: macos-26-intel
             artifact: biu-macos-arm64
+            target: aarch64-apple-darwin
             paths: |
-              src-tauri/target/release/bundle/dmg/*.dmg
+              src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
           - name: macOS x64
             os: macos-26-intel
             artifact: biu-macos-x64
@@ -80,6 +81,10 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Add Rust target
+        if: matrix.target
+        run: rustup target add ${{ matrix.target }}
+
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
@@ -98,7 +103,7 @@ jobs:
         run: node scripts/check-prod-deps.mjs
 
       - name: Build Tauri app
-        run: pnpm tauri build
+        run: pnpm tauri build ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
         env:
           CI: true
 
