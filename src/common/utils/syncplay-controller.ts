@@ -94,7 +94,6 @@ let lastControlRebroadcastAt = 0;
 let hostElectionTimer: ReturnType<typeof setTimeout> | undefined;
 let roomPublishTimer: ReturnType<typeof setTimeout> | undefined;
 let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
-let suppressClosedUntil = 0;
 let connectionSeq = 0;
 let reconnectAlignUntil = 0;
 /** 最近一次发布房间队列的签名，避免各端收到房主状态后重复广播同一份队列形成风暴 */
@@ -1279,6 +1278,11 @@ function handleMessage(message: SyncplayIncoming) {
       reconnectAttempts = 0;
       store.setStatus("disconnected");
       setSyncplayHooks(undefined);
+      // TCP 已连上后 joinSyncplayRoom 已 resolve，这里的异步拒绝不会进 join 的 catch；
+      // installHooks 进房时已把 audio.loop 置 false，必须恢复进房前的播放模式与原生 loop，避免本地单曲循环失效
+      restoreSavedPlaybackSettings(savedLocalPlaylist);
+      savedLocalPlaylist = undefined;
+      void disposeTransport();
     }
     return;
   }
@@ -1875,7 +1879,6 @@ function scheduleHostRepublish(delay = 250) {
 }
 
 async function disposeTransport() {
-  suppressClosedUntil = Date.now() + 1500;
   unlistenMessage?.();
   unlistenClosed?.();
   unlistenMessage = undefined;
@@ -1958,10 +1961,10 @@ function handleTransportMessage(seq: number, text: string) {
   }
 }
 
-function handleTransportClosed(seq: number, reason: string, ignoreSuppress = false) {
+function handleTransportClosed(seq: number, reason: string) {
   if (seq !== activeSeq) return;
   log.warn("[syncplay] connection closed", reason);
-  if (!ignoreSuppress && Date.now() < suppressClosedUntil) return;
+  // 过期连接的回调已由 seq 过滤，主动断开也已注销监听；不能用时间窗吞掉刚建连的真实断线导致假死
   protocol?.reset();
   if (activeConnection) scheduleReconnect();
 }
@@ -2028,7 +2031,7 @@ function openWebSocketTransport(seq: number, url: string) {
         reject(new Error(`WebSocket 连接已关闭 (${event.code})`));
         return;
       }
-      handleTransportClosed(seq, `WebSocket 已关闭 (${event.code}${event.reason ? `: ${event.reason}` : ""})`, true);
+      handleTransportClosed(seq, `WebSocket 已关闭 (${event.code}${event.reason ? `: ${event.reason}` : ""})`);
     };
   });
 }
