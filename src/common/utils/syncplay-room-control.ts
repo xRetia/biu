@@ -76,7 +76,7 @@ export function encodeRoomControl(message: RoomControlMessage): string {
 }
 
 export function decodeRoomControl(text: string | undefined): RoomControlMessage | undefined {
-  if (!text || !text.startsWith(PREFIX)) return undefined;
+  if (typeof text !== "string" || !text.startsWith(PREFIX)) return undefined;
   const rest = text.slice(PREFIX.length);
   const kind = rest[0];
   const params = new URLSearchParams(rest.slice(1).replace(/^\?/, ""));
@@ -122,16 +122,16 @@ export function decodeRoomControl(text: string | undefined): RoomControlMessage 
   }
 }
 
-export function isSongRequestPolicy(value: string | null | undefined): value is SongRequestPolicy {
+function isSongRequestPolicy(value: string | null | undefined): value is SongRequestPolicy {
   return value === "host" || value === "admin" || value === "all";
 }
 
 /** PlayMode 枚举：1 顺序 / 2 循环 / 3 随机 / 4 单曲 */
-export function isPlayMode(value: number): boolean {
+function isPlayMode(value: number): boolean {
   return value === 1 || value === 2 || value === 3 || value === 4;
 }
 
-export function isPlayRate(value: number): boolean {
+function isPlayRate(value: number): boolean {
   return Number.isFinite(value) && value >= 0.5 && value <= 2;
 }
 
@@ -194,15 +194,16 @@ export function encodeRoomProfile(profile: RoomProfileMessage): string {
 }
 
 export function decodeRoomProfile(text: string | undefined): RoomProfileMessage | undefined {
-  if (!text || !text.startsWith(`${PREFIX}U?`)) return undefined;
+  if (typeof text !== "string" || !text.startsWith(`${PREFIX}U?`)) return undefined;
   const params = new URLSearchParams(text.slice(PREFIX.length + 1).replace(/^\?/, ""));
   const name = decode(params.get("n"));
   if (!name) return undefined;
   const face = decode(params.get("f"));
-  return { name, face: face || undefined };
+  const safeFace = /^https?:\/\/\S+$/i.test(face) ? face : undefined;
+  return { name, face: safeFace };
 }
 
 /** 是否为房间控制保留条目（不是真实曲目） */
 export function isRoomControlEntry(text: string | undefined) {
-  return Boolean(text && text.startsWith(PREFIX));
+  return typeof text === "string" && text.startsWith(PREFIX);
 }

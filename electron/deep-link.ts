@@ -63,6 +63,37 @@ function isAsciiGraphic(value: string) {
   return /^[\x21-\x7e]*$/.test(value);
 }
 
+function decodeAsciiPercent(value: string): string | null {
+  let out = "";
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === "%") {
+      const hex = value.slice(i + 1, i + 3);
+      if (!/^[0-9A-Fa-f]{2}$/.test(hex)) return null;
+      const byte = parseInt(hex, 16);
+      if (byte > 0x7f) return null;
+      out += String.fromCharCode(byte);
+      i += 2;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/** 返回是否为 ws/wss 前缀地址；不符合房间 host 规则时返回 null */
+function validRoomHost(value: string): boolean | null {
+  const decoded = decodeAsciiPercent(value)?.trim();
+  if (!decoded || decoded.length > 128) return null;
+  const lower = decoded.toLowerCase();
+  const wsScheme = ["wss://", "ws://"].find(scheme => lower.startsWith(scheme));
+  if (wsScheme) {
+    const authority = decoded.slice(wsScheme.length);
+    return authority.length > 0 && /^[A-Za-z0-9._:[\]-]+$/.test(authority) ? true : null;
+  }
+  return /^[A-Za-z0-9._:-]+$/.test(decoded) ? false : null;
+}
+
 /** 校验一起听房间邀请深链；参数在链接里已做 URL 编码，这里只接受 ASCII 可见字符 */
 function normalizeRoomDeepLink(value: string, query: string): string | null {
   if (!query) return null;
@@ -93,11 +124,16 @@ function normalizeRoomDeepLink(value: string, query: string): string | null {
     }
   }
 
-  if (host === undefined || port === undefined || room === undefined) return null;
-  if (!host || host.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(host)) return null;
-  if (!/^\d{1,5}$/.test(port)) return null;
-  const portNumber = Number(port);
-  if (!Number.isInteger(portNumber) || portNumber <= 0 || portNumber > 65535) return null;
+  if (host === undefined || room === undefined) return null;
+  const isWsHost = validRoomHost(host);
+  if (isWsHost === null) return null;
+  if (port !== undefined) {
+    if (!/^\d{1,5}$/.test(port)) return null;
+    const portNumber = Number(port);
+    if (!Number.isInteger(portNumber) || portNumber <= 0 || portNumber > 65535) return null;
+  } else if (!isWsHost) {
+    return null;
+  }
   if (!room || room.length > 400 || !isAsciiGraphic(room)) return null;
   if (password !== undefined && (password.length > 256 || !isAsciiGraphic(password))) return null;
   return value;
