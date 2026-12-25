@@ -40,6 +40,7 @@ import {
   type RoomControlState,
   type SongRequestPolicy,
 } from "@/common/utils/syncplay-room-control";
+import { deriveSyncplayRoomKey } from "@/common/utils/syncplay-room-key";
 import { formatUrlProtocol } from "@/common/utils/url";
 import { getAudioSongInfo } from "@/service/audio-song-info";
 import { getWebInterfaceView } from "@/service/web-interface-view";
@@ -1281,6 +1282,9 @@ function handleMessage(message: SyncplayIncoming) {
       reconnectAttempts = 0;
       store.setStatus("disconnected");
       setSyncplayHooks(undefined);
+      restoreSavedPlaybackSettings(savedLocalPlaylist);
+      savedLocalPlaylist = undefined;
+      void disposeTransport();
     }
     return;
   }
@@ -2201,11 +2205,16 @@ export async function joinSyncplayRoom(params: {
   serverPort: number;
   username: string;
   room: string;
+  /** 服务器全局密码（Hello.password），连设了密码的自建服务器时用 */
   password?: string;
+  /** 房间密码：用于派生隔离真实房间名，只有密码一致才会进入同一房间 */
+  roomPassword?: string;
 }) {
   const host = params.serverHost.trim();
   const username = params.username.trim().slice(0, 16);
-  const room = params.room.trim().slice(0, 35);
+  const baseRoom = params.room.trim().slice(0, 35);
+  const lockPassword = params.roomPassword?.trim() || undefined;
+  const room = deriveSyncplayRoomKey(baseRoom, lockPassword);
   if (!host || !username || !room) {
     throw new Error("服务器、昵称和房间名不能为空");
   }
@@ -2246,10 +2255,10 @@ export async function joinSyncplayRoom(params: {
     serverPort: port,
     username,
     room,
-    password: params.password ?? "",
+    password: lockPassword ?? "",
   });
   store.setStatus("connecting");
-  persistSyncplayConnection({ serverHost: host, serverPort: port, username, room });
+  persistSyncplayConnection({ serverHost: host, serverPort: port, username, room: baseRoom });
   activeConnection = { host, port, username, room, password: params.password };
   installHooks();
   try {
@@ -2287,7 +2296,7 @@ export async function joinSyncplayRoomFromInvite(invite: SyncplayRoomInvite) {
     serverPort: invite.port,
     username,
     room: invite.room,
-    password: invite.password,
+    roomPassword: invite.password,
   });
 }
 

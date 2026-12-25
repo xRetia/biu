@@ -60,7 +60,7 @@ const SyncplayInviteModal = () => {
                   <div className="truncate font-medium">{invite.room}</div>
                   <div className="text-foreground-400 truncate text-xs">
                     {invite.host}:{invite.port}
-                    {invite.password ? " · 含服务器密码" : ""}
+                    {invite.password ? " · 密码房" : ""}
                   </div>
                 </div>
               </div>

@@ -25,6 +25,7 @@ import {
   setRoomSongRequestPolicy,
   transferRoomHost,
 } from "@/common/utils/syncplay-controller";
+import { stripSyncplayRoomKeySuffix } from "@/common/utils/syncplay-room-key";
 import Image from "@/components/image";
 import ShareRoomModal from "@/components/share-room-modal";
 import { useBBPTokenStore } from "@/store/bbp-token";
@@ -113,6 +114,7 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
   const [name, setName] = useState(defaultName);
   const [roomName, setRoomName] = useState(room);
   const [roomPassword, setRoomPassword] = useState(password);
+  const [serverPassword, setServerPassword] = useState("");
   const [chatText, setChatText] = useState("");
   const [joining, setJoining] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -127,7 +129,7 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
     setHost(serverHost);
     setPort(String(serverPort));
     setName(defaultName);
-    setRoomName(room);
+    setRoomName(stripSyncplayRoomKeySuffix(room));
   }, [isOpen, serverHost, serverPort, username, room, defaultName]);
 
   // 通过分享链接打开时填入房间信息，等待用户确认后加入
@@ -200,7 +202,8 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
         serverPort: parsedPort,
         username: name,
         room: roomName,
-        password: roomPassword || undefined,
+        password: serverPassword.trim() || undefined,
+        roomPassword: roomPassword.trim() || undefined,
       });
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
@@ -238,7 +241,9 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
             <span>一起听</span>
             {showRoom && (
               <Chip size="sm" color={status === "connected" ? "success" : "warning"} variant="flat" className="ml-1">
-                {status === "connected" ? room : `${room} · 重连中`}
+                {status === "connected"
+                  ? stripSyncplayRoomKeySuffix(room)
+                  : `${stripSyncplayRoomKeySuffix(room)} · 重连中`}
               </Chip>
             )}
             {connected && serverVersion && (
@@ -382,15 +387,26 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
                     isDisabled={joining || status === "connecting"}
                   />
                 </div>
-                <Input
-                  label="服务器密码（可选）"
-                  labelPlacement="outside"
-                  type="password"
-                  value={roomPassword}
-                  onValueChange={setRoomPassword}
-                  placeholder="服务器设置了密码时填写"
-                  isDisabled={joining || status === "connecting"}
-                />
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Input
+                    label="房间密码（可选）"
+                    labelPlacement="outside"
+                    type="password"
+                    value={roomPassword}
+                    onValueChange={setRoomPassword}
+                    placeholder="密码相同的成员才进同一房间"
+                    isDisabled={joining || status === "connecting"}
+                  />
+                  <Input
+                    label="服务器密码（可选）"
+                    labelPlacement="outside"
+                    type="password"
+                    value={serverPassword}
+                    onValueChange={setServerPassword}
+                    placeholder="仅自建服务器设密码时填"
+                    isDisabled={joining || status === "connecting"}
+                  />
+                </div>
                 {error && <p className="text-danger text-sm">{error}</p>}
                 {motd && <p className="text-foreground-500 text-xs whitespace-pre-line">{motd}</p>}
                 <div className="flex gap-2">
@@ -592,7 +608,7 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
         onOpenChange={setShareOpen}
         host={serverHost}
         port={serverPort}
-        room={room}
+        room={stripSyncplayRoomKeySuffix(room)}
         password={password || undefined}
       />
     </>

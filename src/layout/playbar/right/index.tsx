@@ -1,5 +1,6 @@
 import { RiArrowDownSLine, RiGroupLine } from "@remixicon/react";
 
+import { stripSyncplayRoomKeySuffix } from "@/common/utils/syncplay-room-key";
 import DesktopLyricsToggle from "@/components/desktop-lyrics-toggle";
 import IconButton from "@/components/icon-button";
 import MusicDownloadButton from "@/components/music-download-button";
@@ -29,7 +30,7 @@ const RightControl = () => {
         onPress={openSyncplayModal}
         className="size-8 min-w-8"
         aria-label="一起听"
-        tooltip={syncplayStatus === "connected" ? `一起听：${syncplayRoom}` : "一起听"}
+        tooltip={syncplayStatus === "connected" ? `一起听：${stripSyncplayRoomKeySuffix(syncplayRoom)}` : "一起听"}
         color={syncplayStatus === "connected" ? "primary" : undefined}
       >
         <RiGroupLine size={18} />
