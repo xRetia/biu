@@ -1,5 +1,32 @@
 # Changelog
 
+## v4.0.0
+
+[compare changes](https://github.com/xRetia/biu/compare/v4.0.0-beta.2...v4.0.0)
+
+Biu v4.0.0 正式版：一起听（Syncplay）完成服务端强管与跨版本兼容，新增 BiuRoom 自建服务端，并补齐 Windows 11 窗口、托盘主题与日志体验。
+
+### 🚀 新功能
+
+- **一起听服务端强管**：房间密码、点歌权限、踢人黑名单、改房间密码、移交房主等由 BiuRoom 服务端强制校验；管理员仅可点歌 / 改列表 / 踢普通成员，房主可踢管理员；连接官方 Syncplay 服务器时自动降级为客户端约定模式
+- **BiuRoom 自建服务端**：新增 `biuroom/` 子项目，Cloudflare Workers + Durable Objects 版与 Node 自托管版共用同一份房间逻辑，支持 Docker 部署，采用 AGPL-3.0-only
+- **一起听体验**：弹窗支持自定义服务器地址与端口，仅保留房间密码；成员操作改为名字后的三点菜单，权限说明改为多行提示
+- **托盘菜单主题**：托盘菜单亮暗跟随应用设置，系统模式跟随系统主题
+- **Windows 11 窗口**：主窗口启用 DWM 圆角、阴影与无边框色
+
+### 🔥 功能优化
+
+- **分享链接**：统一切换到 `www.biumusic.xyz`，分享页支持 wss 自定义端口
+- **日志**：前端、后端与一起听 TCP 日志统一写入 `biu.log`
+- **一起听线路**：默认 `wss://biumusic.xyz`，备用 `wss://frp.biumusic.xyz`
+
+### 🩹 修复问题
+
+- **一起听稳定性**：修复邀请服务器回退、房主改密后旧密码、断线重连状态恢复、同曲恢复、切歌旧进度、MV 封面黑屏、单曲循环播完停止等问题
+- **下载**：按单流大小判断恢复完成，修复已完成音频被重复请求导致失败
+- **B 站请求**：隔离第三方域名的登录 Cookie，修复假名注音 HTML 未转义
+- **界面**：修复侧栏收起态 Tooltip 闪烁；修复 wss 房间深链解析
+
 ## v4.0.0-beta.2
 
 [compare changes](https://github.com/xRetia/biu/compare/v4.0.0-beta.1...v4.0.0-beta.2)

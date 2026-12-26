@@ -172,7 +172,7 @@
 ## 下载和使用
 
 - 下载页面：[GitHub Releases](https://github.com/xRetia/biu/releases/latest)
-- 当前版本：`v4.0.0-beta.2`
+- 当前版本：`v4.0.0`
 - 当前 `beta/tauri` 分支为 Biu 的 Tauri 2 版本，由 Tauri Build workflow 构建各平台产物：
 
 | 平台 | 产物 |

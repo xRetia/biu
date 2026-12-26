@@ -6,7 +6,7 @@ use crate::services::system;
 
 #[tauri::command]
 pub fn app_version() -> String {
-    // Cargo.toml 写合法 semver（4.0.0-beta.2），对外展示时加上 `v` 前缀（v4.0.0-beta.2）。
+    // Cargo.toml 写合法 semver（4.0.0），对外展示时加上 `v` 前缀（v4.0.0）。
     format!("v{}", env!("CARGO_PKG_VERSION"))
 }
 

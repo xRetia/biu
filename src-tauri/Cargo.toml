@@ -1,6 +1,6 @@
 [package]
 name = "biu"
-version = "4.0.0-beta.2"
+version = "4.0.0"
 description = "Biu music player"
 authors = ["Biu"]
 edition = "2021"
