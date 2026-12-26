@@ -13,8 +13,13 @@ describe("一起听房间分享链接", () => {
   it("分享页链接可编码并解析，兼容 Windows 规范化路径", () => {
     const invite = { host: "syncplay.pl", port: 8999, room: "房间" };
     const link = buildSyncplayShareLink(invite);
-    expect(link).toContain("https://xretia.github.io/biu/share.html?type=room");
+    expect(link).toContain("https://www.biumusic.xyz/share.html?type=room");
     expect(parseSyncplayInvite(link)).toEqual(invite);
+    expect(
+      parseSyncplayInvite(
+        "https://xretia.github.io/biu/share.html?type=room&host=syncplay.pl&port=8999&room=%E6%88%BF%E9%97%B4",
+      ),
+    ).toEqual(invite);
     expect(parseSyncplayInvite("biu://room/?host=syncplay.pl&port=8999&room=%E6%88%BF%E9%97%B4")).toEqual(invite);
   });
 
@@ -31,6 +36,13 @@ describe("一起听房间分享链接", () => {
     expect(parseSyncplayInvite(buildSyncplayDeepLink({ ...invite, host: "wss://biu-music.xyz" }))).toEqual({
       ...invite,
       host: "wss://biu-music.xyz",
+    });
+    expect(
+      parseSyncplayInvite(buildSyncplayDeepLink({ host: "ws://103.91.208.41", port: 43733, room: "房间" })),
+    ).toEqual({
+      host: "ws://103.91.208.41",
+      port: 43733,
+      room: "房间",
     });
   });
 

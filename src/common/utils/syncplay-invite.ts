@@ -1,4 +1,4 @@
-import { BIU_SHARE_BASE } from "@/common/utils/fav-link";
+import { BIU_SHARE_BASE, isBiuSharePageUrl } from "@/common/utils/fav-link";
 
 export interface SyncplayRoomInvite {
   host: string;
@@ -60,12 +60,7 @@ export function parseSyncplayInvite(input: string): SyncplayRoomInvite | null {
   }
 
   const isDeepLink = url.protocol === "biu:" && url.hostname === "room";
-  const normalizedPath = url.pathname.replace(/\/+$/, "");
-  const isSharePage =
-    url.protocol === "https:" &&
-    (url.hostname === "xretia.github.io" || url.hostname === "www.xretia.github.io") &&
-    normalizedPath === "/biu/share.html" &&
-    url.searchParams.get("type") === "room";
+  const isSharePage = isBiuSharePageUrl(url) && url.searchParams.get("type") === "room";
   if (!isDeepLink && !isSharePage) return null;
 
   const host = (url.searchParams.get("host") || "").trim();
@@ -75,10 +70,12 @@ export function parseSyncplayInvite(input: string): SyncplayRoomInvite | null {
   if (!isValidHost(host)) return null;
   const isWsHost = /^wss?:\/\//i.test(host);
   let port = 443;
-  if (!isWsHost) {
+  if (portValue) {
     if (!INVITE_PORT_PATTERN.test(portValue)) return null;
     port = Number(portValue);
     if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  } else if (!isWsHost) {
+    return null;
   }
   if (!isValidRoom(room)) return null;
   if (password.length > PASSWORD_MAX_LENGTH) return null;

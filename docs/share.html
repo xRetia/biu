@@ -9,7 +9,7 @@
     <meta property="og:title" content="Biu 音乐播放器" />
     <meta property="og:description" content="把 B 站变成你的桌面音乐库" />
     <meta property="og:type" content="website" />
-    <meta property="og:image" content="https://xretia.github.io/biu/screenshots/fullscreen.png" />
+    <meta property="og:image" content="https://www.biumusic.xyz/screenshots/fullscreen.png" />
     <link rel="icon" href="./screenshots/logo.svg" />
     <style>
       :root {
@@ -512,9 +512,19 @@
         var deepLink = "";
         if (isRoom) {
           var isWsHost = /^wss?:\/\/[A-Za-z0-9._:\[\]-]{1,128}$/i.test(host);
-          var portNumber = isWsHost ? 443 : Number(port);
+          var portNumber = 443;
+          if (isWsHost) {
+            if (port) {
+              var wsPort = Number(port);
+              if (/^\d{1,5}$/.test(port) && wsPort >= 1 && wsPort <= 65535) portNumber = wsPort;
+            }
+          } else {
+            portNumber = Number(port);
+          }
           var validHost = /^[A-Za-z0-9._:-]{1,128}$/.test(host) || isWsHost;
-          var validPort = isWsHost || (/^\d{1,5}$/.test(port) && portNumber >= 1 && portNumber <= 65535);
+          var validPort = isWsHost
+            ? !port || (/^\d{1,5}$/.test(port) && portNumber >= 1 && portNumber <= 65535)
+            : /^\d{1,5}$/.test(port) && portNumber >= 1 && portNumber <= 65535;
           var validRoom = room.length >= 1 && room.length <= 35 && !/[\u0000-\u001f\u007f]/.test(room);
           var validPassword = password.length <= 64;
           validId = validHost && validPort && validRoom && validPassword;

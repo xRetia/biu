@@ -84,7 +84,7 @@ describe("Biu 分享页链接与深链", () => {
   test("生成收藏夹与歌单分享页链接并可解析", () => {
     const favLink = getBiuShareLink({ type: "fav", id: 79377405, title: "力酱和柚酱" });
     const favUrl = new URL(favLink);
-    expect(favLink.startsWith("https://xretia.github.io/biu/share.html?")).toBe(true);
+    expect(favLink.startsWith("https://www.biumusic.xyz/share.html?")).toBe(true);
     expect(favUrl.searchParams.get("type")).toBe("fav");
     expect(favUrl.searchParams.get("id")).toBe("79377405");
     expect(favUrl.searchParams.get("title")).toBe("力酱和柚酱");
@@ -92,6 +92,18 @@ describe("Biu 分享页链接与深链", () => {
 
     const bbpLink = getBiuShareLink({ type: "bbp", id: "abc_123" });
     expect(parseBiuLink(bbpLink)).toEqual({ type: "bbp", id: "abc_123", title: undefined });
+  });
+
+  test("兼容解析旧版 GitHub Pages 分享页链接", () => {
+    expect(parseBiuLink("https://xretia.github.io/biu/share.html?type=fav&id=79377405&title=x")).toEqual({
+      type: "fav",
+      id: 79377405,
+      title: "x",
+    });
+    expect(parseFavFolderLink("https://xretia.github.io/biu/share.html?type=bbp&id=abc_123")).toEqual({
+      source: "bbplayer",
+      playlistId: "abc_123",
+    });
   });
 
   test("生成并解析 biu:// 深链", () => {

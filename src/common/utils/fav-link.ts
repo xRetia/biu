@@ -4,9 +4,19 @@ export type FavFolderLinkTarget =
 
 export type BiuShareTarget = { type: "fav"; id: number; title?: string } | { type: "bbp"; id: string; title?: string };
 
-export const BIU_SHARE_BASE = "https://xretia.github.io/biu/share.html";
+export const BIU_SHARE_BASE = "https://www.biumusic.xyz/share.html";
+
+const LEGACY_BIU_SHARE_HOSTS = new Set(["xretia.github.io", "www.xretia.github.io"]);
 
 const BBP_PLAYLIST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** 判断是否为 Biu 分享页链接（兼容旧版 GitHub Pages 分享页） */
+export function isBiuSharePageUrl(url: URL): boolean {
+  if (url.protocol !== "https:") return false;
+  const normalizedPath = url.pathname.replace(/\/+$/, "");
+  if (url.hostname === "www.biumusic.xyz") return normalizedPath === "/share.html";
+  return LEGACY_BIU_SHARE_HOSTS.has(url.hostname) && normalizedPath === "/biu/share.html";
+}
 
 function isSafeMediaId(value: string): boolean {
   if (!/^[1-9]\d{0,14}$/.test(value)) return false;
@@ -39,11 +49,7 @@ export function parseBiuLink(input: string): BiuShareTarget | null {
   }
 
   const isDeepLink = url.protocol === "biu:" && url.hostname === "add";
-  const normalizedPath = url.pathname.replace(/\/+$/, "");
-  const isSharePage =
-    url.protocol === "https:" &&
-    (url.hostname === "xretia.github.io" || url.hostname === "www.xretia.github.io") &&
-    normalizedPath === "/biu/share.html";
+  const isSharePage = isBiuSharePageUrl(url);
   if (!isDeepLink && !isSharePage) return null;
 
   const type = url.searchParams.get("type");
