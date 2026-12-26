@@ -1,15 +1,6 @@
-/**
- * Syncplay 协议（1.7.x）客户端状态机：只处理纯逻辑，不依赖 DOM / Tauri / store。
- *
- * 与官方客户端（syncplay/protocols.py）对齐的关键点：
- * - 服务端每秒下发一条 State，客户端必须回一条带 ping 与本地实际播放位置的 State；
- *   服务端用所有客户端上报的位置校准房间进度（取最慢的客户端），只回 ping 会让进度卡在旧值；
- * - 服务端收到控制类消息（播放/暂停/seek）后会带 `ignoringOnTheFly.server` 强制广播，
- *   客户端必须在下一次回复里原样回传该计数，否则服务端不再推送；
- * - 客户端自己发起控制时带 `stateChange`，会在后续消息里附带 `ignoringOnTheFly.client`，
- *   让服务端知道这是自己刚改的，期间忽略回灌的旧状态。
- */
 const SYNCPLAY_CLIENT_VERSION = "1.7.5";
+const CLIENT_INSTANCE_ID =
+  globalThis.crypto?.randomUUID?.() ?? `biu-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 export interface SyncplayFeatures {
   sharedPlaylists?: boolean;
@@ -23,7 +14,20 @@ export interface SyncplayFeatures {
   maxUsernameLength?: number;
   maxRoomNameLength?: number;
   maxFilenameLength?: number;
+  biuRoomAuth?: boolean | number;
   [key: string]: unknown;
+}
+
+export interface SyncplayBiuRoomState {
+  serverMode?: number;
+  host?: string | null;
+  admins?: string[];
+  policy?: string;
+  playMode?: number | null;
+  rate?: number | null;
+  avatars?: Record<string, string>;
+  hasPassword?: boolean;
+  bans?: string[];
 }
 
 export interface SyncplayHello {
@@ -91,6 +95,7 @@ export interface SyncplayIncoming {
     playlistIndex?: { user?: string | null; index?: number | null };
     room?: { name?: string };
     features?: unknown;
+    biuRoom?: SyncplayBiuRoomState;
     [key: string]: unknown;
   };
   List?: Record<string, Record<string, SyncplayUser>>;
@@ -107,7 +112,6 @@ export interface SyncplayOutgoing {
   Chat?: string;
 }
 
-/** 客户端侧维护的“房间全局状态”，来自服务端广播 */
 export interface SyncplayRoomState {
   position: number;
   paused: boolean;
@@ -168,6 +172,8 @@ export interface SyncplayClientOptions {
   username: string;
   room: string;
   password?: string;
+  baseRoom?: string;
+  roomPasswordHash?: string;
   send: (message: SyncplayOutgoing) => void;
   /** 收到服务端 State、更新完房间状态后、回复前调用；同步引擎在这里对齐播放器 */
   onStateApplied?: (state: SyncplayStatePayload, room: SyncplayRoomState) => void;
@@ -220,6 +226,11 @@ export class SyncplayProtocolClient {
         room: { name: this.options.room },
         version: "1.2.255",
         realversion: SYNCPLAY_CLIENT_VERSION,
+        biu: {
+          room: this.options.baseRoom ?? this.options.room,
+          passwordHash: this.options.roomPasswordHash || undefined,
+          instanceId: CLIENT_INSTANCE_ID,
+        },
         features: {
           sharedPlaylists: true,
           chat: true,
@@ -250,6 +261,10 @@ export class SyncplayProtocolClient {
     this.options.send({ Set: { playlistIndex: { index } } });
   }
 
+  sendRoomCommand(command: Record<string, unknown>) {
+    this.options.send({ Set: { biuRoomCmd: command } });
+  }
+
   sendFile(file: SyncplayFileInfo | null) {
     if (!file) return;
     this.options.send({ Set: { file } });
@@ -259,14 +274,12 @@ export class SyncplayProtocolClient {
     this.options.send({ Chat: message });
   }
 
-  /** 主动上报一次本端控制类变化（播放/暂停切换、seek），会触发服务端强制广播 */
   reportLocalState(state: SyncplayLocalState) {
     // 本地先乐观更新房间时间线：服务端回声到达前，对齐定时器不会用旧状态把本地操作回退
     this.setLocalTimeline(state.position, state.paused, Boolean(state.doSeek));
     this.sendStateReply({ local: state });
   }
 
-  /** 主动心跳：服务端长时间没有下发 State 时保持连接不被踢 */
   heartbeat() {
     if (!this.logged) return;
     this.sendStateReply();
@@ -334,7 +347,6 @@ export class SyncplayProtocolClient {
     this.options.send({ State: payload });
   }
 
-  /** 处理一条服务端消息，返回解析后的状态变化事件 */
   handleIncoming(message: SyncplayIncoming): SyncplayIncoming | undefined {
     if (message.Hello) {
       const hello = message.Hello as SyncplayServerHello;

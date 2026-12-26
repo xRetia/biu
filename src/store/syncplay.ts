@@ -41,6 +41,12 @@ interface SyncplayState {
   chat: SyncplayChatMessage[];
   /** 房主用户名 */
   hostName?: string;
+  serverEnforced: boolean;
+  setServerEnforced: (enforced: boolean) => void;
+  roomHasPassword: boolean;
+  setRoomHasPassword: (hasPassword: boolean) => void;
+  roomBans: string[];
+  setRoomBans: (bans: string[]) => void;
   /** 管理员用户名列表 */
   admins: string[];
   /** 允许点歌的角色：房主 / 管理员 / 所有人 */
@@ -77,6 +83,7 @@ const MAX_CHAT_MESSAGES = 100;
 
 const DEFAULT_SYNCPLAY_HOST = "wss://biumusic.xyz";
 const DEFAULT_SYNCPLAY_PORT = 443;
+const LEGACY_SERVER_HOSTS = new Set(["frp-art.com"]);
 
 interface StoredConnection {
   serverHost?: string;
@@ -110,11 +117,15 @@ export function persistSyncplayConnection(params: {
 }
 
 const stored = typeof localStorage !== "undefined" ? readStoredConnection() : {};
+const storedHostIsLegacy = Boolean(stored.serverHost && LEGACY_SERVER_HOSTS.has(stored.serverHost));
+const initialServerHost = stored.serverHost && !storedHostIsLegacy ? stored.serverHost : DEFAULT_SYNCPLAY_HOST;
+const initialServerPort =
+  stored.serverHost && !storedHostIsLegacy ? stored.serverPort || DEFAULT_SYNCPLAY_PORT : DEFAULT_SYNCPLAY_PORT;
 
 export const useSyncplayStore = create<SyncplayState>(set => ({
   status: "disconnected",
-  serverHost: stored.serverHost || DEFAULT_SYNCPLAY_HOST,
-  serverPort: stored.serverPort || DEFAULT_SYNCPLAY_PORT,
+  serverHost: initialServerHost,
+  serverPort: initialServerPort,
   username: stored.username || "",
   room: stored.room || "",
   password: "",
@@ -129,6 +140,12 @@ export const useSyncplayStore = create<SyncplayState>(set => ({
   roomPaused: true,
   chat: [],
   hostName: undefined,
+  serverEnforced: false,
+  setServerEnforced: serverEnforced => set({ serverEnforced }),
+  roomHasPassword: false,
+  setRoomHasPassword: roomHasPassword => set({ roomHasPassword }),
+  roomBans: [],
+  setRoomBans: roomBans => set({ roomBans: [...new Set(roomBans)].filter(Boolean) }),
   admins: [],
   songRequestPolicy: "all",
   avatars: {},
@@ -190,6 +207,9 @@ export const useSyncplayStore = create<SyncplayState>(set => ({
       roomPaused: true,
       chat: [],
       hostName: undefined,
+      serverEnforced: false,
+      roomHasPassword: false,
+      roomBans: [],
       admins: [],
       songRequestPolicy: "all",
       avatars: {},

@@ -448,4 +448,61 @@ describe("一起听控制器（连接状态恢复 / 消息健壮性 / 房主来�
       usePlayList.setState({ next: originalNext });
     }
   });
+
+  it("房间单曲循环播完触发 audio ended 时重播当前曲而不是停住", async () => {
+    await usePlayList.getState().init();
+    const socket = await joinFakeRoom("me");
+    socket.serverSend({
+      Chat: {
+        username: "me",
+        message: encodeRoomControl({
+          type: "state",
+          host: "me",
+          admins: [],
+          policy: "all",
+          playMode: PlayMode.Single,
+          rate: 1,
+        }),
+      },
+    });
+    expect(usePlayList.getState().playMode).toBe(PlayMode.Single);
+    expect(audio.loop).toBe(false);
+
+    const item = { id: "ended-loop-track", type: "audio" as const, sid: 43, title: "播完循环测试", duration: 200 };
+    usePlayList.setState({ list: [item], playId: item.id, nextId: undefined });
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    const fakeAudio = audio as unknown as {
+      duration: number;
+      currentTime: number;
+      paused: boolean;
+    };
+    fakeAudio.duration = 200;
+    fakeAudio.currentTime = 200;
+    fakeAudio.paused = true;
+
+    const originalNext = usePlayList.getState().next;
+    const nextSpy = vi.fn();
+    usePlayList.setState({ next: nextSpy });
+
+    try {
+      socket.serverSend({
+        State: { playstate: { position: 200, paused: false }, ping: {} },
+      });
+
+      // 房间关闭了原生 loop，正常走 audio.onended；此前 Single 模式直接 return 导致停住
+      audio.onended?.(new Event("ended"));
+
+      expect(nextSpy).not.toHaveBeenCalled();
+      expect(audio.currentTime).toBe(0);
+      expect(audio.paused).toBe(false);
+      expect(audio.loop).toBe(false);
+
+      const stateSends = socket.sent.filter(line => line.includes('"State"'));
+      const lastState = (JSON.parse(stateSends.at(-1)!) as { State: { playstate: unknown } }).State;
+      expect(lastState.playstate).toMatchObject({ position: 0, paused: false, doSeek: true });
+    } finally {
+      usePlayList.setState({ next: originalNext });
+    }
+  });
 });

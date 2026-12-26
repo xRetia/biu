@@ -3,6 +3,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Chip,
+  Dropdown,
+  DropdownItem,
+  DropdownMenu,
+  DropdownTrigger,
   Input,
   Modal,
   ModalBody,
@@ -11,19 +15,31 @@ import {
   ScrollShadow,
   Select,
   SelectItem,
+  Tooltip,
   addToast,
 } from "@heroui/react";
-import { RiFileTextLine, RiGroupLine, RiLogoutBoxLine, RiSendPlaneLine, RiShareLine } from "@remixicon/react";
+import {
+  RiErrorWarningLine,
+  RiGroupLine,
+  RiLogoutBoxLine,
+  RiMoreLine,
+  RiSendPlaneLine,
+  RiShareLine,
+} from "@remixicon/react";
 
+import { glassMenuClassName } from "@/common/constants/glass";
 import {
   grantRoomAdmin,
   joinSyncplayRoom,
+  kickRoomMember,
   leaveSyncplayRoom,
   refreshSyncplayMembers,
   revokeRoomAdmin,
   sendSyncplayChat,
   setRoomSongRequestPolicy,
   transferRoomHost,
+  unbanRoomMember,
+  updateRoomPassword,
 } from "@/common/utils/syncplay-controller";
 import { stripSyncplayRoomKeySuffix } from "@/common/utils/syncplay-room-key";
 import Image from "@/components/image";
@@ -33,54 +49,18 @@ import { useModalStore } from "@/store/modal";
 import { useSyncplayStore } from "@/store/syncplay";
 import { useUser } from "@/store/user";
 
+import {
+  BACKUP_SERVER_HOST,
+  detectServerChoice,
+  OFFICIAL_SERVER_HOST,
+  serverHostForChoice,
+  serverPortForChoice,
+  type ServerChoice,
+} from "./server-choice";
+
 interface Props {
   isOpen: boolean;
   onOpenChange: (isOpen: boolean) => void;
-}
-
-type ServerChoice = "biu" | "sakura" | "official" | "custom";
-
-const BIU_SERVER_HOST = "wss://biumusic.xyz";
-const SAKURA_SERVER_HOST = "frp-art.com";
-const SAKURA_SERVER_PORT = "43733";
-const OFFICIAL_SERVER_HOST = "syncplay.pl";
-const OFFICIAL_SERVER_PORTS = [8995, 8996, 8997, 8998, 8999];
-const BIU_SERVER_PORT = "443";
-const CUSTOM_SERVER_STORAGE_KEY = "syncplay-custom-server";
-
-interface CustomServer {
-  host: string;
-  port: string;
-}
-
-function readCustomServer(): CustomServer | undefined {
-  try {
-    const raw = localStorage.getItem(CUSTOM_SERVER_STORAGE_KEY);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as CustomServer;
-    if (parsed && typeof parsed.host === "string" && parsed.host.trim()) {
-      return { host: parsed.host, port: String(parsed.port ?? "8999") };
-    }
-  } catch {
-    // 存储不可用时忽略
-  }
-  return undefined;
-}
-
-function saveCustomServer(host: string, port: string) {
-  try {
-    localStorage.setItem(CUSTOM_SERVER_STORAGE_KEY, JSON.stringify({ host: host.trim(), port }));
-  } catch {
-    // 存储不可用时忽略
-  }
-}
-
-function detectServerChoice(host: string, port: number): ServerChoice {
-  const trimmed = host.trim();
-  if (trimmed === BIU_SERVER_HOST) return "biu";
-  if (trimmed === SAKURA_SERVER_HOST && String(port) === SAKURA_SERVER_PORT) return "sakura";
-  if (trimmed === OFFICIAL_SERVER_HOST && OFFICIAL_SERVER_PORTS.includes(port)) return "official";
-  return "custom";
 }
 
 const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
@@ -96,6 +76,9 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
   const members = useSyncplayStore(s => s.members);
   const chat = useSyncplayStore(s => s.chat);
   const hostName = useSyncplayStore(s => s.hostName);
+  const serverEnforced = useSyncplayStore(s => s.serverEnforced);
+  const roomHasPassword = useSyncplayStore(s => s.roomHasPassword);
+  const roomBans = useSyncplayStore(s => s.roomBans);
   const admins = useSyncplayStore(s => s.admins);
   const songRequestPolicy = useSyncplayStore(s => s.songRequestPolicy);
   const avatars = useSyncplayStore(s => s.avatars);
@@ -103,18 +86,21 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
   const biliUser = useUser(s => s.user);
   const bbpAccount = useBBPTokenStore(s => s.account);
   const isHost = Boolean(hostName) && hostName === username;
+  const selfIsAdmin = serverEnforced && admins.includes(username);
   const biliName = biliUser?.isLogin ? biliUser.uname : "";
   const preferredName = (biliName || username || bbpAccount?.name || "").slice(0, 16);
   const fallbackName = useMemo(() => `Biu${Math.floor(1000 + Math.random() * 9000)}`, []);
   const defaultName = preferredName || fallbackName;
 
-  const [host, setHost] = useState(serverHost);
-  const [port, setPort] = useState(String(serverPort));
-  const [serverChoice, setServerChoice] = useState<ServerChoice>(() => detectServerChoice(serverHost, serverPort));
+  const [serverChoice, setServerChoice] = useState<ServerChoice>(() => detectServerChoice(serverHost));
+  const [customHost, setCustomHost] = useState<string | undefined>(() =>
+    detectServerChoice(serverHost) === "custom" ? serverHost : undefined,
+  );
+  const [customPort, setCustomPort] = useState(() => (detectServerChoice(serverHost) === "custom" ? serverPort : 443));
   const [name, setName] = useState(defaultName);
   const [roomName, setRoomName] = useState(room);
   const [roomPassword, setRoomPassword] = useState(password);
-  const [serverPassword, setServerPassword] = useState("");
+  const [newRoomPassword, setNewRoomPassword] = useState("");
   const [chatText, setChatText] = useState("");
   const [joining, setJoining] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -122,22 +108,38 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
 
   const connected = status === "connected";
   const showRoom = status === "connected" || status === "reconnecting";
+  const permissionTipLines = serverEnforced
+    ? [
+        "房主：控场播放与队列",
+        "管理员：仅可点歌与改列表（不可删当前曲）",
+        "播放列表随房主同步；切歌、模式与倍速需权限",
+        "无权限时请向房主或管理员申请",
+      ]
+    : ["兼容模式：房主设定点歌权限", "播放列表随房主同步", "无权限时请向房主或管理员申请"];
 
   useEffect(() => {
     if (!isOpen) return;
-    setServerChoice(detectServerChoice(serverHost, serverPort));
-    setHost(serverHost);
-    setPort(String(serverPort));
+    const choice = detectServerChoice(serverHost);
+    setServerChoice(choice);
+    setCustomHost(choice === "custom" ? serverHost : undefined);
+    setCustomPort(choice === "custom" ? serverPort : 443);
     setName(defaultName);
     setRoomName(stripSyncplayRoomKeySuffix(room));
-  }, [isOpen, serverHost, serverPort, username, room, defaultName]);
+  }, [isOpen, serverHost, serverPort, room, defaultName]);
+
+  // 房主改密后 store.password 会更新，加入表单需要跟着回显，否则重进会用旧密码
+  useEffect(() => {
+    if (!isOpen) return;
+    setRoomPassword(password);
+  }, [isOpen, password]);
 
   // 通过分享链接打开时填入房间信息，等待用户确认后加入
   useEffect(() => {
     if (!isOpen || !syncplayInvite) return;
-    setServerChoice(detectServerChoice(syncplayInvite.host, syncplayInvite.port));
-    setHost(syncplayInvite.host);
-    setPort(String(syncplayInvite.port));
+    const choice = detectServerChoice(syncplayInvite.host);
+    setServerChoice(choice);
+    setCustomHost(choice === "custom" ? syncplayInvite.host : undefined);
+    setCustomPort(choice === "custom" ? syncplayInvite.port : 443);
     setRoomName(syncplayInvite.room);
     setRoomPassword(syncplayInvite.password ?? "");
     useModalStore.getState().consumeSyncplayInvite();
@@ -145,35 +147,6 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
 
   const handleServerChoiceChange = (choice: ServerChoice) => {
     setServerChoice(choice);
-    if (choice === "biu") {
-      setHost(BIU_SERVER_HOST);
-      setPort(BIU_SERVER_PORT);
-      return;
-    }
-    if (choice === "sakura") {
-      setHost(SAKURA_SERVER_HOST);
-      setPort(SAKURA_SERVER_PORT);
-      return;
-    }
-    if (choice === "official") {
-      setHost(OFFICIAL_SERVER_HOST);
-      setPort(prev => (OFFICIAL_SERVER_PORTS.includes(Number(prev)) ? prev : "8999"));
-      return;
-    }
-    const trimmed = host.trim();
-    if (trimmed === BIU_SERVER_HOST || trimmed === SAKURA_SERVER_HOST || trimmed === OFFICIAL_SERVER_HOST) {
-      setHost("");
-    }
-    const saved = readCustomServer();
-    if (saved) {
-      setHost(saved.host);
-      setPort(saved.port);
-      return;
-    }
-    setPort(prev => {
-      const value = Number(prev);
-      return Number.isInteger(value) && value >= 1 && value <= 65535 ? prev : "8999";
-    });
   };
 
   useEffect(() => {
@@ -187,22 +160,18 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
   }, [chat, connected]);
 
   const handleJoin = async () => {
-    const trimmedHost = host.trim();
-    const isWs = /^(wss?|https?):\/\//i.test(trimmedHost);
-    const parsedPort = isWs ? 443 : Number(port);
-    if (!isWs && (!Number.isInteger(parsedPort) || parsedPort <= 0 || parsedPort > 65535)) {
-      addToast({ title: "端口不合法", color: "danger" });
+    const serverHost = serverHostForChoice(serverChoice, customHost);
+    if (!serverHost) {
+      addToast({ title: "请填写自定义服务器地址", color: "warning" });
       return;
     }
-    if (serverChoice === "custom") saveCustomServer(trimmedHost, String(parsedPort));
     setJoining(true);
     try {
       await joinSyncplayRoom({
-        serverHost: trimmedHost,
-        serverPort: parsedPort,
+        serverHost,
+        serverPort: serverPortForChoice(serverChoice, customPort),
         username: name,
         room: roomName,
-        password: serverPassword.trim() || undefined,
         roomPassword: roomPassword.trim() || undefined,
       });
     } catch (cause) {
@@ -251,20 +220,12 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
                 服务器 {serverVersion}
               </Chip>
             )}
-            <div className="ml-auto flex items-center gap-1">
-              <Button
-                size="sm"
-                variant="flat"
-                isIconOnly
-                aria-label="打开日志目录"
-                onPress={() => {
-                  void window.electron?.openLogDir?.().then(ok => {
-                    if (ok === false) addToast({ title: "无法打开日志目录", color: "warning" });
-                  });
-                }}
-              >
-                <RiFileTextLine size={16} />
-              </Button>
+            {connected && !serverEnforced && (
+              <Chip size="sm" variant="flat" color="warning" className="ml-1">
+                兼容模式功能缺失
+              </Chip>
+            )}
+            <div className="mr-10 ml-auto flex items-center gap-1">
               {showRoom && (
                 <Button
                   size="sm"
@@ -299,73 +260,38 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
                     isDisabled={joining || status === "connecting"}
                     listboxProps={{ color: "primary" }}
                   >
-                    <SelectItem key="biu" textValue={BIU_SERVER_HOST}>
-                      {`${BIU_SERVER_HOST}（官方）`}
-                    </SelectItem>
-                    <SelectItem key="sakura" textValue={SAKURA_SERVER_HOST}>
-                      {`${SAKURA_SERVER_HOST}:${SAKURA_SERVER_PORT}（备用线路）`}
-                    </SelectItem>
                     <SelectItem key="official" textValue={OFFICIAL_SERVER_HOST}>
-                      Syncplay免费服务器
+                      {`${OFFICIAL_SERVER_HOST}（官方服）`}
+                    </SelectItem>
+                    <SelectItem key="backup" textValue={BACKUP_SERVER_HOST}>
+                      {`${BACKUP_SERVER_HOST}（备用服务器）`}
                     </SelectItem>
                     <SelectItem key="custom" textValue="自定义服务器">
                       自定义服务器
                     </SelectItem>
                   </Select>
-                  {serverChoice === "custom" ? (
+                </div>
+                {serverChoice === "custom" && (
+                  <div className="flex gap-2">
+                    <Input
+                      label="自定义服务器地址"
+                      labelPlacement="outside"
+                      className="flex-1"
+                      value={customHost ?? ""}
+                      onValueChange={setCustomHost}
+                      placeholder="域名、IP 或 wss://example.com"
+                      isDisabled={joining || status === "connecting"}
+                    />
                     <Input
                       label="端口"
                       labelPlacement="outside"
-                      value={port}
-                      onValueChange={setPort}
-                      placeholder="8999"
                       className="w-28"
+                      value={String(customPort)}
+                      onValueChange={value => setCustomPort(Number(value) || 443)}
+                      placeholder="443"
                       isDisabled={joining || status === "connecting"}
                     />
-                  ) : serverChoice === "biu" || serverChoice === "sakura" ? (
-                    <Select
-                      label="端口"
-                      labelPlacement="outside"
-                      className="w-28"
-                      disallowEmptySelection
-                      selectedKeys={new Set([serverChoice === "biu" ? BIU_SERVER_PORT : SAKURA_SERVER_PORT])}
-                      isDisabled={joining || status === "connecting"}
-                      listboxProps={{ color: "primary" }}
-                    >
-                      <SelectItem key={serverChoice === "biu" ? BIU_SERVER_PORT : SAKURA_SERVER_PORT}>
-                        {serverChoice === "biu" ? BIU_SERVER_PORT : SAKURA_SERVER_PORT}
-                      </SelectItem>
-                    </Select>
-                  ) : (
-                    <Select
-                      label="端口"
-                      labelPlacement="outside"
-                      className="w-28"
-                      disallowEmptySelection
-                      selectedKeys={new Set([OFFICIAL_SERVER_PORTS.includes(Number(port)) ? port : "8999"])}
-                      onSelectionChange={keys => {
-                        if (keys === "all") return;
-                        const selected = Array.from(keys)[0];
-                        if (selected !== undefined) setPort(String(selected));
-                      }}
-                      isDisabled={joining || status === "connecting"}
-                      listboxProps={{ color: "primary" }}
-                    >
-                      {OFFICIAL_SERVER_PORTS.map(p => (
-                        <SelectItem key={String(p)}>{String(p)}</SelectItem>
-                      ))}
-                    </Select>
-                  )}
-                </div>
-                {serverChoice === "custom" && (
-                  <Input
-                    label="自定义服务器地址"
-                    labelPlacement="outside"
-                    value={host}
-                    onValueChange={setHost}
-                    placeholder="域名、IP 或 wss://example.com"
-                    isDisabled={joining || status === "connecting"}
-                  />
+                  </div>
                 )}
                 <div className="flex gap-2">
                   <Input
@@ -387,26 +313,16 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
                     isDisabled={joining || status === "connecting"}
                   />
                 </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <Input
-                    label="房间密码（可选）"
-                    labelPlacement="outside"
-                    type="password"
-                    value={roomPassword}
-                    onValueChange={setRoomPassword}
-                    placeholder="密码相同的成员才进同一房间"
-                    isDisabled={joining || status === "connecting"}
-                  />
-                  <Input
-                    label="服务器密码（可选）"
-                    labelPlacement="outside"
-                    type="password"
-                    value={serverPassword}
-                    onValueChange={setServerPassword}
-                    placeholder="仅自建服务器设密码时填"
-                    isDisabled={joining || status === "connecting"}
-                  />
-                </div>
+                <Input
+                  label="房间密码（可选）"
+                  labelPlacement="outside"
+                  type="password"
+                  value={roomPassword}
+                  onValueChange={setRoomPassword}
+                  maxLength={64}
+                  placeholder="不填则无密码；填写后成员必须输对密码才能进房"
+                  isDisabled={joining || status === "connecting"}
+                />
                 {error && <p className="text-danger text-sm">{error}</p>}
                 {motd && <p className="text-foreground-500 text-xs whitespace-pre-line">{motd}</p>}
                 <div className="flex gap-2">
@@ -434,7 +350,7 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
               </div>
             ) : (
               <div className="flex flex-col gap-4">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 pr-10">
                   <div className="flex items-center gap-2">
                     <span className="text-foreground-500 text-xs">
                       {members.length} 人在房间{hostName ? ` · 房主：${hostName}` : ""}
@@ -480,29 +396,19 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
                                   {member.name === hostName ? " · 房主" : ""}
                                   {isMemberAdmin ? " · 管理员" : ""}
                                 </Chip>
-                                {isHost && member.name !== username && (
-                                  <>
-                                    <Button
-                                      size="sm"
-                                      variant="light"
-                                      className="h-6 min-w-0 px-1 text-xs"
-                                      onPress={() =>
+                                {member.name !== username &&
+                                  (isHost || (selfIsAdmin && member.name !== hostName && !isMemberAdmin)) && (
+                                    <MemberActionsMenu
+                                      memberName={member.name}
+                                      canManageRoles={isHost}
+                                      isMemberAdmin={isMemberAdmin}
+                                      onToggleAdmin={() =>
                                         isMemberAdmin ? revokeRoomAdmin(member.name) : grantRoomAdmin(member.name)
                                       }
-                                    >
-                                      {isMemberAdmin ? "取消管理员" : "设为管理员"}
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="light"
-                                      color="danger"
-                                      className="h-6 min-w-0 px-1 text-xs"
-                                      onPress={() => transferRoomHost(member.name)}
-                                    >
-                                      移交房主
-                                    </Button>
-                                  </>
-                                )}
+                                      onTransferHost={() => transferRoomHost(member.name)}
+                                      onKick={() => kickRoomMember(member.name)}
+                                    />
+                                  )}
                               </div>
                             );
                           })}
@@ -510,15 +416,25 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
                       </ScrollShadow>
                     </div>
 
-                    <div>
-                      <p className="text-foreground-500 mb-1 text-xs">
-                        点歌权限：
-                        {songRequestPolicy === "all"
-                          ? "所有人可点歌"
-                          : songRequestPolicy === "admin"
-                            ? "仅管理员可点歌"
-                            : "仅房主可点歌"}
-                      </p>
+                    <div className="flex items-center gap-1.5">
+                      <Tooltip
+                        closeDelay={0}
+                        classNames={{ content: "max-w-xs" }}
+                        content={
+                          <div className="flex flex-col gap-1 text-xs leading-relaxed">
+                            {permissionTipLines.map(line => (
+                              <span key={line}>{line}</span>
+                            ))}
+                          </div>
+                        }
+                      >
+                        <span
+                          className="text-foreground-500 inline-flex cursor-help items-center"
+                          aria-label="权限说明"
+                        >
+                          <RiErrorWarningLine size={16} />
+                        </span>
+                      </Tooltip>
                       {isHost && (
                         <div className="flex gap-1.5">
                           <Button
@@ -550,10 +466,64 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
                     </div>
 
                     <div>
-                      <p className="text-foreground-500 text-xs leading-relaxed">
-                        播放列表默认跟随房主并同步到软件播放列表；有权限的成员可在软件内点歌、切歌、调整播放模式与倍速，无权限时会提示向房主或管理员申请。
+                      <p className="text-foreground-500 mb-1 text-xs">
+                        房间密码：
+                        {serverEnforced
+                          ? roomHasPassword
+                            ? "已开启密码保护（进房须密码）"
+                            : "未设密码（任何人可直接加入）"
+                          : "兼容模式（客户端密码隔离）"}
                       </p>
+                      {isHost ? (
+                        <div className="flex gap-1.5">
+                          <Input
+                            size="sm"
+                            type="password"
+                            value={newRoomPassword}
+                            onValueChange={setNewRoomPassword}
+                            maxLength={64}
+                            placeholder={serverEnforced ? "输入新密码，留空则清除密码" : "原版服务器不支持房内改密"}
+                            className="flex-1"
+                            onKeyDown={event => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                void updateRoomPassword(newRoomPassword).then(() => setNewRoomPassword(""));
+                              }
+                            }}
+                          />
+                          <Button
+                            size="sm"
+                            variant="flat"
+                            onPress={() => {
+                              void updateRoomPassword(newRoomPassword).then(() => setNewRoomPassword(""));
+                            }}
+                          >
+                            确定
+                          </Button>
+                        </div>
+                      ) : (
+                        serverEnforced && <p className="text-foreground-500 text-xs">仅房主可修改房间密码</p>
+                      )}
                     </div>
+
+                    {isHost && serverEnforced && roomBans.length > 0 && (
+                      <div>
+                        <p className="text-foreground-500 mb-1 text-xs">黑名单（{roomBans.length} 人，仅房主可移出）</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {roomBans.map(banName => (
+                            <Chip
+                              key={banName}
+                              size="sm"
+                              variant="flat"
+                              color="danger"
+                              onClose={() => unbanRoomMember(banName)}
+                            >
+                              {banName}
+                            </Chip>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex min-w-0 flex-col gap-2">
@@ -612,6 +582,67 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
         password={password || undefined}
       />
     </>
+  );
+};
+
+interface MemberActionsMenuProps {
+  memberName: string;
+  canManageRoles: boolean;
+  isMemberAdmin: boolean;
+  onToggleAdmin: () => void;
+  onTransferHost: () => void;
+  onKick: () => void;
+}
+
+const MemberActionsMenu = ({
+  memberName,
+  canManageRoles,
+  isMemberAdmin,
+  onToggleAdmin,
+  onTransferHost,
+  onKick,
+}: MemberActionsMenuProps) => {
+  const items: Array<{ key: string; label: string; danger: boolean; run: () => void }> = [
+    ...(canManageRoles
+      ? [
+          {
+            key: "toggle-admin",
+            label: isMemberAdmin ? "取消管理员" : "设为管理员",
+            danger: false,
+            run: onToggleAdmin,
+          },
+          { key: "transfer-host", label: "移交房主", danger: false, run: onTransferHost },
+        ]
+      : []),
+    { key: "kick", label: "踢出", danger: true, run: onKick },
+  ];
+
+  return (
+    <Dropdown disableAnimation placement="right" shouldBlockScroll={false} classNames={{ content: glassMenuClassName }}>
+      <DropdownTrigger>
+        <Button
+          size="sm"
+          variant="light"
+          isIconOnly
+          aria-label={`成员 ${memberName} 更多操作`}
+          className="text-foreground-500 h-6 w-6 min-w-0"
+        >
+          <RiMoreLine size={16} />
+        </Button>
+      </DropdownTrigger>
+      <DropdownMenu aria-label={`成员 ${memberName} 操作`} variant="flat">
+        {items.map(item => (
+          <DropdownItem
+            key={item.key}
+            color={item.danger ? "danger" : undefined}
+            className={item.danger ? "text-danger" : undefined}
+            onPress={item.run}
+          >
+            {item.label}
+          </DropdownItem>
+        ))}
+      </DropdownMenu>
+    </Dropdown>
   );
 };
 

@@ -21,7 +21,11 @@ vi.mock("@/common/utils/audio", async importOriginal => {
 
 import { PlayMode } from "@/common/constants/audio";
 import { joinSyncplayRoom, joinSyncplayRoomFromInvite, leaveSyncplayRoom } from "@/common/utils/syncplay-controller";
-import { deriveSyncplayRoomKey, stripSyncplayRoomKeySuffix } from "@/common/utils/syncplay-room-key";
+import {
+  deriveSyncplayRoomKey,
+  hashSyncplayRoomPassword,
+  stripSyncplayRoomKeySuffix,
+} from "@/common/utils/syncplay-room-key";
 import { audio, usePlayList } from "@/store/play-list";
 import { useSyncplayStore } from "@/store/syncplay";
 
@@ -80,21 +84,41 @@ describe("一起听密码派生房间名隔离", () => {
     audio.playbackRate = 1;
   });
 
+  async function finishFallbackHandshake(socket: FakeWebSocket, derivedRoom: string): Promise<FakeWebSocket> {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const next = FakeWebSocket.instances.at(-1)!;
+    const nextHello = next.sent
+      .map(line => JSON.parse(line) as { Hello?: { room?: { name?: string } } })
+      .find(m => m.Hello)?.Hello;
+    expect(nextHello?.room?.name).toBe(derivedRoom);
+    next.serverSend({ Hello: { username: "me", room: { name: derivedRoom }, version: "1.2.255" } });
+    expect(useSyncplayStore.getState().status).toBe("connected");
+    return next;
+  }
+
   async function joinAndHello(room: string, password?: string): Promise<FakeWebSocket> {
-    const connecting = joinSyncplayRoom({
+    await joinSyncplayRoom({
       serverHost: "wss://room.test",
       serverPort: 443,
       username: "me",
       room,
       roomPassword: password,
     });
-    await connecting;
-    const socket = FakeWebSocket.instances.at(-1)!;
-    const realRoom = deriveSyncplayRoomKey(room, password);
-    socket.serverSend({ Hello: { username: "me", room: { name: realRoom }, version: "1.2.255" } });
+    const first = FakeWebSocket.instances.at(-1)!;
+    if (password) {
+      first.serverSend({ Hello: { username: "me", room: { name: room }, version: "1.2.255" } });
+      return finishFallbackHandshake(first, deriveSyncplayRoomKey(room, password));
+    }
+    first.serverSend({ Hello: { username: "me", room: { name: room }, version: "1.2.255" } });
     expect(useSyncplayStore.getState().status).toBe("connected");
-    return socket;
+    return first;
   }
+
+  it("密码哈希与服务端 cleanStr 的 128 字符截断规则一致", async () => {
+    const longPassword = "a".repeat(200);
+    expect(await hashSyncplayRoomPassword(longPassword)).toBe(await hashSyncplayRoomPassword("a".repeat(128)));
+    expect(await hashSyncplayRoomPassword("  pw  ")).toBe(await hashSyncplayRoomPassword("pw"));
+  });
 
   it("派生规则：无密码不变，同密码同房，不同密码不同房且不含明文密码", () => {
     expect(deriveSyncplayRoomKey("房间A", undefined)).toBe("房间A");
@@ -153,13 +177,11 @@ describe("一起听密码派生房间名隔离", () => {
       room: "pw-room",
       password: "right-pw",
     });
-    const inviteSocket = FakeWebSocket.instances.at(-1)!;
+    const firstSocket = FakeWebSocket.instances.at(-1)!;
+    firstSocket.serverSend({ Hello: { username: "me", room: { name: "pw-room" }, version: "1.2.255" } });
+    const inviteSocket = await finishFallbackHandshake(firstSocket, correctRoom);
     const helloRaw = inviteSocket.sent.find(line => line.includes('"Hello"'))!;
-    expect(JSON.parse(helloRaw).Hello.room.name).toBe(correctRoom);
-
-    inviteSocket.serverSend({
-      Hello: { username: "me", room: { name: correctRoom }, version: "1.2.255" },
-    });
+    expect((JSON.parse(helloRaw) as { Hello: { room: { name: string } } }).Hello.room.name).toBe(correctRoom);
     inviteSocket.serverSend({ List: { [correctRoom]: { me: {}, bob: {} } } });
     expect(useSyncplayStore.getState().room).toBe(correctRoom);
     expect(
