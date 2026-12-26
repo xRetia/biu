@@ -6,14 +6,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager};
 
-const LOG_FILE: &str = "backend.log";
-const OLD_LOG_FILE: &str = "backend.old.log";
+const LOG_FILE: &str = "biu.log";
+const OLD_LOG_FILE: &str = "biu.old.log";
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
 static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-/// 初始化 Rust 后端日志目录（应用日志目录），与前端 `frontend.log` 并列写入 `backend.log`。
+/// 初始化应用统一日志目录（应用日志目录）。前端 `write_log` 与后端 `backend_log!` 共用写入 `biu.log`。
 pub fn init(app: &AppHandle) {
     if let Ok(dir) = app.path().app_log_dir() {
         let _ = fs::create_dir_all(&dir);
@@ -44,7 +44,7 @@ pub fn write(level: &str, message: &str) {
     }
 }
 
-/// 输出到 stderr 并写入 `backend.log`（release 下 Windows 无控制台时仍保留文件日志）。
+/// 输出到 stderr 并写入统一日志 `biu.log`（release 下 Windows 无控制台时仍保留文件日志）。
 #[macro_export]
 macro_rules! backend_log {
     ($level:expr, $($arg:tt)*) => {{

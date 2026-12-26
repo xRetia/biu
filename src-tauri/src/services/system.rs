@@ -1,37 +1,10 @@
 use std::fs;
 
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
-fn append_frontend_log(app: &AppHandle, level: &str, message: &str) -> Result<(), String> {
-    use std::io::Write;
-
-    let dir = app
-        .path()
-        .app_log_dir()
-        .map_err(|error| format!("路径错误: {:?}", error))?;
-    fs::create_dir_all(&dir).map_err(|error| format!("创建日志目录失败: {:?}", error))?;
-    let file_path = dir.join("frontend.log");
-    if let Ok(meta) = fs::metadata(&file_path) {
-        if meta.len() > 5 * 1024 * 1024 {
-            let _ = fs::rename(&file_path, dir.join("frontend.old.log"));
-        }
-    }
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&file_path)
-        .map_err(|error| format!("打开日志文件失败: {:?}", error))?;
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or(0);
-    let text: String = message.chars().take(4000).collect();
-    writeln!(file, "[{millis}] [{}] {text}", level.to_uppercase())
-        .map_err(|error| format!("写入日志失败: {:?}", error))
-}
-
-pub fn write_frontend_log(app: &AppHandle, level: &str, message: &str) -> Result<(), String> {
-    append_frontend_log(app, level, message)
+pub fn write_frontend_log(_app: &AppHandle, level: &str, message: &str) -> Result<(), String> {
+    crate::services::logger::write(level, message);
+    Ok(())
 }
 
 pub fn save_text_file(file_name: &str, content: &str) -> Result<Option<String>, String> {

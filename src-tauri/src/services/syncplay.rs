@@ -17,15 +17,12 @@ const HEARTBEAT_IDLE: Duration = Duration::from_secs(4);
 
 #[derive(Default)]
 struct HeartbeatState {
-    /// 最近一次收到的服务端 State 播放状态（position, paused, 收到时间）
     playback: Option<(f64, bool, Instant)>,
-    /// 服务端要求回传的 ignoringOnTheFly.server 计数（强制广播后需原样确认）
     server_ignore: Option<u64>,
     last_outgoing: Option<Instant>,
 }
 
 struct SyncplayConn {
-    /// 写线程队列：保住消息顺序，且命令线程不会因网络写阻塞
     writer: Sender<String>,
     stop: Arc<AtomicBool>,
     stream: TcpStream,
@@ -35,7 +32,6 @@ struct SyncplayConn {
 #[derive(Clone, Default)]
 pub struct SyncplayManager {
     conn: Arc<Mutex<Option<SyncplayConn>>>,
-    /// 串行化 connect，避免重复点击导致并发建连
     connect_lock: Arc<Mutex<()>>,
 }
 
@@ -59,8 +55,15 @@ impl SyncplayManager {
             .map_err(|error| format!("无法解析服务器地址: {error}"))?
             .next()
             .ok_or_else(|| "无法解析服务器地址".to_string())?;
-        let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-            .map_err(|error| format!("连接服务器失败: {error}"))?;
+        crate::services::logger::write("INFO", &format!("[syncplay-tcp] connecting {}:{}", host, port));
+        let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|error| {
+            crate::services::logger::write(
+                "WARN",
+                &format!("[syncplay-tcp] connect {}:{} failed: {}", host, port, error),
+            );
+            format!("连接服务器失败: {error}")
+        })?;
+        crate::services::logger::write("INFO", &format!("[syncplay-tcp] connected {}:{}", host, port));
         stream.set_nodelay(true).ok();
         let mut writer = stream
             .try_clone()
@@ -116,6 +119,7 @@ impl SyncplayManager {
                 }
             }
             if !stop_flag.load(Ordering::SeqCst) {
+                crate::services::logger::write("WARN", &format!("[syncplay-tcp] connection closed: {}", reason));
                 let _ = emit_app.emit_to("main", EVENT_CLOSED, reason);
             }
         });
@@ -209,6 +213,7 @@ impl SyncplayManager {
             Err(_) => None,
         };
         if let Some(conn) = conn {
+            crate::services::logger::write("INFO", "[syncplay-tcp] disconnect requested by client");
             conn.stop.store(true, Ordering::SeqCst);
             let _ = conn.stream.shutdown(Shutdown::Both);
         }
