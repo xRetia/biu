@@ -1,6 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+import { normalizeTrayThemeMode, parseTrayThemeMode, resolveTrayTheme, type TrayThemeMode } from "./theme";
 
 type MenuEntry = { key: string; label: string } | "separator";
 
@@ -18,8 +21,53 @@ const closeMenu = () => {
   void invoke("tray_menu_action", { action: "close" }).catch(() => {});
 };
 
-/** 复刻旧 Electron 版托盘菜单的深色圆角菜单外观（样式参数取自旧版截图实测：118×209、圆角 8px、#1f1f1f）。 */
+/** 复刻旧 Electron 版托盘菜单的圆角菜单外观；亮暗跟随应用设置（system 时跟随系统）。 */
 const TrayMenu = () => {
+  const [themeMode, setThemeMode] = useState<TrayThemeMode>("system");
+  const [themeReady, setThemeReady] = useState(false);
+  const [systemDark, setSystemDark] = useState(
+    () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
+  );
+  const resolvedTheme = resolveTrayTheme(themeMode, systemDark);
+
+  useEffect(() => {
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!media) return;
+    const handleChange = (event: MediaQueryListEvent) => setSystemDark(event.matches);
+    setSystemDark(media.matches);
+    media.addEventListener("change", handleChange);
+    return () => media.removeEventListener("change", handleChange);
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    const refreshTheme = () => {
+      void invoke<unknown>("store_get", { name: "app-settings" })
+        .then(store => {
+          if (disposed) return;
+          setThemeMode(parseTrayThemeMode(store));
+          setThemeReady(true);
+        })
+        .catch(() => {
+          if (!disposed) setThemeReady(true);
+        });
+    };
+    refreshTheme();
+
+    let unlisten: (() => void) | undefined;
+    void listen<string>("tray-menu-theme", event => {
+      if (!disposed) setThemeMode(normalizeTrayThemeMode(event.payload));
+    }).then(off => {
+      if (disposed) off();
+      else unlisten = off;
+    });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -43,7 +91,7 @@ const TrayMenu = () => {
   };
 
   return (
-    <div className="tray-menu" role="menu">
+    <div className="tray-menu" data-theme={resolvedTheme} role="menu" style={{ opacity: themeReady ? 1 : 0 }}>
       <style>{`
         html, body, #root {
           margin: 0;
@@ -54,13 +102,18 @@ const TrayMenu = () => {
           background: transparent !important;
         }
         .tray-menu {
+          --tray-bg: #1f1f1f;
+          --tray-fg: #e3e3e3;
+          --tray-hover: #2d2d2d;
+          --tray-active: #3a3a3a;
+          --tray-separator: #5e5e5e;
           box-sizing: border-box;
           width: 100vw;
           height: 100vh;
           padding: 13px 0 11px;
           border-radius: 8px;
-          background: #1f1f1f;
-          color: #e3e3e3;
+          background: var(--tray-bg);
+          color: var(--tray-fg);
           font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
           font-size: 12px;
           font-weight: 400;
@@ -68,6 +121,13 @@ const TrayMenu = () => {
           overflow: hidden;
           user-select: none;
           -webkit-user-select: none;
+        }
+        .tray-menu[data-theme="light"] {
+          --tray-bg: #f7f7f7;
+          --tray-fg: #1f1f1f;
+          --tray-hover: #e9e9e9;
+          --tray-active: #dddddd;
+          --tray-separator: #c8c8c8;
         }
         .tray-menu-item {
           display: block;
@@ -88,15 +148,15 @@ const TrayMenu = () => {
           cursor: default;
         }
         .tray-menu-item:hover {
-          background: #2d2d2d;
+          background: var(--tray-hover);
         }
         .tray-menu-item:active {
-          background: #3a3a3a;
+          background: var(--tray-active);
         }
         .tray-menu-separator {
           height: 1px;
           margin: 7px 0 9px;
-          background: #5e5e5e;
+          background: var(--tray-separator);
         }
       `}</style>
       {MENU_ITEMS.map((item, index) =>

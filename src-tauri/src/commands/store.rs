@@ -10,7 +10,11 @@ pub fn store_get(app: AppHandle, name: String) -> Result<Option<Value>, String> 
 
 #[tauri::command]
 pub fn store_set(app: AppHandle, name: String, value: Value) -> Result<(), String> {
-    storage::set(&app, &name, &value)
+    storage::set(&app, &name, &value)?;
+    if name == "app-settings" {
+        crate::services::tray::sync_menu_theme(&app);
+    }
+    Ok(())
 }
 
 #[tauri::command]

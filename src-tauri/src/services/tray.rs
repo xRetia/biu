@@ -11,6 +11,33 @@ const MENU_LABEL: &str = "tray-menu";
 const MENU_WIDTH: f64 = 118.0;
 const MENU_HEIGHT: f64 = 209.0;
 
+/// 读取应用设置里的主题模式（light/dark/system，缺省或非法值按 system）。
+#[cfg(target_os = "windows")]
+fn menu_theme_mode(app: &AppHandle) -> String {
+    let value = crate::services::storage::get(app, "app-settings").ok().flatten();
+    let mode = value
+        .as_ref()
+        .and_then(|item| item.pointer("/appSettings/themeMode"))
+        .and_then(|item| item.as_str())
+        .unwrap_or("system");
+    match mode {
+        "light" | "dark" => mode.to_string(),
+        _ => String::from("system"),
+    }
+}
+
+/// 设置更新后通知已创建的托盘菜单窗口切换亮暗主题。
+pub fn sync_menu_theme(app: &AppHandle) {
+    #[cfg(target_os = "windows")]
+    {
+        if app.get_webview_window(MENU_LABEL).is_some() {
+            let _ = app.emit_to(MENU_LABEL, "tray-menu-theme", menu_theme_mode(app));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
+}
+
 #[cfg(target_os = "windows")]
 static MENU_FOCUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(target_os = "windows")]
@@ -139,7 +166,7 @@ fn native_menu(app: &AppHandle) -> Option<Menu<tauri::Wry>> {
     }
 }
 
-/// Windows 上使用独立 WebView 弹窗自绘深色圆角菜单（#1f1f1f 背景、8px 圆角、118×209），
+/// Windows 上使用独立 WebView 弹窗自绘圆角菜单（118×209、8px 圆角，亮/暗主题跟随应用设置），
 /// 避免 Tauri 原生菜单在不同系统版本下外观不一致。
 /// 窗口首次右键时在独立线程创建（Tauri 文档：Windows 上在事件回调/同步命令里建窗口会死锁），
 /// 窗口创建时保持隐藏，`on_page_load` 后显示并聚焦；之后隐藏复用。
@@ -183,6 +210,8 @@ pub fn show_menu_at(app: &AppHandle, x: f64, y: f64) {
 
     if let Some(win) = app.get_webview_window(MENU_LABEL) {
         let _ = win.set_position(LogicalPosition::new(logical_left, logical_top));
+        // 菜单窗口复用，显示前把当前主题同步给页面，避免残留旧主题
+        let _ = app.emit_to(MENU_LABEL, "tray-menu-theme", menu_theme_mode(app));
         let _ = win.show();
         let _ = win.set_focus();
         return;
