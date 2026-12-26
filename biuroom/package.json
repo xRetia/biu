@@ -1,0 +1,29 @@
+{
+  "name": "biuroom",
+  "version": "1.0.0",
+  "description": "Syncplay-compatible room sync server on Cloudflare Workers & Durable Objects with server-enforced room passwords and host/admin permissions",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "build:local": "esbuild local/server.ts --bundle --format=esm --platform=node --target=node22 --outfile=local-dist/biuroom.mjs --alias:cloudflare:workers=./local/cf-shim.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@10.24.0",
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "esbuild": "0.28.2",
+    "typescript": "^7.1.2",
+    "wrangler": "4.177.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "workerd"
+    ]
+  }
+}

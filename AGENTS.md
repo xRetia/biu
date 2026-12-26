@@ -58,6 +58,10 @@ biu/
 │   ├── icons/             # 应用图标与 Windows 任务栏缩略按钮图标
 │   ├── capabilities/      # 窗口权限
 │   └── tauri*.conf.json   # 窗口、打包与平台覆盖配置
+├── biuroom/               # 一起听（Syncplay）自建服务端（AGPL-3.0）
+│   ├── src/               # Cloudflare Workers + Durable Objects 版
+│   ├── local/             # Node 自托管版（复用 src/room.ts，含 Docker 示例）
+│   └── README.md          # 两版部署与客户端连接说明
 ├── docs/                  # 静态页面（GitHub Pages）
 │   ├── index.html         # 官网首页（与 master 发布目录保持一致）
 │   ├── screenshots/       # 官网首页与分享页引用的截图/图标

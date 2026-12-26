@@ -1,0 +1,12 @@
+services:
+  biuroom:
+    image: node:22-alpine
+    container_name: biuroom
+    restart: unless-stopped
+    command: ["node", "/app/biuroom.mjs", "--port", "8799", "--data", "/app/data"]
+    working_dir: /app
+    ports:
+      - "8799:8799"
+    volumes:
+      - ./biuroom.mjs:/app/biuroom.mjs:ro
+      - ./data:/app/data

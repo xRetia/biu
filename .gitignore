@@ -83,6 +83,10 @@ dist
 # Local diagnostic/test user data
 test-userdata/
 
+# BiuRoom build output & runtime data
+biuroom/local-dist/
+biuroom/data/
+
 # Gatsby files
 .cache/
 # Comment in the public line in if your project uses Gatsby and *not* Next.js

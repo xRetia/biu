@@ -14,7 +14,7 @@ import unusedImports from "eslint-plugin-unused-imports";
 import eslintReact from "@eslint-react/eslint-plugin";
 
 export default defineConfig([
-  globalIgnores(["dist", "src-tauri", "scripts/local"]),
+  globalIgnores(["dist", "src-tauri", "scripts/local", "biuroom"]),
   {
     files: ["**/*.{ts,tsx}"],
     extends: [

@@ -1,0 +1,22 @@
+name = "biuroom"
+main = "src/index.ts"
+compatibility_date = "2025-12-01"
+
+# 部署时 Cloudflare 会自动读取登录账号；也可在此填写你自己的 account_id。
+# account_id = "你的 Cloudflare Account ID"
+
+# 推荐绑定你自己的自定义域名（custom_domain 会自动创建 DNS 记录并签发证书）：
+# routes = [
+#   { pattern = "sync.example.com", custom_domain = true }
+# ]
+
+[observability]
+enabled = true
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "SyncRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SyncRoom"]
