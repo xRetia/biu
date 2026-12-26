@@ -127,7 +127,14 @@ const MenuItem: React.FC<MenuItemProps> = ({
 
   if (collapsed) {
     return (
-      <Tooltip closeDelay={0} content={title} placement="right" offset={-3}>
+      <Tooltip
+        closeDelay={0}
+        content={title}
+        placement="right"
+        offset={-3}
+        // 弹层贴近按钮并与按钮重叠 3px；不穿透鼠标时会在光标处反复触发 hover 进出导致闪烁
+        classNames={{ base: "pointer-events-none", content: "pointer-events-none" }}
+      >
         <Button
           as={href ? HeroLink : "button"}
           href={href}
