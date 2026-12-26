@@ -38,6 +38,7 @@ const api: ElectronAPI = {
   setCookie: (name, value, expirationDate) => ipcRenderer.invoke(channel.cookie.set, { name, value, expirationDate }),
   searchNeteaseSongs: params => ipcRenderer.invoke(channel.lyrics.searchNeteaseSongs, params),
   getNeteaseLyrics: params => ipcRenderer.invoke(channel.lyrics.getNeteaseLyrics, params),
+  getNeteaseSongDetail: params => ipcRenderer.invoke(channel.lyrics.getNeteaseSongDetail, params),
   searchLrclibLyrics: params => ipcRenderer.invoke(channel.lyrics.searchLrclib, params),
   addFurigana: text => ipcRenderer.invoke(channel.lyrics.addFurigana, text),
   releaseFurigana: () => ipcRenderer.invoke(channel.lyrics.releaseFurigana),
@@ -45,6 +46,7 @@ const api: ElectronAPI = {
   setProxySettings: proxySettings => ipcRenderer.invoke(channel.app.setProxySettings, proxySettings),
   scanLocalMusic: dirs => ipcRenderer.invoke(channel.localMusic.scan, dirs),
   deleteLocalMusicFile: filePath => ipcRenderer.invoke(channel.localMusic.deleteFile, filePath),
+  readLocalLyric: (audioPath, title) => ipcRenderer.invoke(channel.localMusic.readLyric, audioPath, title),
   // 监听来自主进程的导航事件，并将路径回调给渲染端
   navigate: cb => {
     const navigateHandler = (_: Electron.IpcRendererEvent, path: string) => {

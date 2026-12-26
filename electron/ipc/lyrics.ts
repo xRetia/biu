@@ -2,7 +2,7 @@ import { ipcMain } from "electron";
 
 import { translateTextsToZh } from "./api/bing-translate";
 import { getLyricsByLrclib } from "./api/lrclib-lyric";
-import { getLyricsByNetease, getSongByNetease } from "./api/netease-lyric";
+import { getLyricsByNetease, getSongByNetease, getSongDetailByNetease } from "./api/netease-lyric";
 import { channel } from "./channel";
 import { addFurigana, destroyFuriganaWorker } from "./furigana";
 
@@ -13,6 +13,10 @@ export function registerLyricsHandlers() {
 
   ipcMain.handle(channel.lyrics.getNeteaseLyrics, async (_, params: GetLyricsByNeteaseParams) => {
     return getLyricsByNetease(params);
+  });
+
+  ipcMain.handle(channel.lyrics.getNeteaseSongDetail, async (_, params: GetSongDetailByNeteaseParams) => {
+    return getSongDetailByNetease(params);
   });
 
   ipcMain.handle(channel.lyrics.searchLrclib, async (_, params: SearchSongByLrclibParams) => {

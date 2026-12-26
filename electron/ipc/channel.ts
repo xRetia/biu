@@ -36,6 +36,7 @@ export const channel = {
   lyrics: {
     searchNeteaseSongs: "lyrics:netease-search",
     getNeteaseLyrics: "lyrics:netease-lyrics",
+    getNeteaseSongDetail: "lyrics:netease-song-detail",
     searchLrclib: "lyrics:lrclib-search",
     addFurigana: "lyrics:add-furigana",
     releaseFurigana: "lyrics:release-furigana",
@@ -84,6 +85,7 @@ export const channel = {
   localMusic: {
     scan: "local-music:scan",
     deleteFile: "local-music:delete-file",
+    readLyric: "local-music:read-lyric",
   },
   syncplay: {
     connect: "syncplay:connect",

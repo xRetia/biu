@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Input, Modal, ModalBody, ModalContent, ModalHeader, Tab, Tabs, addToast } from "@heroui/react";
 
 import { serializeLrcToText } from "@/components/lyrics/get-lyrics";
+import { songLyricsCacheKey } from "@/components/lyrics/local-lyrics";
 import {
   LYRIC_FILE_ACCEPT,
   MAX_LYRIC_FILE_BYTES,
@@ -119,9 +120,9 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
       if (!lyricsText && !tLyricsText) return false;
 
       const current = getPlayItem();
-      const cid = current?.cid ? Number(current.cid) : undefined;
+      const key = songLyricsCacheKey(current);
 
-      if (!current?.bvid || cid === undefined || Number.isNaN(cid)) {
+      if (!key) {
         addToast({ title: "当前播放信息缺失，无法保存歌词", color: "warning" });
         return false;
       }
@@ -133,7 +134,6 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
 
       try {
         const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-        const key = `${current.bvid}-${current.cid}`;
         const prev = store?.[key] || {};
         const nextStore = { ...(store ?? {}), [key]: { ...prev, ...nextLyrics } };
         await window.electron.setStore(StoreNameMap.LyricsCache, nextStore);

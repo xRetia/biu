@@ -49,6 +49,18 @@ const LocalMusicPage = () => {
 
   const toFileUrl = (p: string) => `file://${p.replace(/\\/g, "/")}`;
 
+  /** 本地文件 → 播放条目：带上元数据歌手与封面（内嵌封面/同目录封面图），歌词与封面匹配依赖这些字段 */
+  const toPlayItem = (i: LocalMusicItem) => ({
+    type: "audio" as const,
+    source: "local" as const,
+    id: i.id,
+    title: i.title,
+    audioUrl: toFileUrl(i.path),
+    cover: i.coverPath ? toFileUrl(i.coverPath) : undefined,
+    ownerName: i.artist,
+    duration: i.duration,
+  });
+
   const getDirName = (p: string) => {
     const trimmed = p.replace(/[\\/]+$/, "");
     const parts = trimmed.split(/[/\\]/);
@@ -63,26 +75,12 @@ const LocalMusicPage = () => {
   });
 
   const playAll = async () => {
-    await usePlayList.getState().playList(
-      list.map(i => ({
-        type: "audio" as const,
-        source: "local" as const,
-        id: i.id,
-        title: i.title,
-        audioUrl: toFileUrl(i.path),
-      })),
-    );
+    await usePlayList.getState().playList(list.map(toPlayItem));
   };
 
   const addAllToPlaylist = () => {
     if (!filtered.length) return;
-    const items = filtered.map(i => ({
-      type: "audio" as const,
-      source: "local" as const,
-      id: i.id,
-      title: i.title,
-      audioUrl: toFileUrl(i.path),
-    }));
+    const items = filtered.map(toPlayItem);
     usePlayList.getState().addList?.(items);
     addToast({
       title: `${items.length}首歌曲已添加到播放列表`,
@@ -128,35 +126,15 @@ const LocalMusicPage = () => {
   };
 
   const playFile = async (song: LocalMusicItem) => {
-    usePlayList.getState().play({
-      id: song.id,
-      source: "local" as const,
-      type: "audio" as const,
-      title: song.title,
-      audioUrl: toFileUrl(song.path),
-    });
+    usePlayList.getState().play(toPlayItem(song));
   };
 
   const addToNext = (song: LocalMusicItem) => {
-    usePlayList.getState().addToNext({
-      id: song.id,
-      source: "local" as const,
-      type: "audio" as const,
-      title: song.title,
-      audioUrl: toFileUrl(song.path),
-    });
+    usePlayList.getState().addToNext(toPlayItem(song));
   };
 
   const addToPlayList = (song: LocalMusicItem) => {
-    usePlayList.getState().addList([
-      {
-        id: song.id,
-        source: "local" as const,
-        type: "audio" as const,
-        title: song.title,
-        audioUrl: toFileUrl(song.path),
-      },
-    ]);
+    usePlayList.getState().addList([toPlayItem(song)]);
 
     addToast({
       title: "已添加到播放列表",

@@ -865,8 +865,8 @@ export interface GetLyricsAutoOptions {
   duration?: number;
   /** 歌曲标题，q0 原始完整标题即取自这里 */
   keyword: string;
-  /** 传给 B 站播放器接口的参数；其中 params.cid 是 number */
-  params: WebPlayerParams;
+  /** 传给 B 站播放器接口的参数；其中 params.cid 是 number。本地歌曲无 B 站身份，传空即可跳过 B 站字幕源 */
+  params?: WebPlayerParams;
 }
 
 /**
@@ -951,11 +951,14 @@ export async function getLyricsAuto({
 
   // B 站字幕接口慢（要先拿播放信息再下载字幕），提前发出去；
   // 同时立刻启动第一阶段的平台搜索，两者真正并行，谁快都不会互相阻塞。
-  const biliPromise = getLyricsByBili(params).catch(error => {
-    console.warn("[lyrics] B 站字幕获取失败，尝试音乐平台兜底", error);
+  // 本地歌曲没有 B 站身份，没有 params 就直接跳过字幕源。
+  const biliPromise = params?.cid
+    ? getLyricsByBili(params).catch(error => {
+        console.warn("[lyrics] B 站字幕获取失败，尝试音乐平台兜底", error);
 
-    return null;
-  });
+        return null;
+      })
+    : Promise.resolve(null);
 
   const resolveCache = new Map<string, ResolvedLyricText | null>();
   // 各阶段搜到的全部候选：正常流程都没选出结果时，从这里按置信度取最高的兜底
