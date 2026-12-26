@@ -10,6 +10,12 @@ declare global {
     title: string;
     size: number;
     format: string;
+    /** 歌手，来自文件元数据 */
+    artist?: string;
+    /** 专辑，来自文件元数据 */
+    album?: string;
+    /** 封面文件路径（内嵌封面落盘或同目录封面图），可能不存在 */
+    coverPath?: string;
     duration?: number;
     createdTime?: number;
   }
@@ -57,6 +63,8 @@ declare global {
     searchNeteaseSongs: (params: SearchSongByNeteaseParams) => Promise<SearchSongByNeteaseResponse>;
     /** 获取网易云歌词 */
     getNeteaseLyrics: (params: GetLyricsByNeteaseParams) => Promise<GetLyricsByNeteaseResponse>;
+    /** 获取网易云歌曲详情（含专辑封面 URL） */
+    getNeteaseSongDetail: (params: GetSongDetailByNeteaseParams) => Promise<GetSongDetailByNeteaseResponse>;
     /** 在 LrcLib 搜索歌曲/歌词 */
     searchLrclibLyrics: (params: SearchSongByLrclibParams) => Promise<SearchSongByLrclibResponse[]>;
     /** 为日文歌词添加假名注音（返回带 ruby 标记的 HTML 片段） */
@@ -161,6 +169,8 @@ declare global {
     scanLocalMusic: (dirs: string[]) => Promise<LocalMusicItem[]>;
     /** 删除本地音乐文件 */
     deleteLocalMusicFile: (filePath: string) => Promise<boolean>;
+    /** 读取本地音频同目录的 .lrc 歌词（按同名/标题匹配），返回 LRC 原文 */
+    readLocalLyric: (audioPath: string, title?: string) => Promise<string | null>;
   }
 
   interface Window {

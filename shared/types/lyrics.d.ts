@@ -63,6 +63,28 @@ interface GetLyricsByNeteaseParams {
   id: number;
 }
 
+interface GetSongDetailByNeteaseParams {
+  id: number;
+}
+
+interface NeteaseSongDetailAlbum {
+  id?: number;
+  name?: string;
+  /** 专辑封面图 URL */
+  picUrl?: string;
+}
+
+interface NeteaseSongDetail {
+  id?: number;
+  name?: string;
+  album?: NeteaseSongDetailAlbum;
+}
+
+interface GetSongDetailByNeteaseResponse {
+  songs?: NeteaseSongDetail[];
+  code?: number;
+}
+
 interface GetLyricsByNeteaseResponse {
   sgc?: boolean;
   sfy?: boolean;

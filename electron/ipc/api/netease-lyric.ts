@@ -40,3 +40,21 @@ export function getLyricsByNetease(params: GetLyricsByNeteaseParams) {
     })
     .json<GetLyricsByNeteaseResponse>();
 }
+
+export function getSongDetailByNetease(params: GetSongDetailByNeteaseParams) {
+  return got
+    .get("https://music.163.com/api/song/detail", {
+      searchParams: {
+        ...params,
+        ids: `[${params.id}]`,
+      },
+      timeout: { request: 10000 },
+      retry: { limit: 3 },
+      headers: {
+        Referer: "https://music.163.com/",
+        origin: "https://music.163.com",
+        "user-agent": UserAgent,
+      },
+    })
+    .json<GetSongDetailByNeteaseResponse>();
+}
