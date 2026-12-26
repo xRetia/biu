@@ -778,8 +778,9 @@ export const usePlayList = create<State & Action>()(
             };
 
             audio.onended = () => {
-              // 单曲播放模式：依赖 audio.loop=true，不会触发 ended
-              if (get().playMode === PlayMode.Single) {
+              // 普通单曲循环依赖 audio.loop=true，不会触发 ended；
+              // 一起听房间关闭了原生 loop、曲末交给同步控制器处理，单曲循环也必须放行
+              if (get().playMode === PlayMode.Single && !getSyncplayControlHooks()?.onEnded) {
                 return;
               }
               handleSongEnd(false);
