@@ -97,21 +97,78 @@ fn with_webview_proxy<'a, R: Runtime, M: Manager<R>>(
     builder
 }
 
+/// Windows 11（build 22000+）支持 DWM 圆角偏好与窗口边框颜色属性。
+fn is_windows_11() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        static IS_WINDOWS_11: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *IS_WINDOWS_11.get_or_init(|| {
+            matches!(
+                os_info::get().version(),
+                os_info::Version::Semantic(_, _, build) if *build >= 22000
+            )
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 /// 主窗口在 `setup` 中手动创建（配置中 `create: false`），以便注入本地 WebView 代理。
 pub fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let args = browser_args();
-    let builder =
-        WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::App("index.html".into()))
-            .title("Biu")
-            .inner_size(1180.0, 760.0)
-            .min_inner_size(980.0, 600.0)
-            .decorations(false)
-            // 无边框窗口默认带隐藏阴影边距，DWM 会在四周画 1px 浅色边框；关掉后内容直接贴边。
-            .shadow(false)
-            .browser_accelerator_keys(false)
-            .zoom_hotkeys_enabled(false)
-            .additional_browser_args(&args);
-    with_webview_proxy(builder).build()
+    // Win11 保留 tao 的阴影边距并设置 DWM 圆角/阴影；Win10 的阴影边距会被 DWM 画成四周 1px 浅色边框线，维持关闭。
+    let use_dwm_chrome = is_windows_11();
+    let builder = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::App("index.html".into()))
+        .title("Biu")
+        .inner_size(1180.0, 760.0)
+        .min_inner_size(980.0, 600.0)
+        .decorations(false)
+        .shadow(use_dwm_chrome)
+        .visible(!use_dwm_chrome)
+        .browser_accelerator_keys(false)
+        .zoom_hotkeys_enabled(false)
+        .additional_browser_args(&args);
+    let window = with_webview_proxy(builder).build()?;
+    if use_dwm_chrome {
+        #[cfg(target_os = "windows")]
+        apply_windows11_dwm_chrome(&window);
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    Ok(window)
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows11_dwm_chrome(window: &WebviewWindow) {
+    use std::ffi::c_void;
+
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_ROUND,
+    };
+
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    unsafe {
+        let corner = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const _ as *const c_void,
+            std::mem::size_of_val(&corner) as u32,
+        );
+        // 去掉无边框窗口默认的 1px 边框线，保留系统圆角与阴影
+        let border = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border as *const _ as *const c_void,
+            std::mem::size_of_val(&border) as u32,
+        );
+    }
 }
 
 pub fn show_main_window(app: &AppHandle) {
