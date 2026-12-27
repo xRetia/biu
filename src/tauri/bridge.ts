@@ -319,6 +319,8 @@ const tauriElectron = {
 
   scanLocalMusic: (dirs: string[]) => invoke<LocalMusicItem[]>("scan_local_music", { dirs }),
   deleteLocalMusicFile: (filePath: string) => invoke<boolean>("delete_local_music_file", { filePath }),
+  readLocalLyric: (audioPath: string, title?: string) =>
+    invoke<string | null>("read_local_lyric", { audioPath, title }),
 
   searchNeteaseSongs: (params: SearchSongByNeteaseParams) =>
     httpJson<SearchSongByNeteaseResponse>(
@@ -339,6 +341,11 @@ const tauriElectron = {
     ),
   searchLrclibLyrics: (params: SearchSongByLrclibParams) =>
     httpJson<SearchSongByLrclibResponse[]>(`https://lrclib.net/api/search${buildQuery({ ...params })}`),
+  getNeteaseSongDetail: (params: GetSongDetailByNeteaseParams) =>
+    httpJson<GetSongDetailByNeteaseResponse>(
+      `https://music.163.com/api/song/detail${buildQuery({ ...params, ids: `[${params.id}]` })}`,
+      { headers: NETEASE_HEADERS },
+    ),
   translateLyrics: (texts: string[]) => translateTextsToZh(texts),
   addFurigana: (text: string) => invoke<string>("add_furigana", { text }).catch(() => escapeHtml(text)),
   prepareFurigana: () => invoke("prepare_furigana").then(() => undefined),

@@ -10,7 +10,12 @@ const AppUpdateNotify = () => {
   if (!isUpdateAvailable) return null;
 
   return (
-    <Tooltip closeDelay={0} content="有新版本更新" placement="bottom">
+    <Tooltip
+      closeDelay={150}
+      content="有新版本更新"
+      placement="bottom"
+      classNames={{ base: "pointer-events-none", content: "pointer-events-none" }}
+    >
       <Chip variant="dot" size="sm" color="success" className="cursor-pointer" onClick={onOpenReleaseNoteModal}>
         New
       </Chip>

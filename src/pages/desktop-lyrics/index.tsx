@@ -25,6 +25,7 @@ import {
 } from "@/common/utils/desktop-lyrics";
 import { getLyricsAuto, parseLrcToLines } from "@/components/lyrics/get-lyrics";
 import { isJapaneseLyrics } from "@/components/lyrics/kana";
+import { localLyricsCacheKey, resolveLocalLyrics } from "@/components/lyrics/local-lyrics";
 import MarqueeText from "@/components/marquee-text";
 import { useSettings } from "@/store/settings";
 import { StoreNameMap } from "@shared/store";
@@ -395,6 +396,40 @@ const DesktopLyrics = () => {
     }
   };
 
+  // 本地歌曲：无 bvid/cid，走 local-<playId> 缓存 + 同目录 .lrc + 互联网搜索链
+  const loadLocalLyrics = async (key: string, state: MiniPlayerMainStateSnapshot) => {
+    if (!state.playId || loadingRef.current) return;
+    loadedKeyRef.current = key;
+    loadingRef.current = true;
+
+    lyricsRef.current = [];
+    setLyrics([]);
+
+    try {
+      const result = await resolveLocalLyrics({
+        id: state.playId,
+        audioPath: state.localAudioPath,
+        title: state.title || "",
+        artist: state.ownerName,
+        duration: state.duration || undefined,
+      });
+
+      const store = await window.electron.getStore(StoreNameMap.LyricsCache);
+      const cached = store?.[key];
+      offsetRef.current = typeof cached?.offset === "number" ? cached.offset : 0;
+
+      const lines = result?.lyrics ?? [];
+      lyricsRef.current = lines;
+      setLyrics(lines);
+      syncLyricClock(performance.now());
+    } catch {
+      // 静默失败：歌词条无歌词时回落到标题
+      lyricsRef.current = [];
+    } finally {
+      loadingRef.current = false;
+    }
+  };
+
   useEffect(() => {
     const channel = createDesktopLyricsChannel();
     bcRef.current = channel;
@@ -435,6 +470,11 @@ const DesktopLyrics = () => {
         const key = `${next.bvid}-${next.cid}`;
         if (loadedKeyRef.current !== key && !loadingRef.current) {
           void loadLyrics(next.bvid, next.cid, next.title || "", next.duration, next.ownerName);
+        }
+      } else if (next.source === "local" && next.playId) {
+        const key = localLyricsCacheKey(next.playId);
+        if (loadedKeyRef.current !== key && !loadingRef.current) {
+          void loadLocalLyrics(key, next);
         }
       } else if (loadedKeyRef.current) {
         loadedKeyRef.current = "";

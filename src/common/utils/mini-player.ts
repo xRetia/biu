@@ -3,6 +3,7 @@ import { shallow } from "zustand/shallow";
 
 import type { PlayMode } from "@/common/constants/audio";
 
+import { fileUrlToPath } from "@/components/lyrics/local-lyrics";
 import { usePlayList } from "@/store/play-list";
 import { usePlayProgress } from "@/store/play-progress";
 import { useSettings } from "@/store/settings";
@@ -17,6 +18,8 @@ export interface MiniPlayerMainStateSnapshot {
   ownerName?: string;
   bvid?: string;
   cid?: string;
+  source?: "local" | "online";
+  localAudioPath?: string;
   currentTime: number;
   duration: number;
   /** 倍速：覆盖窗在两次进度推送之间外推进度时要按它换算 */
@@ -73,6 +76,8 @@ export function getMainStateSnapshot(): MiniPlayerMainStateSnapshot {
     ownerName: playItem?.ownerName,
     bvid: playItem?.bvid,
     cid: playItem?.cid,
+    source: playItem?.source,
+    localAudioPath: playItem?.source === "local" ? fileUrlToPath(playItem.audioUrl) : undefined,
     playId,
     isPlaying,
     currentTime: Number(currentTime ?? 0),

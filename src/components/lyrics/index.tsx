@@ -19,6 +19,7 @@ import LyricsSearchModal from "../lyrics-search-modal";
 import FontSizeControl from "./font-size-control";
 import { getLyricsAuto } from "./get-lyrics";
 import { isJapaneseLyrics } from "./kana";
+import { fileUrlToPath, resolveLocalLyrics, songLyricsCacheKey } from "./local-lyrics";
 import OffsetControl from "./offset-control";
 import UtilityControls from "./utility-controls";
 
@@ -61,17 +62,14 @@ const Lyrics = ({
   const [centerPadding, setCenterPadding] = useState(0);
   const playId = usePlayList(s => s.playId);
   /**
-   * 歌词抓取依赖的歌曲标识（bvid-cid）。
+   * 歌词抓取依赖的歌曲标识（bvid-cid / local-<id>）。
    *
    * 队列里的 MV 条目在 `expandPages()` 异步补齐 `cid` 之前没有 `cid`：切歌（自动播下一首）
    * 时抓取 effect 先跑，读到的条目还没有 `cid` 就早退；之后 `cid` 补齐只会更新列表数组，
    * `playId` 没变，不会再抓 —— 表现就是「往后的歌全都没有歌词，切走再切回来才有」。
    * 加了这个 selector，`cid` 一到 key 就从 "" 变成 "bvid-cid"，抓取 effect 随之重跑。
    */
-  const lyricsKey = usePlayList(s => {
-    const item = s.getPlayItem();
-    return item?.cid ? `${item.bvid ?? ""}-${item.cid}` : "";
-  });
+  const lyricsKey = usePlayList(s => songLyricsCacheKey(s.getPlayItem()));
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
   const [translatedLyrics, setTranslatedLyrics] = useState<LyricLine[]>([]);
   const [offset, setOffset] = useState<number>(DEFAULT_OFFSET);
@@ -233,8 +231,43 @@ const Lyrics = ({
     setFuriganaMap({});
 
     const playItem = usePlayList.getState().getPlayItem();
-    const songKey = playItem?.bvid && playItem?.cid ? `${playItem.bvid}-${playItem.cid}` : "";
+    const songKey = songLyricsCacheKey(playItem);
     const fetchLyrics = async () => {
+      if (playItem?.source === "local" && playItem.id) {
+        setIsLoading(true);
+        const attempt = { key: songKey, completed: false, inBackground: Boolean(document.hidden) };
+        lyricsAttemptRef.current = attempt;
+        try {
+          const store = await window.electron.getStore(StoreNameMap.LyricsCache);
+          const cached = store?.[songKey];
+          if (cached) {
+            setOffset(typeof cached.offset === "number" ? cached.offset : DEFAULT_OFFSET);
+            setFontSize(typeof cached.fontSize === "number" ? cached.fontSize : DEFAULT_FONT_SIZE);
+          }
+          const result = await resolveLocalLyrics({
+            id: playItem.id,
+            audioPath: fileUrlToPath(playItem.audioUrl),
+            title: playItem.title,
+            artist: playItem.ownerName,
+            duration: playItem.duration,
+          });
+          if (canceled) return;
+          setLyrics(result?.lyrics ?? []);
+          setTranslatedLyrics(result?.tLyrics ?? []);
+        } catch {
+          if (canceled) return;
+          setLyrics([]);
+          setTranslatedLyrics([]);
+        } finally {
+          if (!canceled) {
+            attempt.completed = true;
+            attempt.inBackground = attempt.inBackground || Boolean(document.hidden);
+            setIsLoading(false);
+          }
+        }
+        return;
+      }
+
       if (!playItem?.cid) {
         setLyrics([]);
         setTranslatedLyrics([]);
@@ -332,9 +365,9 @@ const Lyrics = ({
       if (document.hidden) return;
 
       const playItem = usePlayList.getState().getPlayItem();
-      if (!playItem?.bvid || !playItem?.cid) return;
+      const key = songLyricsCacheKey(playItem);
+      if (!key) return;
 
-      const key = `${playItem.bvid}-${playItem.cid}`;
       const attempt = lyricsAttemptRef.current;
       // 账本还属于上一首歌（后台期间切歌、抓取 effect 没跑起来）
       const isMissedSong = !attempt || attempt.key !== key;
@@ -389,9 +422,9 @@ const Lyrics = ({
     () =>
       debounce(async (playItem: PlayItem, nextOffset?: number, nextFontSize?: number) => {
         try {
-          if (!playItem?.bvid || !playItem?.cid) return;
+          const key = songLyricsCacheKey(playItem);
+          if (!key) return;
           const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-          const key = `${playItem.bvid}-${playItem.cid}`;
           const prev = store?.[key] || {};
 
           await window.electron.setStore(StoreNameMap.LyricsCache, {

@@ -41,9 +41,10 @@ const FontSizeControl = ({ value, min = 12, max = 48, onChange, onOpenChange }: 
       <Tooltip
         content="调整字体大小"
         placement="left"
-        closeDelay={0}
+        closeDelay={150}
         isOpen={tooltipOpen && !open}
         onOpenChange={setTooltipOpen}
+        classNames={{ base: "pointer-events-none", content: "pointer-events-none" }}
       >
         <IconButton
           ref={triggerRef}

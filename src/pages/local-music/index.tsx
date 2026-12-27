@@ -49,6 +49,17 @@ const LocalMusicPage = () => {
 
   const toFileUrl = (p: string) => `file://${p.replace(/\\/g, "/")}`;
 
+  const toPlayItem = (i: LocalMusicItem) => ({
+    type: "audio" as const,
+    source: "local" as const,
+    id: i.id,
+    title: i.title,
+    audioUrl: toFileUrl(i.path),
+    cover: i.coverPath ? i.coverPath : undefined,
+    ownerName: i.artist,
+    duration: i.duration,
+  });
+
   const getDirName = (p: string) => {
     const trimmed = p.replace(/[\\/]+$/, "");
     const parts = trimmed.split(/[/\\]/);
@@ -63,26 +74,12 @@ const LocalMusicPage = () => {
   });
 
   const playAll = async () => {
-    await usePlayList.getState().playList(
-      list.map(i => ({
-        type: "audio" as const,
-        source: "local" as const,
-        id: i.id,
-        title: i.title,
-        audioUrl: toFileUrl(i.path),
-      })),
-    );
+    await usePlayList.getState().playList(list.map(toPlayItem));
   };
 
   const addAllToPlaylist = () => {
     if (!filtered.length) return;
-    const items = filtered.map(i => ({
-      type: "audio" as const,
-      source: "local" as const,
-      id: i.id,
-      title: i.title,
-      audioUrl: toFileUrl(i.path),
-    }));
+    const items = filtered.map(toPlayItem);
     usePlayList.getState().addList?.(items);
     addToast({
       title: `${items.length}首歌曲已添加到播放列表`,

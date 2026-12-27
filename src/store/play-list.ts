@@ -8,6 +8,7 @@ import { immer } from "zustand/middleware/immer";
 
 import { getPlayModeList, PlayMode } from "@/common/constants/audio";
 import { type AudioSource, getAudioUrl, getDashUrl, isAudioSourceSupported, isUrlValid } from "@/common/utils/audio";
+import { ensureLocalCover } from "@/common/utils/local-audio";
 import log from "@/common/utils/log";
 import { beginPlayReport, endPlayReport, reportHeartbeat } from "@/common/utils/play-report";
 import { stripHtml } from "@/common/utils/str";
@@ -987,6 +988,9 @@ export const usePlayList = create<State & Action>()(
                     source,
                     audioUrl,
                     title: sanitizedTitle,
+                    cover: cover ? formatUrlProtocol(cover) : undefined,
+                    ownerName,
+                    duration,
                   },
                 ]
               : [
@@ -1641,12 +1645,21 @@ async function startPlayback(mode: PlaybackMode) {
     if (signal.aborted || result === "cancelled") return;
     if (result !== "failed") {
       const current = usePlayList.getState().getPlayItem();
-      if (current)
+      if (current) {
         updateMediaSession({
           title: current.pageTitle || current.title,
           artist: current.ownerName,
           cover: current.pageCover,
         });
+        // 本地歌曲无内嵌/同目录封面时，联网搜专辑封面补上（异步，不阻塞起播）
+        void ensureLocalCover(current, (id, cover) => {
+          usePlayList.setState(state => {
+            const entry = state.list.find(candidate => candidate.id === id);
+            if (!entry || entry.cover) return;
+            entry.cover = cover;
+          });
+        });
+      }
       return;
     }
   } catch {

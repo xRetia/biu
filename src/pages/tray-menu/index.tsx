@@ -107,13 +107,19 @@ const TrayMenu = () => {
           --tray-hover: #2d2d2d;
           --tray-active: #3a3a3a;
           --tray-separator: #5e5e5e;
+          --tray-border: #454545;
+          --tray-shadow: 0 4px 12px rgb(0 0 0 / 45%), 0 1px 3px rgb(0 0 0 / 30%);
           box-sizing: border-box;
-          width: 100vw;
-          height: 100vh;
-          padding: 13px 0 11px;
+          margin: 10px;
+          width: calc(100vw - 20px);
+          height: calc(100vh - 20px);
+          /* 1px 边框占掉 2px，内边距同步收 2px，保证 6 项菜单 + 分隔线仍完整放得下 */
+          padding: 12px 0 10px;
+          border: 1px solid var(--tray-border);
           border-radius: 8px;
           background: var(--tray-bg);
           color: var(--tray-fg);
+          box-shadow: var(--tray-shadow);
           font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
           font-size: 12px;
           font-weight: 400;
@@ -128,6 +134,8 @@ const TrayMenu = () => {
           --tray-hover: #e9e9e9;
           --tray-active: #dddddd;
           --tray-separator: #c8c8c8;
+          --tray-border: #e0e0e0;
+          --tray-shadow: 0 4px 12px rgb(0 0 0 / 20%), 0 1px 3px rgb(0 0 0 / 10%);
         }
         .tray-menu-item {
           display: block;

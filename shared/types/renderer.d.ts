@@ -14,6 +14,9 @@ declare global {
     path: string;
     dir: string;
     title: string;
+    artist?: string;
+    album?: string;
+    coverPath?: string;
     size: number;
     format: string;
     duration?: number;
@@ -63,6 +66,8 @@ declare global {
     searchNeteaseSongs: (params: SearchSongByNeteaseParams) => Promise<SearchSongByNeteaseResponse>;
     /** 获取网易云歌词 */
     getNeteaseLyrics: (params: GetLyricsByNeteaseParams) => Promise<GetLyricsByNeteaseResponse>;
+    /** 获取网易云歌曲详情（含专辑封面 URL） */
+    getNeteaseSongDetail: (params: GetSongDetailByNeteaseParams) => Promise<GetSongDetailByNeteaseResponse>;
     /** 在 LrcLib 搜索歌曲/歌词 */
     searchLrclibLyrics: (params: SearchSongByLrclibParams) => Promise<SearchSongByLrclibResponse[]>;
     /** 为日文歌词添加假名注音（返回带 ruby 标记的 HTML 片段） */
@@ -163,6 +168,8 @@ declare global {
     scanLocalMusic: (dirs: string[]) => Promise<LocalMusicItem[]>;
     /** 删除本地音乐文件 */
     deleteLocalMusicFile: (filePath: string) => Promise<boolean>;
+    /** 读取本地音频同目录的 .lrc 歌词（按同名/标题匹配），返回 LRC 原文 */
+    readLocalLyric: (audioPath: string, title?: string) => Promise<string | null>;
     /** 弹出保存对话框写入文本文件，返回保存路径，取消时为 null（Tauri 适配） */
     saveTextFile?: (fileName: string, content: string) => Promise<string | null>;
     /** 下载远程文件并弹出保存对话框，返回保存路径，取消时为 null（Tauri 适配） */
