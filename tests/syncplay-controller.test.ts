@@ -20,16 +20,23 @@ vi.mock("@/common/utils/audio", async importOriginal => {
 });
 
 import { PlayMode } from "@/common/constants/audio";
-import { joinSyncplayRoom, leaveSyncplayRoom, selectSyncplayIndex } from "@/common/utils/syncplay-controller";
+import {
+  joinSyncplayRoom,
+  joinSyncplayRoomFromInvite,
+  leaveSyncplayRoom,
+  selectSyncplayIndex,
+} from "@/common/utils/syncplay-controller";
 import { encodeSyncplayFile } from "@/common/utils/syncplay-file";
 import { getSyncplayHooks, isSyncplayActive } from "@/common/utils/syncplay-hooks";
 import { encodeRoomControl } from "@/common/utils/syncplay-room-control";
 import { audio, usePlayList } from "@/store/play-list";
 import { useSyncplayStore } from "@/store/syncplay";
+import * as audioProxy from "@/tauri/audio-proxy";
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
   static failNext = false;
+  static holdNext = false;
 
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: unknown }) => void) | null = null;
@@ -43,6 +50,10 @@ class FakeWebSocket {
     this.failOnConnect = FakeWebSocket.failNext;
     FakeWebSocket.failNext = false;
     FakeWebSocket.instances.push(this);
+    if (FakeWebSocket.holdNext) {
+      FakeWebSocket.holdNext = false;
+      return;
+    }
     queueMicrotask(() => {
       if (this.failOnConnect) {
         this.readyState = 3;
@@ -100,10 +111,217 @@ describe("一起听控制器（连接状态恢复 / 消息健壮性 / 房主来�
 
   afterEach(async () => {
     await leaveSyncplayRoom();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     usePlayList.setState({ list: [], playId: undefined, playMode: PlayMode.Sequence, rate: 1 });
     audio.loop = false;
     audio.playbackRate = 1;
+  });
+
+  const params = { serverHost: "wss://room.test", serverPort: 443, username: "me", room: "room-1" };
+  const localTrack = {
+    id: "a",
+    type: "audio" as const,
+    source: "local" as const,
+    title: "A",
+    audioUrl: "file:///a.mp3",
+  };
+  const roomTrack = { id: "b", type: "audio" as const, sid: 102, title: "B" };
+
+  async function playLocalTrack() {
+    usePlayList.setState({ list: [localTrack], playId: localTrack.id });
+    await vi.waitFor(() => expect(audio.paused).toBe(false));
+    audio.currentTime = 60;
+  }
+
+  it.each(["failure", "cancel", "error"])("首次握手前 %s 不干扰继续播放的本地歌曲", async action => {
+    await playLocalTrack();
+    const play = vi.spyOn(audio, "play");
+    const pause = vi.spyOn(audio, "pause");
+    const load = vi.spyOn(audio, "load");
+    FakeWebSocket.holdNext = action !== "error";
+    const joining = joinSyncplayRoom(params);
+    await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBe(1));
+    const socket = FakeWebSocket.instances[0];
+    audio.currentTime = 70;
+    usePlayList.getState().setRate(1.25);
+    if (action === "failure") {
+      socket.onerror?.();
+      await expect(joining).rejects.toThrow();
+    } else if (action === "cancel") {
+      await leaveSyncplayRoom();
+      await joining;
+    } else {
+      await joining;
+      socket.serverSend({ Error: { message: "无法加入房间" } });
+    }
+    expect(useSyncplayStore.getState().status).toBe("disconnected");
+    expect(isSyncplayActive()).toBe(false);
+    expect(audio.currentTime).toBe(70);
+    expect(audio.playbackRate).toBe(1.25);
+    expect(play).not.toHaveBeenCalled();
+    expect(pause).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  async function joinAsListener() {
+    await playLocalTrack();
+    const socket = await joinFakeRoom();
+    socket.serverSend({ Set: { biuRoom: { host: "boss" } } });
+    audio.pause();
+    usePlayList.setState({ list: [roomTrack], playId: roomTrack.id });
+    await vi.waitFor(() => expect(audio.paused).toBe(false));
+    audio.currentTime = 8;
+    return socket;
+  }
+
+  it.each(["normal", "invite", "timeout"])("退房取流未完成时重新加入 %s 不丢失本地进度", async path => {
+    await joinAsListener();
+    const delayed = Promise.withResolvers<string>();
+    vi.spyOn(audioProxy, "resolvePlayableAudioUrl").mockReturnValueOnce(delayed.promise);
+    vi.useFakeTimers();
+    const leaving = leaveSyncplayRoom();
+    expect(useSyncplayStore.getState().status).toBe("disconnected");
+    const joining =
+      path === "normal"
+        ? joinSyncplayRoom(params)
+        : joinSyncplayRoomFromInvite({ host: params.serverHost, port: 443, room: "new-room" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    if (path !== "timeout") delayed.resolve(localTrack.audioUrl);
+    await vi.advanceTimersByTimeAsync(3500);
+    await Promise.all([joining, leaving]);
+    const socket = FakeWebSocket.instances.at(-1)!;
+    socket.serverSend({ Hello: { username: "me" } });
+    socket.serverSend({ Set: { biuRoom: { host: "boss" } } });
+    if (path === "timeout") expect(audio.src).toBe("");
+    delayed.resolve("blob:obsolete");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(audio.src).not.toBe("blob:obsolete");
+    usePlayList.setState({ list: [roomTrack], playId: roomTrack.id });
+    await vi.advanceTimersByTimeAsync(0);
+    await leaveSyncplayRoom();
+    expect(audio.currentTime).toBe(60);
+    expect(audio.paused).toBe(false);
+    expect(usePlayList.getState().playId).toBe(localTrack.id);
+  });
+
+  it("恢复期间手动选歌后，邀请重入保留新选择且旧请求不得覆盖它", async () => {
+    await joinAsListener();
+    const delayed = Promise.withResolvers<string>();
+    vi.spyOn(audioProxy, "resolvePlayableAudioUrl").mockReturnValueOnce(delayed.promise);
+    const leaving = leaveSyncplayRoom();
+    const other = { ...localTrack, id: "c", title: "C", audioUrl: "file:///c.mp3" };
+    usePlayList.setState({ list: [other], playId: other.id });
+    await leaving;
+    await vi.waitFor(() => expect(audio.src).toBe(other.audioUrl));
+    audio.currentTime = 25;
+    audio.pause();
+    await joinSyncplayRoomFromInvite({ host: params.serverHost, port: 443, room: "other" });
+    const socket = FakeWebSocket.instances.at(-1)!;
+    socket.serverSend({ Hello: { username: "me" } });
+    socket.serverSend({ Set: { biuRoom: { host: "boss" } } });
+    delayed.resolve("blob:obsolete");
+    await leaveSyncplayRoom();
+    expect(usePlayList.getState().playId).toBe(other.id);
+    expect(audio.src).toBe(other.audioUrl);
+    expect(audio.currentTime).toBe(25);
+    expect(audio.paused).toBe(true);
+  });
+
+  it("旧连接被新邀请取代后，迟到的超时不能关闭新房间", async () => {
+    vi.useFakeTimers();
+    FakeWebSocket.holdNext = true;
+    const first = joinSyncplayRoom(params);
+    await vi.advanceTimersByTimeAsync(0);
+    await joinSyncplayRoomFromInvite({ host: params.serverHost, port: 443, room: "other" });
+    await first;
+    const socket = FakeWebSocket.instances.at(-1)!;
+    socket.serverSend({ Hello: { username: "me", room: { name: "other" } } });
+    socket.serverSend({ Set: { biuRoom: { host: "boss" } } });
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect(useSyncplayStore.getState().status).toBe("connected");
+    expect(useSyncplayStore.getState().room).toBe("other");
+    expect(socket.readyState).toBe(1);
+  });
+
+  it("已接管的房间在掉线重连期间退出仍恢复入房前的会话", async () => {
+    const socket = await joinAsListener();
+    socket.onclose?.({ code: 1006 });
+    expect(useSyncplayStore.getState().status).toBe("reconnecting");
+    await leaveSyncplayRoom();
+    expect(audio.currentTime).toBe(60);
+    expect(audio.paused).toBe(false);
+    expect(usePlayList.getState().playId).toBe(localTrack.id);
+  });
+
+  it.each([true, false])("听众离开后恢复原曲进度和暂停状态 paused=%s", async paused => {
+    const local = { id: "local", type: "audio" as const, sid: 101, title: "本地列表 A" };
+    const remote = { id: "remote", type: "audio" as const, sid: 102, title: "房间 B" };
+    usePlayList.setState({ list: [local], playId: local.id });
+    await vi.waitFor(() => expect(audio.paused).toBe(false));
+    audio.currentTime = 60;
+    if (paused) audio.pause();
+    const socket = await joinFakeRoom();
+    socket.serverSend({ Set: { biuRoom: { host: "boss", rate: 1.5 } } });
+    audio.pause();
+    usePlayList.setState({ list: [remote], playId: remote.id });
+    await vi.waitFor(() => expect(audio.paused).toBe(false));
+    audio.currentTime = 8;
+    const play = vi.spyOn(audio, "play");
+
+    await leaveSyncplayRoom();
+    expect(usePlayList.getState().playId).toBe(local.id);
+    expect(audio.currentTime).toBe(60);
+    expect(audio.paused).toBe(paused);
+    expect(audio.playbackRate).toBe(1);
+    if (paused) expect(play).not.toHaveBeenCalled();
+  });
+
+  it.each(["boss", "me"])("房间倍速按旧值结算、按新值外推并在暂停时冻结，房主为 %s", async host => {
+    const socket = await joinFakeRoom();
+    const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    socket.serverSend({ Set: { biuRoom: { host, rate: 0.5 } } });
+    socket.serverSend({ State: { playstate: { position: 5, paused: false } } });
+    now.mockReturnValue(110_000);
+    expect(getSyncplayHooks()?.getTarget()?.position).toBe(10);
+    if (host === "me") usePlayList.getState().setRate(2);
+    else socket.serverSend({ Set: { biuRoom: { host, rate: 2 } } });
+    expect(getSyncplayHooks()?.getTarget()?.position).toBe(10);
+    now.mockReturnValue(112_000);
+    expect(getSyncplayHooks()?.getTarget()?.position).toBe(14);
+    socket.serverSend({ State: { playstate: { position: 14, paused: true } } });
+    now.mockReturnValue(122_000);
+    expect(getSyncplayHooks()?.getTarget()?.position).toBe(14);
+    socket.serverSend({ State: { playstate: { position: 0, paused: false, doSeek: true } } });
+    now.mockReturnValue(125_000);
+    expect(getSyncplayHooks()?.getTarget()?.position).toBe(6);
+  });
+
+  it("兼容旧版房间的倍速消息，已播放的时间不受变速影响", async () => {
+    const socket = await joinFakeRoom();
+    const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    socket.serverSend({ State: { playstate: { position: 0, paused: false } } });
+    now.mockReturnValue(105_000);
+    socket.serverSend({
+      Chat: {
+        username: "boss",
+        message: encodeRoomControl({ type: "state", host: "boss", admins: [], policy: "all", rate: 0.75 }),
+      },
+    });
+    now.mockReturnValue(109_000);
+    expect(getSyncplayHooks()?.getTarget()?.position).toBe(8);
+  });
+
+  it("新房间还没有倍速时，房主发布进房前的本地倍速", async () => {
+    usePlayList.getState().setRate(1.5);
+    const socket = await joinFakeRoom();
+    socket.serverSend({ Set: { biuRoom: { host: "me", rate: null } } });
+    expect(socket.sent.map(line => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({
+        Set: expect.objectContaining({ biuRoomCmd: expect.objectContaining({ action: "settings", rate: 1.5 }) }),
+      }),
+    );
   });
 
   it("非房主退出房间后恢复进房前的播放模式、倍速与原生循环状态", async () => {

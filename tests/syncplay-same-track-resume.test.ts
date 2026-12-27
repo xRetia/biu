@@ -126,6 +126,48 @@ describe("一起听同曲恢复", () => {
     return socket;
   }
 
+  it.each([[trackA], [trackA, trackB]].map(list => ({ list })))(
+    "顺序播放末曲自然结束时停在当前曲目并向房间同步暂停和归零 $list",
+    async ({ list }) => {
+      const socket = await joinHostRoom();
+      const last = list.at(-1)!;
+      usePlayList.setState({ list, playId: last.id });
+      await vi.waitFor(() => expect(audio.paused).toBe(false));
+      audio.currentTime = audio.duration;
+      socket.serverSend({
+        State: { playstate: { position: audio.duration, paused: false }, ignoringOnTheFly: { client: 1 } },
+      });
+      audio.pause();
+      audio.onended?.call(audio, new Event("ended"));
+      expect(usePlayList.getState().playId).toBe(last.id);
+      expect(audio.paused).toBe(true);
+      expect(audio.currentTime).toBe(0);
+      expect(socket.stateMessages().at(-1)?.State.playstate).toMatchObject({ paused: true, position: 0, doSeek: true });
+
+      if (list.length > 1) {
+        getSyncplayHooks()?.next();
+        expect(usePlayList.getState().playId).toBe(trackA.id);
+      }
+    },
+  );
+
+  it.each([
+    { mode: PlayMode.Sequence, current: trackA, next: trackB },
+    { mode: PlayMode.Loop, current: trackB, next: trackA },
+  ])("顺序播放非末曲、列表循环末曲仍自动切歌 $mode", async ({ mode, current, next }) => {
+    const socket = await joinHostRoom();
+    usePlayList.setState({ playMode: mode, playId: current.id });
+    useSyncplayStore.getState().setRoomPlaySettings({ playMode: mode });
+    await vi.waitFor(() => expect(audio.paused).toBe(false));
+    audio.currentTime = audio.duration;
+    socket.serverSend({
+      State: { playstate: { position: audio.duration, paused: false }, ignoringOnTheFly: { client: 1 } },
+    });
+    audio.pause();
+    audio.onended?.call(audio, new Event("ended"));
+    expect(usePlayList.getState().playId).toBe(next.id);
+  });
+
   it("切歌时不会把旧曲残留进度当成新曲进度上报", async () => {
     const socket = await joinHostRoom();
     socket.serverSend({ State: { playstate: { position: 0, paused: true }, ping: {} } });
