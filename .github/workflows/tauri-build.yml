@@ -3,7 +3,7 @@ name: Tauri Build
 on:
   workflow_dispatch:
   push:
-    branches: [beta/tauri]
+    branches: [tauri]
     paths:
       - 'src/**'
       - 'src-tauri/**'
