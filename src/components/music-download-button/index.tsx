@@ -125,45 +125,47 @@ const MusicDownloadButton = () => {
         content: "p-2",
       }}
       content={
-        <Listbox
-          aria-label="下载选项"
-          selectionMode="none"
-          onAction={key => {
-            if (key === "audio") {
-              void downloadAudio();
-            } else if (key === "video") {
-              void downloadVideo();
-            } else if (key === "cover") {
-              void downloadCover();
-            }
-            setIsTooltipOpen(false);
-          }}
-        >
-          <ListboxItem
-            className="rounded-medium"
-            key="audio"
-            textValue="下载音频"
-            startContent={<RiFileMusicLine size={16} />}
+        <div onMouseEnter={() => setIsTooltipOpen(true)}>
+          <Listbox
+            aria-label="下载选项"
+            selectionMode="none"
+            onAction={key => {
+              if (key === "audio") {
+                void downloadAudio();
+              } else if (key === "video") {
+                void downloadVideo();
+              } else if (key === "cover") {
+                void downloadCover();
+              }
+              setIsTooltipOpen(false);
+            }}
           >
-            下载音频
-          </ListboxItem>
-          <ListboxItem
-            className="rounded-medium"
-            key="video"
-            textValue="下载视频"
-            startContent={<RiFileVideoLine size={16} />}
-          >
-            下载视频
-          </ListboxItem>
-          <ListboxItem
-            className="rounded-medium"
-            key="cover"
-            textValue="下载封面"
-            startContent={<RiFileImageLine size={16} />}
-          >
-            下载封面
-          </ListboxItem>
-        </Listbox>
+            <ListboxItem
+              className="rounded-medium"
+              key="audio"
+              textValue="下载音频"
+              startContent={<RiFileMusicLine size={16} />}
+            >
+              下载音频
+            </ListboxItem>
+            <ListboxItem
+              className="rounded-medium"
+              key="video"
+              textValue="下载视频"
+              startContent={<RiFileVideoLine size={16} />}
+            >
+              下载视频
+            </ListboxItem>
+            <ListboxItem
+              className="rounded-medium"
+              key="cover"
+              textValue="下载封面"
+              startContent={<RiFileImageLine size={16} />}
+            >
+              下载封面
+            </ListboxItem>
+          </Listbox>
+        </div>
       }
     >
       <IconButton>

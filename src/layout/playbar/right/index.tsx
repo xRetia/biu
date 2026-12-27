@@ -25,7 +25,6 @@ const RightControl = () => {
     <div className="flex h-full items-center justify-end gap-1">
       <MusicPlayMode />
       <IconButton
-        radius="full"
         variant="light"
         onPress={openSyncplayModal}
         className="size-8 min-w-8"

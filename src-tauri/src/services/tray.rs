@@ -10,6 +10,9 @@ use crate::services::windows::{request_app_quit, show_main_window};
 const MENU_LABEL: &str = "tray-menu";
 const MENU_WIDTH: f64 = 118.0;
 const MENU_HEIGHT: f64 = 209.0;
+#[cfg(target_os = "windows")]
+/// 给菜单 CSS 阴影留出的透明边距（四周各 10px），菜单本体尺寸不变
+const MENU_SHADOW_PAD: f64 = 10.0;
 
 /// 读取应用设置里的主题模式（light/dark/system，缺省或非法值按 system）。
 #[cfg(target_os = "windows")]
@@ -205,11 +208,13 @@ pub fn show_menu_at(app: &AppHandle, x: f64, y: f64) {
     top = top.clamp(work_y, max_top);
     let logical_left = left / scale;
     let logical_top = top / scale;
+    let window_left = logical_left - MENU_SHADOW_PAD;
+    let window_top = logical_top - MENU_SHADOW_PAD;
 
     MENU_FOCUSED.store(false, std::sync::atomic::Ordering::SeqCst);
 
     if let Some(win) = app.get_webview_window(MENU_LABEL) {
-        let _ = win.set_position(LogicalPosition::new(logical_left, logical_top));
+        let _ = win.set_position(LogicalPosition::new(window_left, window_top));
         // 菜单窗口复用，显示前把当前主题同步给页面，避免残留旧主题
         let _ = app.emit_to(MENU_LABEL, "tray-menu-theme", menu_theme_mode(app));
         let _ = win.show();
@@ -237,8 +242,8 @@ pub fn show_menu_at(app: &AppHandle, x: f64, y: f64) {
             WebviewUrl::App("index.html#/tray-menu".into()),
         )
         .title("Biu")
-        .inner_size(MENU_WIDTH, MENU_HEIGHT)
-        .position(logical_left, logical_top)
+        .inner_size(MENU_WIDTH + MENU_SHADOW_PAD * 2.0, MENU_HEIGHT + MENU_SHADOW_PAD * 2.0)
+        .position(window_left, window_top)
         .decorations(false)
         .transparent(true)
         .shadow(false)
