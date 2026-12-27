@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 
-const RELEASES_URL: &str = "https://api.github.com/repos/xRetia/biu/releases?per_page=30";
+const RELEASES_URL: &str = "https://api.github.com/repos/biumuisc/biumusic/releases?per_page=30";
 const EVENT_AVAILABLE: &str = "app-update-available";
 const EVENT_MESSAGE: &str = "app-update-message";
 const READ_CHUNK: usize = 256 * 1024;
