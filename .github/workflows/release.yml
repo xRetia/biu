@@ -185,6 +185,8 @@ jobs:
 
           copy "$(find_one biu-macos-arm64 "*.dmg")" "Biu-${TAG}-mac-arm64.dmg"
           copy "$(find_one biu-macos-x64 "*.dmg")" "Biu-${TAG}-mac-x64.dmg"
+          copy "$(find_one biu-macos-arm64 "Biu-mac-arm64.zip")" "Biu-${TAG}-mac-arm64.zip"
+          copy "$(find_one biu-macos-x64 "Biu-mac-x64.zip")" "Biu-${TAG}-mac-x64.zip"
 
           copy "$(find_one biu-linux-x64 "*.AppImage")" "Biu-${TAG}-linux-x86_64.AppImage"
           copy "$(find_one biu-linux-x64 "*.deb")" "Biu-${TAG}-linux-amd64.deb"
