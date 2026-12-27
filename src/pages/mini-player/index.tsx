@@ -171,7 +171,7 @@ const InfoView = memo(
     isHovered: boolean;
   }) => {
     const lyric = lyrics.length > 0 && activeLyricIndex >= 0 ? lyrics[activeLyricIndex]?.text?.trim() : "";
-    const lyricStyle = "text-center text-[15px] leading-tight font-semibold tracking-tight whitespace-nowrap";
+    const lyricStyle = "text-center text-[13px] leading-tight font-semibold tracking-tight whitespace-nowrap";
     const metaStyle = "text-center text-[13px] font-medium whitespace-nowrap";
 
     if (isHovered) {

@@ -9,6 +9,7 @@ export const Themes: ConfigThemes = {
         DEFAULT: "#7fc79a",
         foreground: "#ffffff",
       },
+      focus: "#7fc79a",
     },
   },
   light: {
@@ -19,6 +20,7 @@ export const Themes: ConfigThemes = {
         DEFAULT: "#5a9e7c",
         foreground: "#ffffff",
       },
+      focus: "#5a9e7c",
     },
   },
 };

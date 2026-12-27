@@ -75,7 +75,12 @@ const TrayMenu = () => {
         closeMenu();
       }
     };
-    const handleBlur = () => closeMenu();
+    const handleBlur = () => {
+      const timer = window.setTimeout(() => {
+        if (!document.hasFocus()) closeMenu();
+      }, 200);
+      return () => window.clearTimeout(timer);
+    };
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("blur", handleBlur);
