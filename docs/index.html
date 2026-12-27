@@ -1151,7 +1151,7 @@
             <a href="#download">下载</a>
             <a href="#start">上手</a>
             <a href="#faq">答疑</a>
-            <a class="keep" href="https://github.com/xRetia/biu">GitHub</a>
+            <a class="keep" href="https://github.com/biumuisc/biumusic">GitHub</a>
           </nav>
         </div>
       </header>
@@ -1164,7 +1164,7 @@
             每日推荐、收藏夹、私人
             FM、无损音频，配上全屏歌词、假名注音、桌面歌词和迷你播放器。非官方项目，与哔哩哔哩无关联。
           </p>
-          <a class="dl" href="https://github.com/xRetia/biu/releases/latest" id="dlBtn">
+          <a class="dl" href="https://github.com/biumuisc/biumusic/releases/latest" id="dlBtn">
             <svg
               viewBox="0 0 24 24"
               fill="none"
@@ -1398,7 +1398,7 @@
         <p class="eyebrow">Download</p>
         <h2 class="big">选对文件就行</h2>
         <p class="lead">
-          全部产物在 <a href="https://github.com/xRetia/biu/releases/latest">GitHub Releases</a>。文件名里的
+          全部产物在 <a href="https://github.com/biumuisc/biumusic/releases/latest">GitHub Releases</a>。文件名里的
           <code>x64</code> 是 Intel / AMD 机器，<code>arm64</code> 是 Apple 芯片、骁龙本和多数 ARM 设备。
         </p>
         <div class="table-wrap">
@@ -1468,7 +1468,7 @@
           <h2 class="big">从源码跑</h2>
           <p class="lead">需要 Node <code>22.17.1</code> 与 pnpm <code>10.24.0</code>。</p>
           <pre>
-git clone https://github.com/xRetia/biu
+git clone https://github.com/biumuisc/biumusic
 cd biu
 pnpm install
 pnpm dev        # 起开发服务器并拉起 Electron
@@ -1477,7 +1477,7 @@ pnpm test       # Vitest</pre
           >
           <p class="note" style="margin-top: 14px">
             代码规范：ESLint 9 + Prettier + Stylelint；提交信息走约定式（<code>feat:</code> / <code>fix:</code>），husky
-            + commitlint 会拦。欢迎提 Issue 与 PR，详见 <a href="https://github.com/xRetia/biu">README</a>。
+            + commitlint 会拦。欢迎提 Issue 与 PR，详见 <a href="https://github.com/biumuisc/biumusic">README</a>。
           </p>
         </div>
       </div>
@@ -1531,10 +1531,10 @@ pnpm test       # Vitest</pre
     <footer>
       <div class="wrap">
         <div class="foot-links">
-          <a href="https://github.com/xRetia/biu">GitHub</a>
-          <a href="https://github.com/xRetia/biu/releases">发布</a>
-          <a href="https://github.com/xRetia/biu/blob/master/CHANGELOG.md">更新日志</a>
-          <a href="https://github.com/xRetia/biu/blob/master/LICENSE">许可证</a>
+          <a href="https://github.com/biumuisc/biumusic">GitHub</a>
+          <a href="https://github.com/biumuisc/biumusic/releases">发布</a>
+          <a href="https://github.com/biumuisc/biumusic/blob/master/CHANGELOG.md">更新日志</a>
+          <a href="https://github.com/biumuisc/biumusic/blob/master/LICENSE">许可证</a>
           <a href="https://github.com/SocialSisterYi/bilibili-API-collect">接口资料</a>
         </div>
         <p>
@@ -1594,7 +1594,7 @@ pnpm test       # Vitest</pre
       // 下载按钮：按当前系统和架构直接指向对应安装包，点一下就开始下载
       (() => {
         const VERSION = "3.3.0-xretia";
-        const BASE = `https://github.com/xRetia/biu/releases/download/v${VERSION}`;
+        const BASE = `https://github.com/biumuisc/biumusic/releases/download/v${VERSION}`;
         const btn = document.getElementById("dlBtn");
         const label = document.getElementById("dlLabel");
         const ua = navigator.userAgent;

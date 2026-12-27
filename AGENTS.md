@@ -6,7 +6,7 @@ Biu 音乐播放器 — AI Agent 工作指南
 
 Biu 是基于哔哩哔哩（B 站）公开接口的跨平台桌面音乐播放器，使用 Tauri 2 + Rust + React + TypeScript 构建。
 
-- **仓库**: `https://github.com/xRetia/biu`（Tauri 版位于 `tauri` 分支）
+- **仓库**: `https://github.com/biumuisc/biumusic`
 - **当前版本**: `v4.0.0`
 - **许可**: PolyForm Noncommercial 1.0.0
 - **包管理器**: pnpm 10.24.0

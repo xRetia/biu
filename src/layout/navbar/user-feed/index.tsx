@@ -48,7 +48,11 @@ const UserFeed = () => {
 
   return (
     <>
-      <Tooltip closeDelay={0} content="动态">
+      <Tooltip
+        closeDelay={150}
+        content="动态"
+        classNames={{ base: "pointer-events-none", content: "pointer-events-none" }}
+      >
         {updateCount > 0 ? (
           <Badge
             isDot

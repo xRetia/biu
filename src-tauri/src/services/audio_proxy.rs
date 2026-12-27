@@ -451,6 +451,9 @@ fn mime_for_ext(ext: Option<&str>) -> &'static str {
         Some("m4a") | Some("mp4") | Some("aac") => "audio/mp4",
         Some("wma") => "audio/x-ms-wma",
         Some("aiff") | Some("aif") => "audio/aiff",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
         _ => "audio/mp4",
     }
 }

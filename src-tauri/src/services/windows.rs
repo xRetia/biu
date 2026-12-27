@@ -146,8 +146,7 @@ fn apply_windows11_dwm_chrome(window: &WebviewWindow) {
     use std::ffi::c_void;
 
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_ROUND,
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     };
 
     let Ok(hwnd) = window.hwnd() else {
@@ -161,8 +160,9 @@ fn apply_windows11_dwm_chrome(window: &WebviewWindow) {
             &corner as *const _ as *const c_void,
             std::mem::size_of_val(&corner) as u32,
         );
-        // 去掉无边框窗口默认的 1px 边框线，保留系统圆角与阴影
-        let border = DWMWA_COLOR_NONE;
+        // COLORREF 0x00BBGGRR：#eeeeee 三通道相同。让系统 DWM 画 1px 边框，
+        // 同时消除 DWMWA_COLOR_NONE 下顶部出现的 1px 异色阴影缝。
+        let border: u32 = 0x00EEEEEE;
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR,

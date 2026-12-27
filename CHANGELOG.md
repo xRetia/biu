@@ -1,6 +1,6 @@
 # Changelog
 
-## v4.0.0
+## v4.0.0-xretia
 
 [compare changes](https://github.com/xRetia/biu/compare/v4.0.0-beta.2...v4.0.0)
 

@@ -27,7 +27,7 @@ const MusicRate = () => {
         content: "py-3 px-2 w-[60px] min-w-[60px]",
       }}
       content={
-        <div className="flex flex-col items-center gap-1">
+        <div onMouseEnter={() => setIsTooltipOpen(true)} className="flex flex-col items-center gap-1">
           {PlayRate.map(v => (
             <Button
               key={v}

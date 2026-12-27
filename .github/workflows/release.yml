@@ -41,11 +41,13 @@ jobs:
             target: aarch64-apple-darwin
             paths: |
               src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+              src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Biu-mac-arm64.zip
           - name: macOS x64
             os: macos-26-intel
             artifact: biu-macos-x64
             paths: |
               src-tauri/target/release/bundle/dmg/*.dmg
+              src-tauri/target/release/bundle/macos/Biu-mac-x64.zip
           - name: Linux x64
             os: ubuntu-22.04
             artifact: biu-linux-x64
@@ -107,6 +109,27 @@ jobs:
         env:
           CI: true
 
+      - name: Zip macOS app for electron-updater
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${{ matrix.target }}" ]; then
+            APP_DIR="src-tauri/target/aarch64-apple-darwin/release/bundle/macos"
+            ZIP_NAME="Biu-mac-arm64.zip"
+          else
+            APP_DIR="src-tauri/target/release/bundle/macos"
+            ZIP_NAME="Biu-mac-x64.zip"
+          fi
+          echo "Listing $APP_DIR:"
+          ls -la "$APP_DIR"
+          if [ ! -d "$APP_DIR/Biu.app" ]; then
+            echo "::error::Biu.app not found at $APP_DIR/Biu.app"
+            exit 1
+          fi
+          ditto -c -k --keepParent "$APP_DIR/Biu.app" "$APP_DIR/$ZIP_NAME"
+          ls -l "$APP_DIR/$ZIP_NAME"
+
       - name: Upload bundles
         uses: actions/upload-artifact@v4
         with:
@@ -162,6 +185,8 @@ jobs:
 
           copy "$(find_one biu-macos-arm64 "*.dmg")" "Biu-${TAG}-mac-arm64.dmg"
           copy "$(find_one biu-macos-x64 "*.dmg")" "Biu-${TAG}-mac-x64.dmg"
+          copy "$(find_one biu-macos-arm64 "Biu-mac-arm64.zip")" "Biu-${TAG}-mac-arm64.zip"
+          copy "$(find_one biu-macos-x64 "Biu-mac-x64.zip")" "Biu-${TAG}-mac-x64.zip"
 
           copy "$(find_one biu-linux-x64 "*.AppImage")" "Biu-${TAG}-linux-x86_64.AppImage"
           copy "$(find_one biu-linux-x64 "*.deb")" "Biu-${TAG}-linux-amd64.deb"
@@ -172,6 +197,68 @@ jobs:
           copy "$(find_one biu-linux-arm64 "*.rpm")" "Biu-${TAG}-linux-aarch64.rpm"
 
           ls -lh release-assets
+
+      - name: Generate electron-updater metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          RELEASE_DATE="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
+          cd release-assets
+
+          sha512_b64() {
+            openssl dgst -sha512 -binary "$1" | openssl base64 -A
+          }
+
+          size_of() {
+            stat -c%s "$1"
+          }
+
+          emit_file_entry() {
+            local f="$1"
+            printf '  - url: %s\n    sha512: %s\n    size: %s\n' \
+              "$f" "$(sha512_b64 "$f")" "$(size_of "$f")"
+          }
+
+          emit_yml() {
+            local out="$1" path_file="$2"
+            {
+              printf "version: %s\n" "$VERSION"
+              printf 'files:\n'
+              for f in "${@:3}"; do
+                emit_file_entry "$f"
+              done
+              printf 'path: %s\n' "$path_file"
+              printf 'sha512: %s\n' "$(sha512_b64 "$path_file")"
+              printf "releaseDate: '%s'\n" "$RELEASE_DATE"
+            } > "$out"
+            echo "--- $out ---"
+            cat "$out"
+          }
+
+          emit_yml latest.yml "Biu-${TAG}-win-setup-x64.exe" \
+            "Biu-${TAG}-win-setup-x64.exe" \
+            "Biu-${TAG}-win-setup-arm64.exe"
+
+          emit_yml latest-linux.yml "Biu-${TAG}-linux-x86_64.AppImage" \
+            "Biu-${TAG}-linux-x86_64.AppImage" \
+            "Biu-${TAG}-linux-amd64.deb" \
+            "Biu-${TAG}-linux-x86_64.rpm"
+
+          emit_yml latest-linux-arm64.yml "Biu-${TAG}-linux-arm64.AppImage" \
+            "Biu-${TAG}-linux-arm64.AppImage" \
+            "Biu-${TAG}-linux-arm64.deb" \
+            "Biu-${TAG}-linux-aarch64.rpm"
+
+          emit_yml latest-mac.yml "Biu-${TAG}-mac-arm64.zip" \
+            "Biu-${TAG}-mac-arm64.zip" \
+            "Biu-${TAG}-mac-x64.zip" \
+            "Biu-${TAG}-mac-x64.dmg" \
+            "Biu-${TAG}-mac-arm64.dmg"
+
+          cd ..
+          ls -l release-assets
 
       - name: Extract release notes from CHANGELOG.md
         shell: bash
@@ -198,7 +285,7 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           TITLE="${TAG#v}"
           EXTRA=()
-          if [[ "$TAG" == *-* ]]; then
+          if [[ "$TAG" =~ -(alpha|beta)([.-]|$) ]]; then
             EXTRA+=(--prerelease --latest=false)
           else
             EXTRA+=(--latest)

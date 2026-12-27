@@ -60,9 +60,10 @@ const OffsetControl = ({ value, min = -5000, max = 5000, onChange, onOpenChange 
         <Tooltip
           content="调整歌词偏移"
           placement="left"
-          closeDelay={0}
+          closeDelay={150}
           isOpen={tooltipOpen && !open}
           onOpenChange={setTooltipOpen}
+          classNames={{ base: "pointer-events-none", content: "pointer-events-none" }}
         >
           <IconButton
             ref={triggerRef}

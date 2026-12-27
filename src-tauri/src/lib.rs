@@ -149,6 +149,7 @@ pub fn run() {
             commands::updater::app_quit_and_install,
             commands::local_music::scan_local_music,
             commands::local_music::delete_local_music_file,
+            commands::local_music::read_local_lyric,
             commands::local_music::fetch_local_audio,
             commands::shortcut::shortcut_register,
             commands::shortcut::shortcut_unregister,

@@ -128,7 +128,7 @@ const MenuItem: React.FC<MenuItemProps> = ({
   if (collapsed) {
     return (
       <Tooltip
-        closeDelay={0}
+        closeDelay={150}
         content={title}
         placement="right"
         offset={-3}

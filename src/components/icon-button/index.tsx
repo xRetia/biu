@@ -30,6 +30,8 @@ const IconButton = ({ tooltip, tooltipProps, children, className, variant = "lig
       <Tooltip
         closeDelay={150}
         content={tooltip}
+
+        // 纯文字提示不参与命中测试，避免弹层边缘与按钮重叠时反复触发 hover 进出
         classNames={{ base: "pointer-events-none", content: "pointer-events-none" }}
         {...tooltipProps}
       >

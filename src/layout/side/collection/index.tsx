@@ -735,7 +735,11 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
     });
 
     const titleExtra = onOpenAddFavorite ? (
-      <Tooltip closeDelay={0} content="新建收藏夹">
+      <Tooltip
+        closeDelay={150}
+        content="新建收藏夹"
+        classNames={{ base: "pointer-events-none", content: "pointer-events-none" }}
+      >
         <Button
           isIconOnly
           variant="light"
@@ -795,7 +799,11 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
 
     const titleExtra =
       user?.isLogin || bbpToken ? (
-        <Tooltip closeDelay={0} content="通过链接添加收藏夹">
+        <Tooltip
+          closeDelay={150}
+          content="通过链接添加收藏夹"
+          classNames={{ base: "pointer-events-none", content: "pointer-events-none" }}
+        >
           <Button
             isIconOnly
             variant="light"

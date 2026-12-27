@@ -5,6 +5,7 @@ import { RiExpandDiagonalLine, RiPauseFill, RiPlayFill, RiSkipBackFill, RiSkipFo
 import clx from "classnames";
 import { useShallow } from "zustand/react/shallow";
 
+import type { MiniPlayerMainStateSnapshot } from "@/common/utils/mini-player";
 import type { WebPlayerParams } from "@/service/web-player";
 
 import { ReactComponent as LogoIcon } from "@/assets/icons/logo.svg";
@@ -12,6 +13,7 @@ import { getPlayModeList } from "@/common/constants/audio";
 import { createBroadcastChannel, toggleMiniMode, type MiniPlayerViewSettings } from "@/common/utils/mini-player";
 import Image from "@/components/image";
 import { getLyricsAuto, parseLrcToLines } from "@/components/lyrics/get-lyrics";
+import { localLyricsCacheKey, resolveLocalLyrics } from "@/components/lyrics/local-lyrics";
 import MarqueeLights from "@/components/marquee-lights";
 import { usePlayProgress } from "@/store/play-progress";
 import { useSettings } from "@/store/settings";
@@ -273,6 +275,37 @@ const MiniPlayer = () => {
     }
   };
 
+  // 本地歌曲：无 bvid/cid，走 local-<playId> 缓存 + 同目录 .lrc + 互联网搜索链
+  const loadLocalLyrics = async (key: string, state: MiniPlayerMainStateSnapshot) => {
+    if (!state.playId || lyricsLoadingRef.current) return;
+    loadedLyricsKeyRef.current = key;
+    lyricsLoadingRef.current = true;
+
+    usePlayState.getState().update({ ...usePlayState.getState(), lyrics: [] });
+
+    try {
+      const result = await resolveLocalLyrics({
+        id: state.playId,
+        audioPath: state.localAudioPath,
+        title: state.title || "",
+        artist: state.ownerName,
+        duration: state.duration || undefined,
+      });
+
+      const store = await window.electron.getStore(StoreNameMap.LyricsCache);
+      const cached = store?.[key];
+      setLyricOffset(typeof cached?.offset === "number" ? cached.offset : 0);
+
+      if (result?.lyrics.length) {
+        usePlayState.getState().update({ ...usePlayState.getState(), lyrics: result.lyrics });
+      }
+    } catch {
+      // 静默失败
+    } finally {
+      lyricsLoadingRef.current = false;
+    }
+  };
+
   useEffect(() => {
     bcRef.current = createBroadcastChannel();
     postMessage("init");
@@ -300,11 +333,16 @@ const MiniPlayer = () => {
       // 2. 更新 play-state（isPlaying, title, cover 等）
       updatePlayState(state);
 
-      // 3. 歌词去重加载：仅当 bvid/cid 变化时触发
+      // 3. 歌词去重加载：仅当 bvid/cid（或本地 playId）变化时触发
       if (state.bvid && state.cid) {
         const key = `${state.bvid}-${state.cid}`;
         if (loadedLyricsKeyRef.current !== key && !lyricsLoadingRef.current) {
           void loadLyrics(state.bvid, state.cid, state.title || "", state.duration, state.ownerName);
+        }
+      } else if (state.source === "local" && state.playId) {
+        const key = localLyricsCacheKey(state.playId);
+        if (loadedLyricsKeyRef.current !== key && !lyricsLoadingRef.current) {
+          void loadLocalLyrics(key, state);
         }
       } else {
         // 无 bvid/cid → 清空歌词
