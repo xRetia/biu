@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -59,6 +59,9 @@ pub struct DownloadTask {
     pub audio_total_bytes: Option<i64>,
     pub video_total_bytes: Option<i64>,
     pub duration_secs: Option<i64>,
+    // 暂停、继续、重试和清理始终共用同一把写锁，恢复存档时重新初始化。
+    #[serde(skip)]
+    control: Arc<Control>,
 }
 
 #[derive(Deserialize, Default)]
@@ -72,10 +75,104 @@ pub struct MediaDownloadInfo {
     pub sid: Option<Value>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DownloadScope {
+    All,
+    Audio,
+    Video,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum ClearDownloads {
+    Completed {
+        scope: DownloadScope,
+        ids: HashSet<String>,
+    },
+    All {
+        statuses: HashMap<String, String>,
+    },
+}
+
+impl ClearDownloads {
+    fn matches(&self, task: &DownloadTask) -> bool {
+        match self {
+            Self::Completed { scope, ids } => {
+                task.status == "completed"
+                    && ids.contains(&task.id)
+                    && match scope {
+                        DownloadScope::All => true,
+                        DownloadScope::Audio => task.output_file_type == "audio",
+                        DownloadScope::Video => task.output_file_type == "video",
+                    }
+            }
+            // 只清除用户确认时已存在且状态未变化的任务。
+            Self::All { statuses } => statuses.get(&task.id) == Some(&task.status),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Control {
+    writer: Mutex<()>,
     paused: AtomicBool,
     cancelled: AtomicBool,
+}
+
+impl Control {
+    fn check(&self) -> Result<(), String> {
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Err(String::from(ERR_CANCELLED));
+        }
+        if self.paused.load(Ordering::SeqCst) {
+            return Err(String::from(ERR_PAUSED));
+        }
+        Ok(())
+    }
+}
+
+impl DownloadTask {
+    fn pause(&mut self) -> bool {
+        if self.status != "downloading" || self.control.cancelled.load(Ordering::SeqCst) {
+            return false;
+        }
+        self.control.paused.store(true, Ordering::SeqCst);
+        self.status = String::from("downloadPaused");
+        true
+    }
+
+    fn requeue(&mut self, retry: bool) -> bool {
+        let allowed = if retry {
+            self.status == "failed"
+        } else {
+            matches!(
+                self.status.as_str(),
+                "downloadPaused" | "mergePaused" | "convertPaused"
+            )
+        };
+        if !allowed || self.control.cancelled.load(Ordering::SeqCst) {
+            return false;
+        }
+        // 此处不能复位 paused。旧线程可能还阻塞在 read，须等它释放写锁。
+        self.status = String::from("waiting");
+        self.error = None;
+        true
+    }
+
+    fn begin_download(&mut self) -> bool {
+        if self.status != "waiting" || self.control.cancelled.load(Ordering::SeqCst) {
+            return false;
+        }
+        self.control.paused.store(false, Ordering::SeqCst);
+        self.status = String::from("downloading");
+        self.error = None;
+        self.download_progress = Some(0);
+        self.merge_progress = Some(0);
+        self.convert_progress = Some(0);
+        self.downloaded_bytes = Some(0);
+        true
+    }
 }
 
 struct Gate {
@@ -93,16 +190,27 @@ impl Gate {
         }
     }
 
-    fn acquire(&self) -> GateGuard<'_> {
+    fn acquire(&self, control: &Control) -> Option<GateGuard<'_>> {
         let mut active = lock(&self.active);
-        while *active >= MAX_CONCURRENT {
+        loop {
+            if control.cancelled.load(Ordering::SeqCst) {
+                return None;
+            }
+            if *active < MAX_CONCURRENT {
+                *active += 1;
+                return Some(GateGuard(self));
+            }
             active = match self.cv.wait(active) {
                 Ok(guard) => guard,
                 Err(error) => error.into_inner(),
             };
         }
-        *active += 1;
-        GateGuard(self)
+    }
+
+    // 已取消的等待者需要立即释放任务写锁，不能等其他下载完成。
+    fn wake_cancelled(&self) {
+        let _active = lock(&self.active);
+        self.cv.notify_all();
     }
 }
 
@@ -123,6 +231,40 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn task_lock(task: &Arc<Mutex<DownloadTask>>) -> MutexGuard<'_, DownloadTask> {
     lock(task)
+}
+
+fn with_download_writer(
+    task: &Arc<Mutex<DownloadTask>>,
+    gate: &Gate,
+    run: impl FnOnce(&Arc<Control>),
+) {
+    let control = task_lock(task).control.clone();
+    // 同一任务的旧线程彻底退出后，新线程再占全局并发名额并重置暂停标志。
+    let _writer = lock(&control.writer);
+    let Some(_permit) = gate.acquire(&control) else {
+        return;
+    };
+    if !task_lock(task).begin_download() {
+        return;
+    }
+    run(&control);
+}
+
+fn take_matching(
+    tasks: &mut HashMap<String, Arc<Mutex<DownloadTask>>>,
+    matches: impl Fn(&DownloadTask) -> bool,
+) -> Vec<Arc<Mutex<DownloadTask>>> {
+    let mut removed = Vec::new();
+    tasks.retain(|_, task| {
+        let current = task_lock(task);
+        if !matches(&current) {
+            return true;
+        }
+        current.control.cancelled.store(true, Ordering::SeqCst);
+        removed.push(Arc::clone(task));
+        false
+    });
+    removed
 }
 
 fn now_ms() -> i64 {
@@ -148,6 +290,30 @@ fn value_to_i64(value: &Value) -> Option<i64> {
 
 fn stream_is_complete(offset: u64, stream_total: i64) -> bool {
     stream_total > 0 && offset >= stream_total as u64
+}
+
+fn copy_download_stream(
+    reader: &mut impl Read,
+    file: &mut impl Write,
+    control: &Control,
+    mut on_write: impl FnMut(usize),
+) -> Result<(), String> {
+    let mut buffer = vec![0u8; READ_CHUNK];
+    loop {
+        control.check()?;
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|error| format!("读取数据失败: {:?}", error))?;
+        control.check()?;
+        if read == 0 {
+            break;
+        }
+        file.write_all(&buffer[..read])
+            .map_err(|error| format!("写入临时文件失败: {:?}", error))?;
+        on_write(read);
+    }
+    file.flush()
+        .map_err(|error| format!("写入临时文件失败: {:?}", error))
 }
 
 fn value_to_string(value: &Value) -> Option<String> {
@@ -652,7 +818,6 @@ fn ensure_executable(_path: &Path) {}
 pub struct DownloadManager {
     app: AppHandle,
     tasks: Arc<Mutex<HashMap<String, Arc<Mutex<DownloadTask>>>>>,
-    controls: Arc<Mutex<HashMap<String, Arc<Control>>>>,
     gate: Arc<Gate>,
     persist_lock: Arc<Mutex<()>>,
     emit_state: Arc<Mutex<HashMap<String, Instant>>>,
@@ -664,7 +829,6 @@ impl DownloadManager {
         let manager = Self {
             app,
             tasks: Arc::new(Mutex::new(HashMap::new())),
-            controls: Arc::new(Mutex::new(HashMap::new())),
             gate: Arc::new(Gate::new()),
             persist_lock: Arc::new(Mutex::new(())),
             emit_state: Arc::new(Mutex::new(HashMap::new())),
@@ -711,14 +875,6 @@ impl DownloadManager {
 
     fn task(&self, id: &str) -> Option<Arc<Mutex<DownloadTask>>> {
         lock(&self.tasks).get(id).cloned()
-    }
-
-    fn control(&self, id: &str) -> Arc<Control> {
-        let mut controls = lock(&self.controls);
-        controls
-            .entry(String::from(id))
-            .or_insert_with(|| Arc::new(Control::default()))
-            .clone()
     }
 
     fn save_all(&self) {
@@ -826,7 +982,6 @@ impl DownloadManager {
             ..Default::default()
         };
         lock(&self.tasks).insert(id.clone(), Arc::new(Mutex::new(task)));
-        lock(&self.controls).insert(id.clone(), Arc::new(Control::default()));
         self.save_all();
         self.emit_full();
         self.spawn_task(id);
@@ -842,189 +997,108 @@ impl DownloadManager {
         let Some(task) = self.task(id) else {
             return;
         };
-        let control = self.control(id);
-        control.paused.store(true, Ordering::SeqCst);
-        {
-            let mut current = task_lock(&task);
-            current.status = match current.status.as_str() {
-                "converting" | "convertPaused" => String::from("convertPaused"),
-                "merging" | "mergePaused" => String::from("mergePaused"),
-                _ => String::from("downloadPaused"),
-            };
+        if !task_lock(&task).pause() {
+            return;
         }
         self.save_all();
         self.emit_snapshot(&task, true);
     }
 
     pub fn resume_task(&self, id: &str) {
+        self.requeue_task(id, false);
+    }
+
+    pub fn retry_task(&self, id: &str) {
+        self.requeue_task(id, true);
+    }
+
+    fn requeue_task(&self, id: &str, retry: bool) {
         let Some(task) = self.task(id) else {
             return;
         };
-        let control = self.control(id);
-        control.paused.store(false, Ordering::SeqCst);
-        control.cancelled.store(false, Ordering::SeqCst);
-        {
-            let mut current = task_lock(&task);
-            if matches!(
-                current.status.as_str(),
-                "downloadPaused" | "mergePaused" | "convertPaused" | "waiting"
-            ) {
-                current.status = String::from("waiting");
-                current.error = None;
-            }
+        if !task_lock(&task).requeue(retry) {
+            return;
         }
         self.save_all();
         self.emit_snapshot(&task, true);
         self.spawn_task(String::from(id));
     }
 
-    pub fn retry_task(&self, id: &str) {
-        let Some(task) = self.task(id) else {
-            return;
-        };
-        {
-            let old = self.control(id);
-            old.cancelled.store(true, Ordering::SeqCst);
-        }
-        let control = Arc::new(Control::default());
-        lock(&self.controls).insert(String::from(id), control);
-        {
-            let mut current = task_lock(&task);
-            current.status = String::from("waiting");
-            current.error = None;
-            current.download_progress = Some(0);
-            current.merge_progress = Some(0);
-            current.convert_progress = Some(0);
-            current.downloaded_bytes = Some(0);
-        }
-        self.save_all();
-        self.emit_full();
-        self.spawn_task(String::from(id));
-    }
-
     pub fn cancel_task(&self, id: &str) {
-        if let Some(control) = lock(&self.controls).remove(id) {
-            control.cancelled.store(true, Ordering::SeqCst);
-        }
-        let removed = lock(&self.tasks).remove(id);
-        if let Some(task) = removed {
-            let temp_dir = task_lock(&task).temp_dir.clone();
-            if let Some(dir) = temp_dir {
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(600));
-                    let _ = fs::remove_dir_all(dir);
-                });
-            }
-        }
-        self.save_all();
-        self.emit_full();
+        self.remove_matching(|task| task.id == id);
     }
 
-    pub fn clear_tasks(&self) {
-        {
-            let controls = lock(&self.controls);
-            for control in controls.values() {
-                control.cancelled.store(true, Ordering::SeqCst);
+    pub fn clear_tasks(&self, request: ClearDownloads) -> usize {
+        self.remove_matching(|task| request.matches(task))
+    }
+
+    fn remove_matching(&self, matches: impl Fn(&DownloadTask) -> bool) -> usize {
+        let removed = take_matching(&mut lock(&self.tasks), matches);
+        let count = removed.len();
+        if count > 0 {
+            self.gate.wake_cancelled();
+            {
+                let mut state = lock(&self.emit_state);
+                for task in &removed {
+                    state.remove(&task_lock(task).id);
+                }
             }
-        }
-        lock(&self.controls).clear();
-        let tasks: Vec<Arc<Mutex<DownloadTask>>> = {
-            let mut guard = lock(&self.tasks);
-            let values = guard.values().cloned().collect();
-            guard.clear();
-            values
-        };
-        let dirs: Vec<String> = tasks
-            .iter()
-            .filter_map(|task| task_lock(task).temp_dir.clone())
-            .collect();
-        if !dirs.is_empty() {
+            // 清理只针对已移除的任务。等写入结束，避免正在读取的线程再建临时文件。
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(600));
-                for dir in dirs {
-                    let _ = fs::remove_dir_all(dir);
+                // 先清理空闲任务，避免尚未返回的网络读取拖住其他任务。
+                let (idle, busy): (Vec<_>, Vec<_>) = removed
+                    .into_iter()
+                    .partition(|task| task_lock(task).control.writer.try_lock().is_ok());
+                for task in idle.into_iter().chain(busy) {
+                    let control = task_lock(&task).control.clone();
+                    let _writer = lock(&control.writer);
+                    let temp_dir = task_lock(&task).temp_dir.clone();
+                    if let Some(dir) = temp_dir {
+                        let _ = fs::remove_dir_all(dir);
+                    }
                 }
             });
+            self.save_all();
         }
-        self.save_all();
         self.emit_full();
+        count
     }
 
     fn spawn_task(&self, id: String) {
+        let Some(task) = self.task(&id) else {
+            return;
+        };
         let manager = self.clone();
         std::thread::spawn(move || {
-            let _permit = manager.gate.acquire();
-            manager.run_task(&id);
+            with_download_writer(&task, &manager.gate, |control| {
+                if let Err(error) = manager.execute(&task, control) {
+                    {
+                        let mut current = task_lock(&task);
+                        // 暂停/继续、取消、拆分任务时，状态已由对应操作更新。
+                        if control.check().is_err() || error == ERR_EXPANDED {
+                            return;
+                        }
+                        current.status = String::from("failed");
+                        current.error = Some(error);
+                    }
+                    manager.save_all();
+                    manager.emit_snapshot(&task, true);
+                }
+            });
         });
     }
 
-    fn run_task(&self, id: &str) {
-        let Some(task) = self.task(id) else {
-            return;
-        };
-        let control = self.control(id);
-        if control.cancelled.load(Ordering::SeqCst) || control.paused.load(Ordering::SeqCst) {
-            return;
-        }
-
-        match self.execute(&task, &control) {
-            Ok(()) => {}
-            Err(error) if error == ERR_EXPANDED => {}
-            Err(error) if error == ERR_CANCELLED || control.cancelled.load(Ordering::SeqCst) => {
-                let temp_dir = task_lock(&task).temp_dir.clone();
-                if let Some(dir) = temp_dir {
-                    let _ = fs::remove_dir_all(dir);
-                }
-            }
-            Err(error) if error == ERR_PAUSED || control.paused.load(Ordering::SeqCst) => {
-                {
-                    let mut current = task_lock(&task);
-                    current.status = match current.status.as_str() {
-                        "converting" | "convertPaused" => String::from("convertPaused"),
-                        "merging" | "mergePaused" => String::from("mergePaused"),
-                        _ => String::from("downloadPaused"),
-                    };
-                }
-                self.save_all();
-                self.emit_snapshot(&task, true);
-            }
-            Err(error) => {
-                {
-                    let mut current = task_lock(&task);
-                    current.status = String::from("failed");
-                    current.error = Some(error);
-                }
-                self.save_all();
-                self.emit_snapshot(&task, true);
-            }
-        }
-    }
-
     fn execute(&self, task: &Arc<Mutex<DownloadTask>>, control: &Arc<Control>) -> Result<(), String> {
-        {
-            let mut current = task_lock(task);
-            current.status = String::from("downloading");
-            current.error = None;
-            current.download_progress = Some(0);
-            current.merge_progress = Some(0);
-            current.convert_progress = Some(0);
-            current.downloaded_bytes = Some(0);
-        }
         self.emit_snapshot(task, true);
 
         self.resolve_video_pages(task)?;
-        if control.cancelled.load(Ordering::SeqCst) {
-            return Err(String::from(ERR_CANCELLED));
-        }
-
+        control.check()?;
         self.ensure_urls(task)?;
+        control.check()?;
         self.measure_sizes(task)?;
+        control.check()?;
         self.download_streams(task, control)?;
-
-        if control.paused.load(Ordering::SeqCst) {
-            return Err(String::from(ERR_PAUSED));
-        }
-
+        control.check()?;
         self.convert(task, control)?;
 
         {
@@ -1073,7 +1147,9 @@ impl DownloadManager {
         }
 
         let id = task_lock(task).id.clone();
-        self.cancel_task(&id);
+        if self.remove_matching(|item| item.id == id && item.status == "downloading") == 0 {
+            return Err(String::from(ERR_EXPANDED));
+        }
         for page in pages {
             let page_title = page
                 .get("part")
@@ -1310,6 +1386,7 @@ impl DownloadManager {
         task_total: i64,
         kind: &str,
     ) -> Result<(), String> {
+        control.check()?;
         let audio_total = task_lock(task).audio_total_bytes.unwrap_or(0);
         let base = if kind == "video" { audio_total } else { 0 };
 
@@ -1329,6 +1406,7 @@ impl DownloadManager {
         let mut response = request
             .call()
             .map_err(|error| format!("下载请求失败: {:?}", error))?;
+        control.check()?;
 
         if offset > 0 && response.status().as_u16() != 206 {
             offset = 0;
@@ -1344,23 +1422,7 @@ impl DownloadManager {
         };
 
         let mut reader = response.body_mut().as_reader();
-        let mut buffer = vec![0u8; READ_CHUNK];
-
-        loop {
-            if control.cancelled.load(Ordering::SeqCst) {
-                return Err(String::from(ERR_CANCELLED));
-            }
-            if control.paused.load(Ordering::SeqCst) {
-                return Err(String::from(ERR_PAUSED));
-            }
-
-            let read = match reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(read) => read,
-                Err(error) => return Err(format!("读取数据失败: {:?}", error)),
-            };
-            file.write_all(&buffer[..read])
-                .map_err(|error| format!("写入临时文件失败: {:?}", error))?;
+        copy_download_stream(&mut reader, &mut file, control, |read| {
             offset += read as u64;
 
             let downloaded = base + offset as i64;
@@ -1374,11 +1436,7 @@ impl DownloadManager {
                 });
             }
             self.emit_snapshot(task, false);
-        }
-
-        file.flush()
-            .map_err(|error| format!("写入临时文件失败: {:?}", error))?;
-        Ok(())
+        })
     }
 
     #[cfg(biu_ffmpeg_remux)]
@@ -1416,6 +1474,7 @@ impl DownloadManager {
 
         {
             let mut current = task_lock(task);
+            control.check()?;
             current.status = String::from("converting");
             current.file_name = Some(
                 save_path
@@ -1543,6 +1602,7 @@ impl DownloadManager {
 
         {
             let mut current = task_lock(task);
+            control.check()?;
             current.status = String::from("converting");
             current.file_name = Some(
                 save_path
@@ -1720,7 +1780,183 @@ impl DownloadManager {
 
 #[cfg(test)]
 mod tests {
-    use super::stream_is_complete;
+    use super::*;
+    use std::sync::mpsc;
+
+    fn test_task(id: &str, kind: &str, status: &str) -> Arc<Mutex<DownloadTask>> {
+        Arc::new(Mutex::new(DownloadTask {
+            id: id.into(),
+            output_file_type: kind.into(),
+            status: status.into(),
+            ..Default::default()
+        }))
+    }
+
+    #[test]
+    fn clear_completed_rechecks_scope_status_and_visible_ids() {
+        let mut tasks = HashMap::new();
+        for (id, kind, status) in [
+            ("audio", "audio", "completed"),
+            ("video", "video", "completed"),
+            ("new", "audio", "completed"),
+            ("running", "audio", "downloading"),
+            ("paused", "audio", "downloadPaused"),
+            ("failed", "audio", "failed"),
+        ] {
+            tasks.insert(id.to_string(), test_task(id, kind, status));
+        }
+        let request: ClearDownloads = serde_json::from_value(json!({
+            "mode": "completed", "scope": "audio",
+            "ids": ["audio", "video", "running", "paused", "failed"]
+        }))
+        .unwrap();
+        let removed = take_matching(&mut tasks, |task| request.matches(task));
+        assert_eq!(removed.len(), 1);
+        assert_eq!(task_lock(&removed[0]).id, "audio");
+        assert!(tasks
+            .values()
+            .all(|task| task_lock(task).control.check().is_ok()));
+        assert_eq!(tasks.len(), 5);
+    }
+
+    #[test]
+    fn clear_all_skips_new_and_changed_tasks_and_prevents_restart() {
+        let mut tasks = HashMap::from([
+            ("new".into(), test_task("new", "audio", "completed")),
+            (
+                "changed".into(),
+                test_task("changed", "video", "downloading"),
+            ),
+            (
+                "paused".into(),
+                test_task("paused", "video", "downloadPaused"),
+            ),
+        ]);
+        let request: ClearDownloads = serde_json::from_value(json!({
+            "mode": "all", "statuses": {"paused": "downloadPaused", "changed": "failed"}
+        }))
+        .unwrap();
+        let removed = take_matching(&mut tasks, |task| request.matches(task));
+        assert_eq!(removed.len(), 1);
+        assert!(tasks.contains_key("new") && tasks.contains_key("changed"));
+        assert!(!task_lock(&removed[0]).requeue(false));
+        with_download_writer(&removed[0], &Gate::new(), |_| {
+            panic!("removed task started")
+        });
+    }
+
+    struct BlockedRead {
+        reading: mpsc::Sender<()>,
+        unblock: mpsc::Receiver<()>,
+    }
+
+    impl Read for BlockedRead {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reading.send(()).unwrap();
+            self.unblock.recv_timeout(Duration::from_secs(5)).unwrap();
+            buf[..4].copy_from_slice(b"EFGH");
+            Ok(4)
+        }
+    }
+
+    #[test]
+    fn cancellation_releases_queued_writer_even_when_all_slots_are_busy() {
+        let gate = Gate::new();
+        let active = Control::default();
+        let permits: Vec<_> = (0..MAX_CONCURRENT)
+            .map(|_| gate.acquire(&active).unwrap())
+            .collect();
+        let task = test_task("queued", "audio", "waiting");
+        let control = task_lock(&task).control.clone();
+        let (finished, exited) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                with_download_writer(&task, &gate, |_| panic!("cancelled download ran"));
+                finished.send(()).unwrap();
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while control.writer.try_lock().is_ok() && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            let waiting = control.writer.try_lock().is_err();
+            control.cancelled.store(true, Ordering::SeqCst);
+            gate.wake_cancelled();
+            let result = exited.recv_timeout(Duration::from_secs(5));
+            drop(permits);
+            assert!(waiting);
+            result.expect("cleanup blocked by unrelated downloads");
+            assert!(control.writer.try_lock().is_ok());
+        });
+    }
+
+    #[test]
+    fn resume_during_blocked_read_has_one_writer_and_one_copy_of_each_byte() {
+        let task = test_task("a", "audio", "waiting");
+        let gate = Gate::new();
+        let (reading, started) = mpsc::channel();
+        let (release, unblock) = mpsc::channel();
+        let bytes = Mutex::new(b"ABCD".to_vec());
+        let control = task_lock(&task).control.clone();
+        std::thread::scope(|scope| {
+            let mut reader = BlockedRead { reading, unblock };
+            let (task, gate, bytes) = (&task, &gate, &bytes);
+            scope.spawn(move || {
+                with_download_writer(task, gate, |control| {
+                    let mut tail = Vec::new();
+                    let result = copy_download_stream(&mut reader, &mut tail, control, |_| {});
+                    assert_eq!(result, Err(String::from(ERR_PAUSED)));
+                    lock(bytes).extend(tail);
+                });
+            });
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(task_lock(task).pause());
+            assert!(task_lock(task).requeue(false));
+            assert!(!task_lock(task).requeue(false));
+            assert!(control.paused.load(Ordering::SeqCst));
+            assert!(control.writer.try_lock().is_err());
+            scope.spawn(move || {
+                with_download_writer(task, gate, |control| {
+                    let mut file = lock(bytes);
+                    assert_eq!(file.len(), 4);
+                    copy_download_stream(&mut &b"EFGH"[..], &mut *file, control, |_| {}).unwrap();
+                    task_lock(task).status = "completed".into();
+                });
+            });
+            release.send(()).unwrap();
+        });
+        assert_eq!(lock(&bytes).as_slice(), b"ABCDEFGH");
+        assert_eq!(task_lock(&task).status, "completed");
+    }
+
+    #[test]
+    fn retry_is_accepted_once_and_reuses_writer_until_previous_attempt_returns() {
+        let task = test_task("a", "audio", "waiting");
+        let gate = Gate::new();
+        let control = task_lock(&task).control.clone();
+        let runs = AtomicU64::new(0);
+        std::thread::scope(|scope| {
+            with_download_writer(&task, &gate, |_| {
+                assert!(!task_lock(&task).requeue(true));
+                task_lock(&task).status = "failed".into();
+                assert!(task_lock(&task).requeue(true));
+                assert!(!task_lock(&task).requeue(true));
+                assert!(Arc::ptr_eq(&control, &task_lock(&task).control));
+                assert!(control.writer.try_lock().is_err());
+                for _ in 0..2 {
+                    scope.spawn(|| {
+                        with_download_writer(&task, &gate, |control| {
+                            assert!(control.check().is_ok());
+                            runs.fetch_add(1, Ordering::SeqCst);
+                            task_lock(&task).status = "completed".into();
+                        });
+                    });
+                }
+            });
+        });
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert!(!task_lock(&task).pause());
+        assert!(!control.cancelled.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn completed_audio_is_skipped_when_video_is_still_partial() {

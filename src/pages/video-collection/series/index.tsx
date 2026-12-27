@@ -238,6 +238,7 @@ const Series = () => {
       <Operations
         loading={initialLoading}
         type={CollectionType.VideoSeries}
+        seriesMid={Number(meta?.series_id) === Number(id) ? Number(meta?.mid) : undefined}
         order={order}
         onKeywordSearch={setKeyword}
         onOrderChange={setOrder}

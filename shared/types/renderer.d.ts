@@ -3,6 +3,11 @@ declare global {
 
   type StoreName = keyof StoreDataMap;
 
+  type DownloadScope = "all" | MediaDownloadOutputFileType;
+  type ClearDownloads =
+    | { mode: "completed"; scope: DownloadScope; ids: string[] }
+    | { mode: "all"; statuses: Record<string, MediaDownloadStatus> };
+
   /** 假名注音词典模块状态 */
   interface FuriganaDictStatusInfo {
     status: "unknown" | "ready" | "missing" | "downloading" | "failed";
@@ -162,8 +167,8 @@ declare global {
     cancelMediaDownloadTask: (id: string) => Promise<void>;
     /** 重试下载任务 */
     retryMediaDownloadTask: (id: string) => Promise<void>;
-    /** 清除下载任务列表 */
-    clearMediaDownloadTaskList: () => Promise<void>;
+    /** 清除匹配的下载记录，返回实际清除的数量 */
+    clearMediaDownloadTaskList: (request: ClearDownloads) => Promise<number>;
     /** 扫描本地音乐文件 */
     scanLocalMusic: (dirs: string[]) => Promise<LocalMusicItem[]>;
     /** 删除本地音乐文件 */

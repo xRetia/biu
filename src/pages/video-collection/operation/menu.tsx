@@ -18,12 +18,13 @@ export interface MenuProps {
   type: CollectionType;
   isCreatedBySelf?: boolean;
   mediaCount?: number;
+  seriesMid?: number;
   /** 0：公开, 1：私密 */
   attr?: number;
   onClearInvalid?: () => Promise<void>;
 }
 
-const Menu = ({ type, isCreatedBySelf, mediaCount, attr, onClearInvalid }: MenuProps) => {
+const Menu = ({ type, isCreatedBySelf, mediaCount, seriesMid, attr, onClearInvalid }: MenuProps) => {
   const { id } = useParams();
   const navigate = useNavigate();
   const [outputFileType, setOutputFileType] = useState<MediaDownloadOutputFileType>("audio");
@@ -36,10 +37,11 @@ const Menu = ({ type, isCreatedBySelf, mediaCount, attr, onClearInvalid }: MenuP
     onOpenChange: onDownloadSelectChange,
   } = useDisclosure();
 
+  const canDownload = Boolean(mediaCount) && (type !== CollectionType.VideoSeries || Boolean(seriesMid));
   const menus = [
     {
       key: "download-audio",
-      show: Boolean(mediaCount),
+      show: canDownload,
       startContent: <RiFileMusicLine size={18} />,
       label: "下载全部音频",
       onPress: () => {
@@ -49,7 +51,7 @@ const Menu = ({ type, isCreatedBySelf, mediaCount, attr, onClearInvalid }: MenuP
     },
     {
       key: "download-video",
-      show: Boolean(mediaCount),
+      show: canDownload,
       startContent: <RiFileVideoLine size={18} />,
       label: "下载全部视频",
       onPress: () => {
@@ -134,7 +136,7 @@ const Menu = ({ type, isCreatedBySelf, mediaCount, attr, onClearInvalid }: MenuP
       <DownloadSelectModal
         outputFileType={outputFileType}
         type={type}
-        mediaCount={mediaCount}
+        seriesMid={seriesMid}
         isOpen={isDownloadSelectOpen}
         onOpenChange={onDownloadSelectChange}
       />

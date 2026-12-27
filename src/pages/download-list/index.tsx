@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { Button, Chip, Tab, Tabs, Tooltip } from "@heroui/react";
+import { addToast, Button, Chip, Tab, Tabs } from "@heroui/react";
 import { RiDeleteBinLine, RiExternalLinkLine, RiFolderLine } from "@remixicon/react";
 import { filesize } from "filesize";
 
@@ -9,17 +9,20 @@ import { openBiliVideoLink } from "@/common/utils/url";
 import Empty from "@/components/empty";
 import Image from "@/components/image";
 import ScrollContainer from "@/components/scroll-container";
+import { useModalStore } from "@/store/modal";
 import { useSettings } from "@/store/settings";
 
 import DownloadActions from "./actions";
 import DownloadProgress from "./progress";
 
 const gridCols = "grid-cols-[1fr_200px_110px_150px_120px]";
+const scopeNames = { all: "全部", audio: "音频", video: "视频" };
 
 const DownloadList = () => {
   const downloadPath = useSettings(s => s.downloadPath);
+  const onOpenConfirmModal = useModalStore(s => s.onOpenConfirmModal);
   const [downloadList, setDownloadList] = useState<MediaDownloadTask[]>([]);
-  const [fileType, setFileType] = useState<string>("all");
+  const [fileType, setFileType] = useState<DownloadScope>("all");
 
   useEffect(() => {
     const initList = async () => {
@@ -50,10 +53,6 @@ const DownloadList = () => {
     };
   }, []);
 
-  const clearDownloadList = async () => {
-    await window.electron.clearMediaDownloadTaskList();
-  };
-
   const openDownloadDir = async () => {
     await window.electron.openDirectory(downloadPath);
   };
@@ -81,6 +80,36 @@ const DownloadList = () => {
   };
 
   const filteredList = downloadList.filter(item => fileType === "all" || item.outputFileType === fileType);
+  const completedIds = filteredList.filter(item => item.status === "completed").map(item => item.id);
+  const unfinishedCount = filteredList.length - completedIds.length;
+
+  const confirmClear = (mode: ClearDownloads["mode"]) => {
+    const clearAll = mode === "all";
+    const count = clearAll ? downloadList.length : completedIds.length;
+    const request: ClearDownloads = clearAll
+      ? { mode: "all", statuses: Object.fromEntries(downloadList.map(item => [item.id, item.status])) }
+      : { mode: "completed", scope: fileType, ids: completedIds };
+    onOpenConfirmModal({
+      title: clearAll ? "清空全部下载任务？" : `清空“${scopeNames[fileType]}”中的已完成记录？`,
+      description: clearAll
+        ? `将清空音频和视频共 ${count} 条记录，其中 ${unfinishedCount} 个未完成任务将被取消，进度无法恢复。已下载的文件会保留。`
+        : `将清空 ${count} 条已完成记录，保留已下载的文件及所有未完成任务。`,
+      type: clearAll ? "danger" : "warning",
+      confirmText: clearAll ? "取消任务并清空" : "清空记录",
+      onConfirm: async () => {
+        try {
+          const removed = await window.electron.clearMediaDownloadTaskList(request);
+          if (removed !== count) {
+            addToast({ title: `已清空 ${removed} 条记录，跳过已变化的任务`, color: "warning" });
+          }
+          return true;
+        } catch {
+          addToast({ title: "清空失败，请重试", color: "danger" });
+          return false;
+        }
+      },
+    });
+  };
 
   return (
     <ScrollContainer enableBackToTop className="h-full w-full px-4">
@@ -101,20 +130,30 @@ const DownloadList = () => {
             }}
             selectedKey={fileType}
             onSelectionChange={v => {
-              setFileType(v as string);
+              setFileType(v as DownloadScope);
             }}
           >
             <Tab key="all" title="全部" />
             <Tab key="audio" title="音频" />
             <Tab key="video" title="视频" />
           </Tabs>
-          {Boolean(filteredList.length) && (
-            <Tooltip content="清空记录" closeDelay={0}>
-              <Button isIconOnly variant="flat" onPress={clearDownloadList}>
-                <RiDeleteBinLine size={18} />
+          <div className="flex items-center gap-2">
+            {completedIds.length > 0 && (
+              <Button
+                variant="flat"
+                size="sm"
+                startContent={<RiDeleteBinLine size={16} />}
+                onPress={() => confirmClear("completed")}
+              >
+                清空已完成记录
               </Button>
-            </Tooltip>
-          )}
+            )}
+            {fileType === "all" && unfinishedCount > 0 && (
+              <Button variant="light" size="sm" color="danger" onPress={() => confirmClear("all")}>
+                清空全部任务
+              </Button>
+            )}
+          </div>
         </div>
       </div>
 
