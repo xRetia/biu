@@ -17,19 +17,21 @@ interface ProgressState {
 export const usePlayProgress = create<ProgressState>((set, get) => ({
   currentTime: 0,
   initCurrentTime: () => {
-    const localStorageTime = localStorage.getItem("play-current-time");
-    if (localStorageTime) {
-      const time = Number(localStorageTime);
-      set({ currentTime: time });
-      return time;
-    }
-
-    return 0;
+    const saved = Number(localStorage.getItem("play-current-time"));
+    const time = Number.isFinite(saved) && saved > 0 ? saved : 0;
+    set({ currentTime: time });
+    return time;
   },
   saveCurrentTime: (force = false) => {
     if (isSyncplayActive()) return;
     const time = get().currentTime;
-    if (!time) return;
+    if (!Number.isFinite(time) || time < 0) return;
+    // 零秒也是有效进度。切歌和回到开头时立即写入，旧版同步也需要收到明确的 0。
+    if (time === 0) {
+      lastSavedAt = 0;
+      if (localStorage.getItem("play-current-time") !== "0") localStorage.setItem("play-current-time", "0");
+      return;
+    }
     const now = Date.now();
     if (!force && now - lastSavedAt < PROGRESS_SAVE_INTERVAL_MS) return;
     lastSavedAt = now;

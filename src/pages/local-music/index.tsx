@@ -74,7 +74,8 @@ const LocalMusicPage = () => {
   });
 
   const playAll = async () => {
-    await usePlayList.getState().playList(list.map(toPlayItem));
+    if (!filtered.length) return;
+    await usePlayList.getState().playList(filtered.map(toPlayItem));
   };
 
   const addAllToPlaylist = () => {
@@ -190,7 +191,7 @@ const LocalMusicPage = () => {
       </div>
       <div className="mb-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          {Boolean(list.length) && (
+          {Boolean(filtered.length) && (
             <Button color="primary" className="text-white" startContent={<RiPlayFill size={18} />} onPress={playAll}>
               播放全部
             </Button>
