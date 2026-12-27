@@ -285,7 +285,7 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           TITLE="${TAG#v}"
           EXTRA=()
-          if [[ "$TAG" == *-* ]]; then
+          if [[ "$TAG" =~ -(alpha|beta)([.-]|$) ]]; then
             EXTRA+=(--prerelease --latest=false)
           else
             EXTRA+=(--latest)
