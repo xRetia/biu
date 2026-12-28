@@ -4,15 +4,16 @@ import SearchButton from "@/components/search-button";
 
 export interface SearchProps {
   onKeywordSearch?: (keyword: string) => void;
+  immediateSearch?: boolean;
   orderOptions?: { key: string; label: string }[];
   order?: string;
   onOrderChange?: (order: string) => void;
 }
 
-const SearchWithSort = ({ onKeywordSearch, orderOptions, order, onOrderChange }: SearchProps) => {
+const SearchWithSort = ({ onKeywordSearch, immediateSearch, orderOptions, order, onOrderChange }: SearchProps) => {
   return (
     <div className="flex items-center space-x-2">
-      <SearchButton onSearch={onKeywordSearch} />
+      <SearchButton onSearch={onKeywordSearch} immediate={immediateSearch} />
       {Boolean(orderOptions?.length) && (
         <Select
           radius="md"

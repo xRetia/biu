@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router";
 
 import { addToast } from "@heroui/react";
@@ -8,7 +8,6 @@ import type { Media } from "@/service/user-video-archives-list";
 
 import { CollectionType } from "@/common/constants/collection";
 import ScrollContainer, { type ScrollRefObject } from "@/components/scroll-container";
-import { getSeriesArchives } from "@/service/series-archives";
 import { getSeriesInfo } from "@/service/series-info";
 import { useModalStore } from "@/store/modal";
 import { usePlayList } from "@/store/play-list";
@@ -19,138 +18,141 @@ import Header from "../header";
 import Operations from "../operation";
 import SeriesGridList from "./grid-list";
 import SeriesList from "./list";
+import { createSeriesPager } from "./pager";
+
+const selectMedias = (medias: Media[], keyword: string, order: string) => {
+  const query = keyword.toLowerCase();
+  const result = query ? medias.filter(item => item.title.toLowerCase().includes(query)) : medias.slice();
+  return order === "play"
+    ? result.sort((a, b) => b.cnt_info.play - a.cnt_info.play)
+    : result.sort((a, b) => (b.pubtime || 0) - (a.pubtime || 0));
+};
+
+const toPlayItem = (item: Media) => ({
+  type: "mv" as const,
+  bvid: item.bvid,
+  title: item.title,
+  cover: item.cover,
+  ownerMid: item.upper.mid,
+  ownerName: item.upper.name,
+});
 
 const Series = () => {
   const { id } = useParams();
+  return id ? <SeriesContent key={id} id={id} /> : null;
+};
+
+const SeriesContent = ({ id }: { id: string }) => {
   const user = useUser(state => state.user);
   const displayMode = useSettings(state => state.displayMode);
-  const playList = usePlayList(state => state.playList);
-  const addList = usePlayList(state => state.addList);
-
-  const [keyword, setKeyword] = useState<string>();
+  const [keyword, setKeyword] = useState("");
   const [order, setOrder] = useState("pubtime");
-
   const scrollRef = useRef<ScrollRefObject>(null);
 
-  const { data: meta, loading: infoLoading } = useRequest(
-    async () => {
-      if (!id) return;
-      const res = await getSeriesInfo({ series_id: Number(id) });
-      return res?.data?.meta;
-    },
-    {
-      ready: Boolean(id),
-      refreshDeps: [id],
-    },
-  );
+  const { data: meta, loading: infoLoading } = useRequest(async () => {
+    const res = await getSeriesInfo({ series_id: Number(id) });
+    if (res.code === 0 && Number(res.data?.meta?.series_id) === Number(id)) return res.data.meta;
+  });
 
   const isCreatedBySelf = Boolean(meta?.mid) && Boolean(user?.mid) && meta?.mid === user?.mid;
-
   const [medias, setMedias] = useState<Media[]>([]);
-  const [pageNum, setPageNum] = useState(1);
-  const [totalCount, setTotalCount] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const pager = useRef<ReturnType<typeof createSeriesPager> | null>(null);
+  const latestLoad = useRef(0);
+  const latestAction = useRef(0);
 
-  useEffect(() => {
-    setMedias([]);
-    setPageNum(1);
-    setTotalCount(0);
-    setKeyword("");
-    setOrder("pubtime");
-  }, [id]);
-
-  const fetchArchives = useCallback(async () => {
-    if (!id || !meta || loadingMore) return;
-    try {
+  const load = useCallback(
+    async (all = false) => {
+      const request = pager.current;
+      if (!request || !meta) return;
+      const token = ++latestLoad.current;
       setLoadingMore(true);
-      const res = await getSeriesArchives({
-        mid: Number(meta.mid),
-        series_id: Number(id),
-        sort: "desc",
-        pn: pageNum,
-        ps: 30,
-      });
-      const archives = res?.data?.archives ?? [];
-      const mapped: Media[] = archives.map(a => ({
-        id: a.aid,
-        title: a.title,
-        cover: a.pic,
-        duration: a.duration,
-        pubtime: a.pubdate,
-        bvid: a.bvid,
-        upper: { mid: Number(meta.mid), name: "" },
-        cnt_info: { collect: 0, play: a.stat?.view ?? 0, danmaku: 0, vt: a.stat?.vt ?? 0 },
-        enable_vt: Number(a.enable_vt ?? 0),
-        vt_display: a.vt_display,
-        is_self_view: false,
-      }));
-      setMedias(prev => [...prev].concat(mapped));
-      const total = res?.data?.page?.total ?? 0;
-      setTotalCount(prev => (prev > 0 ? prev : total));
-      setPageNum(prev => prev + 1);
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [id, meta, loadingMore, pageNum]);
+      setFailed(false);
+      try {
+        const result = await request(all);
+        if (!result || request !== pager.current) return;
+        const mapped = result.archives.map(a => ({
+          id: a.aid,
+          title: a.title,
+          cover: a.pic,
+          duration: a.duration,
+          pubtime: a.pubdate,
+          bvid: a.bvid,
+          upper: { mid: Number(meta.mid), name: "" },
+          cnt_info: { collect: 0, play: a.stat?.view ?? 0, danmaku: 0, vt: a.stat?.vt ?? 0 },
+          enable_vt: Number(a.enable_vt ?? 0),
+          vt_display: a.vt_display,
+          is_self_view: false,
+        }));
+        if (token === latestLoad.current) {
+          setMedias(mapped);
+          setHasMore(mapped.length < result.total);
+        }
+        return mapped;
+      } catch {
+        if (request === pager.current && token === latestLoad.current) {
+          setFailed(true);
+          setHasMore(false);
+          addToast({ title: "系列加载失败，请重试", color: "danger" });
+        }
+      } finally {
+        if (request === pager.current && token === latestLoad.current) setLoadingMore(false);
+      }
+    },
+    [meta],
+  );
 
+  useLayoutEffect(() => {
+    if (!meta?.mid) return;
+    const controller = new AbortController();
+    pager.current = createSeriesPager(Number(meta.mid), Number(id), controller.signal);
+    return () => {
+      controller.abort();
+      pager.current = null;
+    };
+  }, [id, meta]);
+
+  const needsAll = Boolean(keyword) || order === "play";
   useEffect(() => {
-    if (meta?.total) {
-      fetchArchives();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [meta]);
+    if (meta?.total) void load(needsAll);
+  }, [load, meta, needsAll]);
 
-  const filteredMedias = useMemo(() => {
-    let result = medias;
-    if (keyword) {
-      result = result.filter(item => item.title.toLowerCase().includes(keyword.toLowerCase()));
-    }
-    switch (order) {
-      case "play":
-        result = [...result].sort((a, b) => (b.cnt_info?.play || 0) - (a.cnt_info?.play || 0));
-        break;
-      case "pubtime":
-        result = [...result].sort((a, b) => (b.pubtime || 0) - (a.pubtime || 0));
-        break;
-      default:
-        break;
-    }
-    return result;
-  }, [medias, keyword, order]);
+  const filteredMedias = useMemo(() => selectMedias(medias, keyword, order), [medias, keyword, order]);
 
-  const onPlayAll = () => {
-    if (filteredMedias.length > 0) {
-      playList(
-        filteredMedias.map(item => ({
-          type: "mv",
-          bvid: item.bvid,
-          title: item.title,
-          cover: item.cover,
-          ownerMid: item.upper?.mid,
-          ownerName: item.upper?.name,
-        })),
-      );
-    }
+  const queueSeries = async (append: boolean) => {
+    const source = pager.current;
+    if (!source) return;
+    const action = ++latestAction.current;
+    const { list, playId, nextId } = usePlayList.getState();
+    const all = await load(true);
+    if (!all || source !== pager.current || action !== latestAction.current) return;
+    const player = usePlayList.getState();
+    // 只检查队列内容和选曲。播放器自动补全标题、音源等信息也会改变数组引用。
+    if (
+      playId !== player.playId ||
+      nextId !== player.nextId ||
+      list.length !== player.list.length ||
+      list.some((item, index) => item.id !== player.list[index].id)
+    )
+      return;
+    const items = selectMedias(all, keyword, order).map(toPlayItem);
+    if (!items.length) return;
+    if (append) player.addList(items);
+    else await player.playList(items);
   };
 
-  const addToPlayList = () => {
-    if (filteredMedias.length > 0) {
-      addList(
-        filteredMedias.map(item => ({
-          type: "mv",
-          bvid: item.bvid,
-          title: item.title,
-          cover: item.cover,
-          ownerMid: item.upper?.mid,
-          ownerName: item.upper?.name,
-        })),
-      );
-    }
-  };
+  const playItem = useCallback((item: Media) => {
+    // 单曲可能先异步获取详情，点击时就让旧的批量操作失效。
+    latestAction.current++;
+    void usePlayList.getState().play(toPlayItem(item));
+  }, []);
 
   const handleMenuAction = async (key: string, item: Media) => {
     switch (key) {
       case "play-next":
+        latestAction.current++;
         usePlayList.getState().addToNext({
           type: "mv",
           title: item.title,
@@ -162,6 +164,7 @@ const Series = () => {
         });
         break;
       case "add-to-playlist":
+        latestAction.current++;
         usePlayList.getState().addList([
           {
             type: "mv",
@@ -217,12 +220,11 @@ const Series = () => {
     return scrollRef.current?.osInstance()?.elements().viewport as HTMLElement | null;
   }, []);
 
-  const hasMore = useMemo(() => {
-    const total = totalCount || meta?.total || 0;
-    return medias.length < total;
-  }, [medias.length, totalCount, meta?.total]);
+  const fetchArchives = useCallback(() => void load(needsAll), [load, needsAll]);
 
   const initialLoading = infoLoading || (medias.length === 0 && loadingMore);
+  const listLoading = infoLoading || loadingMore || (needsAll && hasMore);
+  const List = displayMode === "card" ? SeriesGridList : SeriesList;
 
   return (
     <ScrollContainer enableBackToTop ref={scrollRef} resetOnChange={id} className="h-full w-full px-4 pb-6">
@@ -240,34 +242,36 @@ const Series = () => {
         type={CollectionType.VideoSeries}
         seriesMid={Number(meta?.series_id) === Number(id) ? Number(meta?.mid) : undefined}
         order={order}
-        onKeywordSearch={setKeyword}
-        onOrderChange={setOrder}
+        onKeywordSearch={value => {
+          latestAction.current++;
+          setKeyword(value);
+        }}
+        onOrderChange={value => {
+          latestAction.current++;
+          setOrder(value);
+        }}
         orderOptions={[
           { key: "pubtime", label: "最近投稿" },
           { key: "play", label: "最多播放" },
         ]}
         mediaCount={meta?.total}
         isCreatedBySelf={isCreatedBySelf}
-        onPlayAll={onPlayAll}
-        onAddToPlayList={addToPlayList}
+        onPlayAll={() => queueSeries(false)}
+        onAddToPlayList={() => queueSeries(true)}
       />
 
-      {displayMode === "card" ? (
-        <SeriesGridList
+      {failed && (
+        <button type="button" className="text-primary mb-2" onClick={() => void load(true)}>
+          系列加载失败，点击重试
+        </button>
+      )}
+      {(!failed || filteredMedias.length > 0) && (
+        <List
           className="min-h-0 flex-1"
           data={filteredMedias}
-          loading={loadingMore}
+          loading={listLoading}
           getScrollElement={getScrollElement}
-          onMenuAction={handleMenuAction}
-          hasMore={hasMore}
-          onLoadMore={fetchArchives}
-        />
-      ) : (
-        <SeriesList
-          className="min-h-0 flex-1"
-          data={filteredMedias}
-          loading={loadingMore}
-          getScrollElement={getScrollElement}
+          onPlay={playItem}
           onMenuAction={handleMenuAction}
           hasMore={hasMore}
           onLoadMore={fetchArchives}
