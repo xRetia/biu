@@ -256,6 +256,9 @@ const tauriElectron = {
   closeWindow: () => {
     void invoke("window_close");
   },
+  quitApp: () => {
+    void invoke("app_quit");
+  },
   isMaximized: () => invoke<boolean>("window_is_maximized"),
   onWindowMaximizeChange: (cb: (isMaximized: boolean) => void) => {
     let disposed = false;

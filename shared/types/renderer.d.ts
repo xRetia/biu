@@ -165,6 +165,8 @@ declare global {
     toggleMaximizeWindow: () => void;
     /** 关闭窗口 */
     closeWindow: () => void;
+    /** 退出应用 */
+    quitApp: () => void;
     /** 判断窗口是否最大化 */
     isMaximized: () => Promise<boolean>;
     /** 监听窗口最大化状态变化 */

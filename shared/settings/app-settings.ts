@@ -1,3 +1,6 @@
+/** 免责声明与使用条款版本：条款内容有实质变更时递增，已同意旧版本的用户需重新确认 */
+export const TERMS_VERSION = 2;
+
 export const defaultAppSettings: AppSettings = {
   autoStart: false,
   closeWindowOption: "hide",
@@ -42,4 +45,6 @@ export const defaultAppSettings: AppSettings = {
   desktopLyricsActiveColor: "#5a9e7c",
   desktopLyricsLineMode: "single",
   desktopLyricsWidth: 70,
+  termsAcceptedVersion: 0,
+  loginGuideCompleted: false,
 };

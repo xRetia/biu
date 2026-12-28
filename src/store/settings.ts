@@ -34,20 +34,24 @@ export const useSettings = create<AppSettings & SettingsActions>()(
       name: "settings",
       storage: {
         getItem: async () => {
-          const store = await window.electron.getStore(StoreNameMap.AppSettings);
+          try {
+            const store = await window.electron?.getStore(StoreNameMap.AppSettings);
 
-          // 兼容之前的错误默认值
-          if (store?.appSettings?.fontFamily === "system-default") {
-            store.appSettings.fontFamily = "system-ui";
+            // 兼容之前的错误默认值
+            if (store?.appSettings?.fontFamily === "system-default") {
+              store.appSettings.fontFamily = "system-ui";
+            }
+
+            return {
+              state: store?.appSettings,
+            };
+          } catch {
+            return { state: undefined };
           }
-
-          return {
-            state: store?.appSettings,
-          };
         },
 
         setItem: async (_, value) => {
-          if (value.state) {
+          if (value.state && window.electron?.setStore) {
             await window.electron.setStore(StoreNameMap.AppSettings, {
               appSettings: value.state,
             });
@@ -55,7 +59,7 @@ export const useSettings = create<AppSettings & SettingsActions>()(
         },
 
         removeItem: async () => {
-          await window.electron.clearStore(StoreNameMap.AppSettings);
+          await window.electron?.clearStore?.(StoreNameMap.AppSettings);
         },
       },
       partialize: state => {
@@ -94,6 +98,8 @@ export const useSettings = create<AppSettings & SettingsActions>()(
           desktopLyricsActiveColor: state.desktopLyricsActiveColor,
           desktopLyricsLineMode: state.desktopLyricsLineMode,
           desktopLyricsWidth: state.desktopLyricsWidth,
+          termsAcceptedVersion: state.termsAcceptedVersion,
+          loginGuideCompleted: state.loginGuideCompleted,
         };
       },
     },

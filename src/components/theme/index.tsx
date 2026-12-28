@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 
 import { readableColor } from "color2k";
 import { useShallow } from "zustand/react/shallow";
@@ -56,8 +56,9 @@ const Theme = ({ children }: Props) => {
     };
   }, [themeMode]);
 
-  // 将主题相关样式应用到 :root 和 body，确保挂载在 body 上的组件可读取到
-  useEffect(() => {
+  // 将主题相关样式应用到 :root 和 body，确保挂载在 body 上的组件可读取到；
+  // 用 layout effect 在首次绘制前生效，避免先以浅色主题绘制再切换导致文字颜色过渡闪烁
+  useLayoutEffect(() => {
     const root = document.documentElement;
     const themeName = resolveTheme(themeMode, systemTheme);
 

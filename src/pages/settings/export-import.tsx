@@ -58,6 +58,8 @@ const ImportExport = () => {
 
       const patch: Record<string, unknown> = {};
       for (const key of Object.keys(defaultAppSettings)) {
+        // 条款确认与首次登录引导状态只属于本机，不随配置导入覆盖
+        if (key === "termsAcceptedVersion" || key === "loginGuideCompleted") continue;
         patch[key] = data[key];
       }
 
