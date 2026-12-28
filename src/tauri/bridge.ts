@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import axios from "axios";
 
+import { createKugouMid, createKugouSignature } from "@/common/utils/kugou-sign";
 import { tauriAdapter } from "@/tauri/axios-adapter";
 
 function detectPlatform(): AppPlatForm {
@@ -75,7 +76,7 @@ interface HttpJsonOptions {
   body?: unknown;
 }
 
-async function httpJson<T>(url: string, options?: HttpJsonOptions): Promise<T> {
+async function httpText(url: string, options?: HttpJsonOptions): Promise<string> {
   const headers: Array<[string, string]> = Object.entries(options?.headers ?? {});
   let body: string | null = null;
   if (options?.body !== undefined) {
@@ -90,13 +91,53 @@ async function httpJson<T>(url: string, options?: HttpJsonOptions): Promise<T> {
   if (response.status < 200 || response.status >= 300) {
     throw new Error(`HTTP ${response.status}`);
   }
-  return JSON.parse(response.body) as T;
+  return response.body;
+}
+
+async function httpJson<T>(url: string, options?: HttpJsonOptions): Promise<T> {
+  return JSON.parse(await httpText(url, options)) as T;
 }
 
 const NETEASE_HEADERS = {
   Referer: "https://music.163.com/",
   Origin: "https://music.163.com",
 };
+
+const QQ_MUSIC_HEADERS = {
+  Referer: "https://y.qq.com/",
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+};
+
+const KUGOU_HEADERS = {
+  Referer: "https://www.kugou.com/",
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+};
+
+/** 酷狗 Android 客户端 UA 与设备 mid（云歌单接口签名用） */
+const KUGOU_ANDROID_UA = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi";
+const KUGOU_DEVICE_MID = createKugouMid(
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : String(Date.now()),
+);
+
+function decodeBase64Utf8(value: string) {
+  try {
+    const binary = atob(value.replace(/\s+/g, ""));
+    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+
+    return new TextDecoder("utf-8").decode(bytes);
+  } catch {
+    return "";
+  }
+}
+
+interface KugouLyricSearchResponse {
+  candidates?: Array<{ accesskey?: string; id?: string }>;
+}
+
+interface KugouLyricDownloadResponse {
+  content?: string;
+  status?: number;
+}
 
 interface TranslateTextResponseItem {
   translations?: Array<{ text?: string }>;
@@ -339,13 +380,174 @@ const tauriElectron = {
       })}`,
       { headers: NETEASE_HEADERS },
     ),
-  searchLrclibLyrics: (params: SearchSongByLrclibParams) =>
-    httpJson<SearchSongByLrclibResponse[]>(`https://lrclib.net/api/search${buildQuery({ ...params })}`),
   getNeteaseSongDetail: (params: GetSongDetailByNeteaseParams) =>
     httpJson<GetSongDetailByNeteaseResponse>(
       `https://music.163.com/api/song/detail${buildQuery({ ...params, ids: `[${params.id}]` })}`,
       { headers: NETEASE_HEADERS },
     ),
+  searchQQMusicSongs: (params: SearchSongByQQMusicParams) =>
+    httpJson<SearchSongByQQMusicResponse>(
+      `https://c.y.qq.com/soso/fcgi-bin/client_search_cp${buildQuery({
+        w: params.keyword,
+        format: "json",
+        p: params.page ?? 1,
+        n: params.limit ?? 20,
+        cr: 1,
+        new_json: 1,
+      })}`,
+      { headers: QQ_MUSIC_HEADERS },
+    ),
+  getQQMusicLyrics: (params: GetLyricsByQQMusicParams) =>
+    httpJson<GetLyricsByQQMusicResponse>(
+      `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg${buildQuery({
+        songmid: params.mid,
+        format: "json",
+        nobase64: 1,
+        g_tk: 5381,
+      })}`,
+      { headers: QQ_MUSIC_HEADERS },
+    ),
+  searchKugouSongs: (params: SearchSongByKugouParams) =>
+    httpJson<SearchSongByKugouResponse>(
+      `https://songsearch.kugou.com/song_search_v2${buildQuery({
+        keyword: params.keyword,
+        page: params.page ?? 1,
+        pagesize: params.limit ?? 20,
+        userid: -1,
+        clientver: "",
+        platform: "WebFilter",
+        filter: 2,
+        iscorrection: 1,
+      })}`,
+      { headers: KUGOU_HEADERS },
+    ),
+  getKugouLyrics: async (params: GetLyricsByKugouParams): Promise<GetLyricsByKugouResponse> => {
+    const search = await httpJson<KugouLyricSearchResponse>(
+      `https://krcs.kugou.com/search${buildQuery({
+        ver: 1,
+        man: "yes",
+        client: "mobi",
+        keyword: params.keyword,
+        duration: params.duration ? Math.round(params.duration * 1000) : undefined,
+        hash: params.hash,
+      })}`,
+      { headers: KUGOU_HEADERS },
+    );
+    const candidate = (search.candidates ?? []).find(item => item.id && item.accesskey);
+    if (!candidate?.id || !candidate.accesskey) return {};
+
+    const download = await httpJson<KugouLyricDownloadResponse>(
+      `https://lyrics.kugou.com/download${buildQuery({
+        ver: 1,
+        client: "pc",
+        id: candidate.id,
+        accesskey: candidate.accesskey,
+        fmt: "lrc",
+        charset: "utf8",
+      })}`,
+      { headers: KUGOU_HEADERS },
+    );
+    const lyric = decodeBase64Utf8(download.content ?? "").replace(/^\uFEFF/, "");
+
+    return lyric ? { lyric } : {};
+  },
+  /** 拉取网易云歌单详情（一次返回完整曲目） */
+  fetchNeteasePlaylist: (id: string) =>
+    httpJson<NeteasePlaylistDetailResponse>(
+      `https://interface.music.163.com/api/v6/playlist/detail${buildQuery({ id, n: 1000 })}`,
+      { headers: NETEASE_HEADERS },
+    ),
+  /** 按歌曲 ID 批量拉取网易云歌曲详情（超长歌单只返回部分 tracks 时用于按 trackIds 补齐） */
+  fetchNeteaseSongsDetail: (ids: number[]) =>
+    httpJson<NeteaseSongsDetailResponse>(
+      `https://interface.music.163.com/api/song/detail${buildQuery({ ids: JSON.stringify(ids) })}`,
+      { headers: NETEASE_HEADERS },
+    ),
+  /** 拉取 QQ 音乐歌单详情（返回歌单元信息与曲目） */
+  fetchQQMusicPlaylist: (id: string) =>
+    httpJson<QQMusicPlaylistResponse>(
+      `https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg${buildQuery({
+        type: 1,
+        json: 1,
+        utf8: 1,
+        onlysong: 0,
+        disstid: id,
+        format: "json",
+        g_tk: 5381,
+      })}`,
+      {
+        headers: { Referer: "https://y.qq.com/", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+      },
+    ),
+  /** 拉取 QQ 音乐歌单详情（musicu aiDissInfo，分页；旧接口返回 privacy error 时兜底） */
+  fetchQQMusicDissInfo: (disstid: string, songBegin: number, songNum: number) =>
+    httpJson<QQMusicDissInfoResponse>("https://u.y.qq.com/cgi-bin/musicu.fcg", {
+      method: "POST",
+      headers: { Referer: "https://y.qq.com/", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+      body: {
+        comm: { ct: 24, cv: 0, uin: "0" },
+        req_0: {
+          module: "music.srfDissInfo.aiDissInfo",
+          method: "uniform_get_Dissinfo",
+          param: {
+            disstid: Number(disstid),
+            enc_host_uin: "",
+            tag: 1,
+            userinfo: 1,
+            song_begin: songBegin,
+            song_num: songNum,
+            onlysonglist: 0,
+          },
+        },
+      },
+    }),
+  /** 拉取酷狗歌单某一页曲目（page 从 1 开始） */
+  fetchKugouPlaylistPage: (id: string, page: number) =>
+    httpJson<KugouPlaylistResponse>(`https://m.kugou.com/plist/list/${encodeURIComponent(id)}?json=true&page=${page}`, {
+      headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)" },
+    }),
+  /** 拉取酷狗收藏列表分享页 HTML（页面内嵌 window.$output 数据，仅含前 10 首预览） */
+  fetchKugouSongListPage: (gcid: string) =>
+    httpText(`https://m.kugou.com/songlist/${encodeURIComponent(gcid)}/`, {
+      headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)" },
+    }),
+  /** 拉取酷狗云歌单（收藏列表）一页歌曲：Android 签名请求 get_other_list_file_nofilt */
+  fetchKugouCollectionPage: (globalCollectionId: string, beginIdx: number, pagesize: number) => {
+    const clienttime = Math.floor(Date.now() / 1000);
+    const params: Record<string, string | number> = {
+      dfid: "-",
+      mid: KUGOU_DEVICE_MID,
+      uuid: "-",
+      appid: 1005,
+      clientver: 20489,
+      clienttime,
+      area_code: 1,
+      begin_idx: beginIdx,
+      plat: 1,
+      type: 1,
+      mode: 1,
+      personal_switch: 1,
+      extend_fields: "abtags,hot_cmt,popularization",
+      pagesize,
+      global_collection_id: globalCollectionId,
+    };
+    params.signature = createKugouSignature(params);
+    return httpJson<KugouCollectionPageResponse>(
+      `https://gateway.kugou.com/pubsongs/v2/get_other_list_file_nofilt${buildQuery(params)}`,
+      {
+        headers: {
+          "User-Agent": KUGOU_ANDROID_UA,
+          dfid: "-",
+          clienttime: String(clienttime),
+          mid: KUGOU_DEVICE_MID,
+          "kg-rc": "1",
+          "kg-thash": "5d816a0",
+          "kg-rec": "1",
+          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F",
+        },
+      },
+    );
+  },
   translateLyrics: (texts: string[]) => translateTextsToZh(texts),
   addFurigana: (text: string) => invoke<string>("add_furigana", { text }).catch(() => escapeHtml(text)),
   prepareFurigana: () => invoke("prepare_furigana").then(() => undefined),

@@ -115,25 +115,89 @@ interface NeteaseUser {
   uptime?: number;
 }
 
-interface SearchSongByLrclibParams {
-  q: string;
-  track_name?: string;
-  artist_name?: string;
-  album_name?: string;
+interface SearchSongByQQMusicParams {
+  keyword: string;
+  limit?: number;
+  page?: number;
 }
 
-interface SearchSongByLrclibResponse {
+interface QQMusicSong {
+  album?: {
+    id?: number;
+    mid?: string;
+    name?: string;
+    title?: string;
+  };
   id?: number;
+  /** 时长（秒） */
+  interval?: number;
+  /** 歌曲 mid，用于获取歌词 */
+  mid?: string;
   name?: string;
-  trackName?: string;
-  artistName?: string;
-  albumName?: string;
+  singer?: Array<{ id?: number; mid?: string; name?: string; title?: string }>;
+  title?: string;
+}
+
+interface SearchSongByQQMusicResponse {
+  code?: number;
+  data?: {
+    song?: {
+      list?: QQMusicSong[];
+      totalnum?: number;
+    };
+  };
+}
+
+interface GetLyricsByQQMusicParams {
+  mid: string;
+}
+
+interface GetLyricsByQQMusicResponse {
+  code?: number;
+  retcode?: number;
+  /** 歌词原文（LRC 文本） */
+  lyric?: string;
+  /** 翻译歌词（LRC 文本） */
+  trans?: string;
+}
+
+interface SearchSongByKugouParams {
+  keyword: string;
+  limit?: number;
+  page?: number;
+}
+
+interface KugouSong {
+  AlbumName?: string;
+  /** 时长（秒） */
+  Duration?: number;
+  /** 歌曲 hash，用于获取歌词 */
+  FileHash?: string;
+  FileName?: string;
+  SingerName?: string;
+  SongName?: string;
+}
+
+interface SearchSongByKugouResponse {
+  status?: number;
+  data?: {
+    lists?: KugouSong[];
+    total?: number;
+  };
+}
+
+interface GetLyricsByKugouParams {
+  /** 歌曲时长（秒） */
   duration?: number;
-  instrumental?: boolean;
-  /** 歌词文本 */
-  plainLyrics?: null | string;
-  /** 歌词时间同步文本 */
-  syncedLyrics?: null | string;
+  /** 歌曲 hash（酷狗搜索结果的 FileHash） */
+  hash: string;
+  /** 查询歌词用的关键词（歌名） */
+  keyword: string;
+}
+
+interface GetLyricsByKugouResponse {
+  /** 歌词原文（LRC 文本） */
+  lyric?: string;
 }
 
 interface LyricsPreference {
@@ -152,4 +216,8 @@ interface MusicLyrics {
   offset?: number;
   lyrics?: string;
   tLyrics?: string;
+  /** 实际歌词来源；user 表示手动采用，不被自动结果覆盖 */
+  externalSource?: "netease" | "qqmusic" | "kugou" | "manual" | "bilibili" | "user";
+  /** 取得该自动结果时的外部歌曲绑定身份 */
+  externalBindingKey?: string;
 }
