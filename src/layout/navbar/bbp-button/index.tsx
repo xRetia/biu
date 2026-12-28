@@ -70,8 +70,8 @@ const BBPButton = () => {
           onConfirm: async () => {
             useBBPTokenStore.getState().clear();
             useBBPPlaylistStore.getState().clearCache();
-            await useFavoritesStore.getState().updateCreatedFavorites("");
-            await useFavoritesStore.getState().updateCollectedFavorites("");
+            // 只移除 BBPlayer 歌单，保留当前 B 站账号的收藏夹
+            useFavoritesStore.getState().removeBBPFavorites();
             addToast({ title: "已退出 BBPlayer", color: "success" });
             return true;
           },

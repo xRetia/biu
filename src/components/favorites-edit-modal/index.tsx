@@ -187,15 +187,25 @@ const FavoritesEditModal = ({ mid, bbpId, source = "bilibili", isOpen, onOpenCha
       } else if (effectiveSource === "bbplayer") {
         // 新建 BBPlayer 共享歌单
         const bbpStore = useBBPPlaylistStore.getState();
-        const newId = await bbpStore.createPlaylist(values.title.trim());
+        const title = values.title.trim();
+        const description = values.description?.trim() || undefined;
+        const coverUrl = values.cover || undefined;
+        const newId = await bbpStore.createPlaylist(title, undefined, {
+          description,
+          cover_url: coverUrl,
+        });
 
         if (newId) {
-          // 刷新歌单列表
-          await bbpStore.fetchPlaylists();
-          // 刷新侧边栏
-          const favStore = useFavoritesStore.getState();
-          await favStore.updateCreatedFavorites("");
-          await favStore.updateCollectedFavorites("");
+          // 只更新侧边栏单条缓存，不再调用 updateCreatedFavorites("") 全量刷新，
+          // 否则会把当前已登录的 B 站收藏夹一并清空
+          addCreatedFavorite({
+            id: 0,
+            bbpId: newId,
+            title,
+            cover: coverUrl,
+            source: "bbplayer",
+            role: "owner",
+          });
           addToast({ color: "success", title: "创建成功" });
           reset();
           onOpenChange(false);
