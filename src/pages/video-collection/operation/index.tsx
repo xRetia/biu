@@ -21,6 +21,7 @@ const Operations = ({
   loading,
   type,
   mediaCount,
+  seriesMid,
   attr,
   isFavorite,
   isCreatedBySelf,
@@ -62,6 +63,7 @@ const Operations = ({
           type={type}
           isCreatedBySelf={isCreatedBySelf}
           mediaCount={mediaCount}
+          seriesMid={seriesMid}
           attr={attr}
           onClearInvalid={onClearInvalid}
         />

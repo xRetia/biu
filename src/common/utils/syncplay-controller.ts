@@ -46,7 +46,8 @@ import { formatUrlProtocol } from "@/common/utils/url";
 import { getAudioSongInfo } from "@/service/audio-song-info";
 import { getWebInterfaceView } from "@/service/web-interface-view";
 import { useBBPTokenStore } from "@/store/bbp-token";
-import { audio, isSame, usePlayList, type PlayData, type PlayItem } from "@/store/play-list";
+import { audio, isSame, restorePlaybackSession, usePlayList, type PlayData, type PlayItem } from "@/store/play-list";
+import { usePlayProgress } from "@/store/play-progress";
 import { persistSyncplayConnection, useSyncplayStore } from "@/store/syncplay";
 import { useUser } from "@/store/user";
 
@@ -69,6 +70,8 @@ let unlistenMessage: (() => void) | undefined;
 let unlistenClosed: (() => void) | undefined;
 /** WebSocket 传输（ws:// / wss:// 地址）：前端直接建连，不经过 Rust TCP 传输 */
 let wsSocket: WebSocket | undefined;
+let cancelSocketOpen: (() => void) | undefined;
+let joinRequest = 0;
 let transportMode: "tcp" | "ws" = "tcp";
 let fallbackRoomSwitching = false;
 
@@ -147,6 +150,8 @@ interface SavedLocalPlaylist {
   nextId?: string;
   playMode: PlayMode;
   rate: number;
+  currentTime: number;
+  paused: boolean;
 }
 
 function restoreSavedPlaybackSettings(snapshot?: SavedLocalPlaylist) {
@@ -160,29 +165,61 @@ function restoreSavedPlaybackSettings(snapshot?: SavedLocalPlaylist) {
   audio.loop = playMode === PlayMode.Single;
 }
 let savedLocalPlaylist: SavedLocalPlaylist | undefined;
+let pendingRestore: { snapshot: SavedLocalPlaylist; controller: AbortController; ready: Promise<void> } | undefined;
+
+/** 首次握手成功后才接管播放器。重连沿用原快照，不把掉线时的房间队列存成本地队列。 */
+function takeOverPlayback() {
+  if (!savedLocalPlaylist) {
+    const local = usePlayList.getState();
+    const pending = pendingRestore;
+    // 上次退房的取流仍未完成时，audio 里还是旧房间的曲目，沿用原始进度而非旧房间的读数。
+    const interrupted = pending && pending.snapshot.playId === local.playId ? pending.snapshot : undefined;
+    pending?.controller.abort();
+    // 队列已恢复但源可能还是旧房间的歌。避免新房间恰好点到本地当前曲目时沿用旧源。
+    if (interrupted) audio.src = "";
+    savedLocalPlaylist = {
+      list: structuredClone(local.list),
+      playId: local.playId,
+      nextId: local.nextId,
+      playMode: local.playMode,
+      rate: local.rate,
+      currentTime:
+        interrupted?.currentTime ??
+        (Number.isFinite(audio.currentTime) ? audio.currentTime : usePlayProgress.getState().currentTime),
+      paused: interrupted?.paused ?? audio.paused,
+    };
+    installHooks();
+  }
+  protocol?.setPlaybackRate(useSyncplayStore.getState().roomRate ?? usePlayList.getState().rate);
+}
 
 /** 断线/失败时恢复进房前的播放设置与列表；房主保留房间里的当前播放设置 */
 function restoreLocalSessionAfterDisconnect(wasHost: boolean) {
   const snapshot = savedLocalPlaylist;
-  restoreSavedPlaybackSettings(wasHost ? undefined : snapshot);
-  if (snapshot && !wasHost) {
-    const playId =
-      snapshot.playId && snapshot.list.some(item => item.id === snapshot.playId) ? snapshot.playId : undefined;
-    const nextId =
-      snapshot.nextId && snapshot.list.some(item => item.id === snapshot.nextId) ? snapshot.nextId : undefined;
-    withSyncplayBypass(() => {
-      usePlayList.setState(state => {
-        state.list = snapshot.list;
-        state.playId = playId;
-        state.nextId = nextId;
-      });
-    });
-  }
   savedLocalPlaylist = undefined;
+  if (!snapshot) return;
+  restoreSavedPlaybackSettings(wasHost ? undefined : snapshot);
+  if (wasHost) return;
+  const controller = new AbortController();
+  // 正常退房继续取流。再次加入最多等 2 秒，只有新房间真正接管时才中止未完成的恢复。
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<void>(resolve => {
+    timer = setTimeout(resolve, 2000);
+  });
+  const restored = withSyncplayBypass(() => restorePlaybackSession(snapshot, controller.signal))
+    .catch(error => log.warn("[syncplay] failed to restore local playback", String(error)))
+    .finally(() => {
+      clearTimeout(timer);
+      if (pendingRestore?.controller === controller) pendingRestore = undefined;
+    });
+  const ready = Promise.race([restored, timeout]);
+  pendingRestore = { snapshot, controller, ready };
+  return ready;
 }
 
 /** 清掉一次房间会话的临时状态，避免断线/失败后残留切换中的异步任务 */
 function resetSessionFlags() {
+  switchSeq++;
   switching = false;
   switchingTo = undefined;
   pendingLocalPlay = false;
@@ -759,6 +796,14 @@ function ensureHostElection() {
   scheduleHostElection();
 }
 
+function applyRoomRate(rate: number) {
+  protocol?.setPlaybackRate(rate);
+  useSyncplayStore.getState().setRoomPlaySettings({ rate });
+  if (usePlayList.getState().rate !== rate || audio.playbackRate !== rate) {
+    withSyncplayBypass(() => usePlayList.getState().setRate(rate));
+  }
+}
+
 function applyServerRoomState(data: SyncplayBiuRoomState) {
   const store = useSyncplayStore.getState();
   if (!store.serverEnforced) store.setServerEnforced(true);
@@ -782,10 +827,12 @@ function applyServerRoomState(data: SyncplayBiuRoomState) {
   }
   const rate = data.rate;
   if (typeof rate === "number" && rate >= 0.5 && rate <= 2) {
-    store.setRoomPlaySettings({ rate });
-    if (usePlayList.getState().rate !== rate) {
-      withSyncplayBypass(() => usePlayList.getState().setRate(rate));
-    }
+    applyRoomRate(rate);
+  } else if (rate === null && data.host === store.username && protocol?.isLogged) {
+    // 新房间还没有倍速，使用房主进房时的设置建立共同时间线。
+    const initialRate = usePlayList.getState().rate;
+    applyRoomRate(initialRate);
+    protocol.sendRoomCommand({ action: "settings", rate: initialRate });
   }
   if (data.avatars) {
     for (const [name, face] of Object.entries(data.avatars)) {
@@ -818,12 +865,7 @@ function handleRoomControl(sender: string, message: RoomControlMessage) {
           // 房间内统一由时间线驱动循环，不开原生 loop（避免房主原生循环而成员无 loop 的时间线拉扯）
           audio.loop = false;
         }
-        if (rate) {
-          store.setRoomPlaySettings({ rate });
-          if (usePlayList.getState().rate !== rate) {
-            withSyncplayBypass(() => usePlayList.getState().setRate(rate));
-          }
-        }
+        if (rate) applyRoomRate(rate);
       };
 
       // 已有房主时只接受房主本人的状态；成员/管理员回传的队列条目不能改房主与权限设置
@@ -1081,8 +1123,7 @@ function reportLocalControl(position?: number, paused?: boolean) {
 function confirmPendingLocalControl(room: { position: number; paused: boolean; receivedAt: number }) {
   if (!pendingLocalControl) return;
   if (room.paused !== pendingLocalControl.paused) return;
-  const elapsed = room.paused ? 0 : Math.max(0, (Date.now() - room.receivedAt) / 1000);
-  const roomPosition = room.position + elapsed;
+  const roomPosition = protocol?.getRoomPosition() ?? room.position;
   if (Math.abs(roomPosition - pendingLocalControl.position) > 3) return;
   log.info("[syncplay] local control confirmed", {
     position: pendingLocalControl.position,
@@ -1256,7 +1297,7 @@ async function switchToRemoteTrack(track: SyncplayTrack, targetKey: string) {
         await usePlayList.getState().play(toPlayItem(track));
       });
     }
-    if (seq === switchSeq) await waitForPrepared(track);
+    if (seq === switchSeq) await waitForPrepared(track, seq);
   } catch (error) {
     lastSwitchFailedAt = Date.now();
     log.warn("[syncplay] switch track failed", String(error));
@@ -1268,9 +1309,9 @@ async function switchToRemoteTrack(track: SyncplayTrack, targetKey: string) {
   }
 }
 
-async function waitForPrepared(track: SyncplayTrack) {
+async function waitForPrepared(track: SyncplayTrack, seq: number) {
   for (let i = 0; i < PREPARE_POLL_LIMIT; i++) {
-    if (!protocol?.isLogged) return;
+    if (seq !== switchSeq || !protocol?.isLogged) return;
     const current = usePlayList.getState().getPlayItem();
     const ready =
       playDataMatchesTrack(current, track) && audio.src && !Number.isNaN(audio.duration) && audio.duration > 0;
@@ -1334,6 +1375,7 @@ function handleMessage(message: SyncplayIncoming) {
       }
     }
     fallbackRoomSwitching = false;
+    takeOverPlayback();
     store.setServerEnforced(serverAuth);
     store.setMotd(hello.motd || undefined);
     store.setServerVersion(hello.realversion || hello.version);
@@ -1424,7 +1466,7 @@ function handleMessage(message: SyncplayIncoming) {
     reconnectAttempts = 0;
     clearTimers();
     setSyncplayHooks(undefined);
-    restoreLocalSessionAfterDisconnect(wasHost);
+    void restoreLocalSessionAfterDisconnect(wasHost);
     resetSessionFlags();
     protocol?.reset();
     const latest = useSyncplayStore.getState();
@@ -1803,8 +1845,7 @@ function installHooks() {
         });
         return true;
       }
-      withSyncplayBypass(() => usePlayList.getState().setRate(rate));
-      useSyncplayStore.getState().setRoomPlaySettings({ rate });
+      applyRoomRate(rate);
       if (useSyncplayStore.getState().serverEnforced) {
         protocol.sendRoomCommand({
           action: "settings",
@@ -1969,7 +2010,15 @@ function installHooks() {
         void audio.play().catch(() => {});
         return true;
       }
-      const roomPlayMode = useSyncplayStore.getState().roomPlayMode ?? usePlayList.getState().playMode;
+      const { playMode, list, playId } = usePlayList.getState();
+      const roomPlayMode = useSyncplayStore.getState().roomPlayMode ?? playMode;
+      if (roomPlayMode === PlayMode.Sequence && playId && playId === list.at(-1)?.id) {
+        audio.pause();
+        audio.currentTime = 0;
+        usePlayProgress.getState().setCurrentTime(0);
+        reportLocalControl(0, true);
+        return true;
+      }
       if (roomPlayMode === PlayMode.Single) {
         log.info("[syncplay] ended → single loop reset to 0");
         audio.currentTime = 0;
@@ -2113,6 +2162,8 @@ function scheduleHostRepublish(delay = 250) {
 }
 
 async function disposeTransport() {
+  cancelSocketOpen?.();
+  cancelSocketOpen = undefined;
   suppressClosedUntil = Date.now() + 1500;
   unlistenMessage?.();
   unlistenClosed?.();
@@ -2233,6 +2284,12 @@ function openWebSocketTransport(seq: number, url: string) {
       }
       reject(new Error("WebSocket 连接超时"));
     }, 12000);
+    cancelSocketOpen = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
     socket.onopen = () => {
       if (settled) return;
       settled = true;
@@ -2298,6 +2355,7 @@ async function connectTransport(connection: ConnectionParams) {
     transport: useWs ? "ws" : "tcp",
   });
   await disposeTransport();
+  if (seq !== activeSeq) return;
   outgoingChain = Promise.resolve();
   if (isReconnect) prepareReconnectState();
   protocol?.reset();
@@ -2384,20 +2442,23 @@ async function connectTransport(connection: ConnectionParams) {
       return { position: reportPosition, paused: reportPaused };
     },
   });
-  if (!useWs) {
-    unlistenMessage = await listen<string>("syncplay-message", event => {
-      handleTransportMessage(seq, event.payload);
-    });
-    unlistenClosed = await listen<string>("syncplay-closed", event => {
-      handleTransportClosed(seq, event.payload);
-    });
-  }
   try {
     if (useWs) {
       await openWebSocketTransport(seq, resolveWebSocketUrl(connection.host, connection.port));
     } else {
+      const offMessage = await listen<string>("syncplay-message", event => {
+        handleTransportMessage(seq, event.payload);
+      });
+      if (seq !== activeSeq) return offMessage();
+      unlistenMessage = offMessage;
+      const offClosed = await listen<string>("syncplay-closed", event => {
+        handleTransportClosed(seq, event.payload);
+      });
+      if (seq !== activeSeq) return offClosed();
+      unlistenClosed = offClosed;
       await invoke("syncplay_connect", { host: connection.host, port: connection.port });
     }
+    if (seq !== activeSeq) return;
     protocol.connect();
     // 握手超时保护：TCP 连上但服务器不回 Hello 时不能一直卡在“连接中”
     const pendingProtocol = protocol;
@@ -2413,6 +2474,7 @@ async function connectTransport(connection: ConnectionParams) {
       scheduleReconnect();
     }, 12000);
   } catch (error) {
+    if (seq !== activeSeq) return;
     const message = error instanceof Error ? error.message : String(error);
     if (useWs) {
       closeWebSocketSilently();
@@ -2427,7 +2489,7 @@ async function connectTransport(connection: ConnectionParams) {
       const wasHost = selfIsHostAuthority();
       clearTimers();
       setSyncplayHooks(undefined);
-      restoreLocalSessionAfterDisconnect(wasHost);
+      void restoreLocalSessionAfterDisconnect(wasHost);
       resetSessionFlags();
       protocol?.reset();
       activeConnection = undefined;
@@ -2451,6 +2513,7 @@ export async function joinSyncplayRoom(params: {
   /** 房间密码：用于派生隔离真实房间名，只有密码一致才会进入同一房间 */
   roomPassword?: string;
 }) {
+  const request = ++joinRequest;
   const host = params.serverHost.trim();
   const username = params.username.trim().slice(0, 16);
   const baseRoom = params.room.trim().slice(0, 35);
@@ -2458,10 +2521,14 @@ export async function joinSyncplayRoom(params: {
   const roomPasswordHash = lockPassword ? await hashSyncplayRoomPassword(lockPassword) : undefined;
   const officialHost = isOfficialServerHost(host);
   const room = officialHost ? deriveSyncplayRoomKey(baseRoom, lockPassword) : baseRoom;
-  fallbackRoomSwitching = false;
   if (!host || !username || !room) {
     throw new Error("服务器、昵称和房间名不能为空");
   }
+  if (request !== joinRequest) return;
+  if (activeConnection) await disconnectRoom();
+  if (pendingRestore) await pendingRestore.ready;
+  if (request !== joinRequest) return;
+  fallbackRoomSwitching = false;
   const port = isWebSocketHost(host) ? params.serverPort || 443 : params.serverPort;
   log.info("[syncplay] join", {
     host,
@@ -2482,14 +2549,6 @@ export async function joinSyncplayRoom(params: {
   pendingHostRecovery = false;
   pendingLocalControl = undefined;
   selfElectedUnsynced = false;
-  const localPlayList = usePlayList.getState();
-  savedLocalPlaylist = {
-    list: structuredClone(localPlayList.list),
-    playId: localPlayList.playId,
-    nextId: localPlayList.nextId,
-    playMode: localPlayList.playMode,
-    rate: localPlayList.rate,
-  };
   const store = useSyncplayStore.getState();
   lastPublishedRoomSignature = "";
   store.resetRoom();
@@ -2511,14 +2570,8 @@ export async function joinSyncplayRoom(params: {
     password: params.password,
     roomPasswordHash,
   };
-  installHooks();
-  try {
-    await connectTransport(activeConnection);
-  } catch (error) {
-    restoreSavedPlaybackSettings(savedLocalPlaylist);
-    savedLocalPlaylist = undefined;
-    throw error;
-  }
+  await connectTransport(activeConnection);
+  if (request !== joinRequest || !activeConnection) return;
   let membersRefreshTicks = 0;
   reconcileTimer = setInterval(() => {
     if (!protocol?.isLogged) return;
@@ -2552,6 +2605,11 @@ export async function joinSyncplayRoomFromInvite(invite: SyncplayRoomInvite) {
 }
 
 export async function leaveSyncplayRoom() {
+  joinRequest++;
+  await disconnectRoom();
+}
+
+async function disconnectRoom() {
   const leavingStore = useSyncplayStore.getState();
   const wasHost = Boolean(leavingStore.hostName) && leavingStore.hostName === leavingStore.username;
   log.info("[syncplay] leave", { wasHost, room: leavingStore.room });
@@ -2561,17 +2619,18 @@ export async function leaveSyncplayRoom() {
   reconnectAttempts = 0;
   reconnectAlignUntil = 0;
   setSyncplayHooks(undefined);
-  restoreLocalSessionAfterDisconnect(wasHost);
-  await disposeTransport();
-  outgoingChain = Promise.resolve();
   protocol?.reset();
   protocol = undefined;
   resetSessionFlags();
+  const restored = restoreLocalSessionAfterDisconnect(wasHost);
+  const closed = disposeTransport();
+  outgoingChain = Promise.resolve();
   const store = useSyncplayStore.getState();
   lastPublishedRoomSignature = "";
   store.resetRoom();
   store.setStatus("disconnected");
   store.setError(undefined);
+  await Promise.all([closed, restored]);
 }
 
 /** 房间内且当前用户没有点歌权限（供调用方在添加操作后避免再弹成功提示） */

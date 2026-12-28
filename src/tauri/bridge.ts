@@ -353,7 +353,7 @@ const tauriElectron = {
   pauseMediaDownloadTask: (id: string) => invoke("download_pause", { id }),
   resumeMediaDownloadTask: (id: string) => invoke("download_resume", { id }),
   retryMediaDownloadTask: (id: string) => invoke("download_retry", { id }),
-  clearMediaDownloadTaskList: () => invoke("download_clear"),
+  clearMediaDownloadTaskList: (request: ClearDownloads) => invoke<number>("download_clear", { request }),
   syncMediaDownloadTaskList: (cb: (payload: MediaDownloadBroadcastPayload) => void) =>
     subscribeEvent<MediaDownloadBroadcastPayload>("download-sync", cb),
   getMediaDownloadTaskList: () => invoke<MediaDownloadTask[]>("download_list"),

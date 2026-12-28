@@ -1,6 +1,6 @@
 use tauri::State;
 
-use crate::services::download::{DownloadManager, DownloadTask, MediaDownloadInfo};
+use crate::services::download::{ClearDownloads, DownloadManager, DownloadTask, MediaDownloadInfo};
 
 #[tauri::command]
 pub fn download_add(state: State<'_, DownloadManager>, task: MediaDownloadInfo) {
@@ -38,6 +38,6 @@ pub fn download_cancel(state: State<'_, DownloadManager>, id: String) {
 }
 
 #[tauri::command]
-pub fn download_clear(state: State<'_, DownloadManager>) {
-    state.clear_tasks();
+pub fn download_clear(state: State<'_, DownloadManager>, request: ClearDownloads) -> usize {
+    state.clear_tasks(request)
 }

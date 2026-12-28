@@ -347,14 +347,22 @@ export class SyncRoom extends DurableObject<Env> {
     }
   }
 
-  private getPosition(): number {
+  private getPosition(now = Date.now()): number {
     if (this.state.paused) return this.state.position;
-    return this.state.position + (Date.now() - this.state.updatedAt) / 1000;
+    return this.state.position + Math.max(0, now - this.state.updatedAt) / 1000 * (this.state.rate ?? 1);
+  }
+
+  private setPlaybackRate(rate: number): void {
+    if (rate === this.state.rate) return;
+    const now = Date.now();
+    this.state.position = this.getPosition(now);
+    this.state.updatedAt = now;
+    this.state.rate = rate;
   }
 
   private sendCurrentStateTo(ws: WebSocket): void {
     const now = Date.now();
-    const position = this.getPosition();
+    const position = this.getPosition(now);
     const ping: Record<string, unknown> = { latencyCalculation: now / 1000, serverRtt: 0 };
     this.send(ws, {
       State: {
@@ -372,7 +380,7 @@ export class SyncRoom extends DurableObject<Env> {
   private broadcastState(forced: boolean, doSeek = false): void {
     if (this.members().length === 0) return;
     const now = Date.now();
-    const position = this.getPosition();
+    const position = this.getPosition(now);
     this.state.position = position;
     this.state.updatedAt = now;
 
@@ -748,7 +756,7 @@ export class SyncRoom extends DurableObject<Env> {
       }
       if (Number.isFinite(r) && r >= 0.5 && r <= 2) {
         if (this.state.rate !== r) {
-          this.state.rate = r;
+          this.setPlaybackRate(r);
           changed = true;
         }
       }
@@ -970,7 +978,7 @@ export class SyncRoom extends DurableObject<Env> {
         changed = true;
       }
       if (typeof rt === "number" && rt >= 0.5 && rt <= 2) {
-        this.state.rate = rt;
+        this.setPlaybackRate(rt);
         changed = true;
       }
       if (policy === "all" || policy === "admin" || policy === "host") {

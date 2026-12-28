@@ -198,6 +198,7 @@ export class SyncplayProtocolClient {
   private pendingLatencyCalculation: number | undefined;
   private serverFeatures: SyncplayFeatures = {};
   private roomState: SyncplayRoomState | undefined;
+  private playbackRate = 1;
   /** 本端控制上报等待服务端回声的最长时间，超时后放弃忽略旧状态，避免永久失同步 */
   private clientIgnoringExpiresAt = 0;
 
@@ -406,14 +407,24 @@ export class SyncplayProtocolClient {
     this.sendStateReply();
   }
 
+  /** 变速前先结算已经播放的部分，避免把新速度应用到上一次同步以来的全部时间。 */
+  setPlaybackRate(rate: number) {
+    if (!Number.isFinite(rate) || rate < 0.5 || rate > 2 || rate === this.playbackRate) return;
+    if (this.roomState) {
+      const now = Date.now();
+      this.roomState = { ...this.roomState, position: this.getRoomPosition(now), receivedAt: now };
+    }
+    this.playbackRate = rate;
+  }
+
   /** 当前房间时间线的推算位置（秒） */
   getRoomPosition(now = Date.now()): number {
     if (!this.roomState) return 0;
     if (this.roomState.paused) return this.roomState.position;
-    const elapsed = (now - this.roomState.receivedAt) / 1000;
+    const elapsed = Math.max(0, now - this.roomState.receivedAt) / 1000;
     // 不叠加 forwardDelay：本地按服务器外推位置对齐并上报本地实际进度，若再叠加延迟补偿，
     // 上报位置会逐轮偏高、把服务端房间位置越推越快，提前到曲末触发切歌
-    return this.roomState.position + elapsed;
+    return this.roomState.position + elapsed * this.playbackRate;
   }
 
   getRoomPaused(): boolean {
@@ -424,6 +435,7 @@ export class SyncplayProtocolClient {
     this.logged = false;
     this.serverFeatures = {};
     this.roomState = undefined;
+    this.playbackRate = 1;
     this.clientIgnoringOnTheFly = 0;
     this.clientIgnoringExpiresAt = 0;
     this.serverIgnoringOnTheFly = 0;

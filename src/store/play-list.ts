@@ -716,6 +716,7 @@ export const usePlayList = create<State & Action>()(
               // 顺序播放模式 + 已到列表最后一首 → 停止播放
               if (get().playMode === PlayMode.Sequence && currentIndex === get().list.length - 1) {
                 audio.currentTime = 0;
+                usePlayProgress.getState().setCurrentTime(0);
                 audio.pause();
                 return;
               }
@@ -845,7 +846,7 @@ export const usePlayList = create<State & Action>()(
                 }
               });
               navigator.mediaSession.setActionHandler("seekto", details => {
-                if (details.seekTime) get().seek(Math.round(details.seekTime * 100) / 100);
+                if (details.seekTime !== undefined) get().seek(Math.round(details.seekTime * 100) / 100);
                 updatePositionState();
               });
               navigator.mediaSession.setActionHandler("seekbackward", details => {
@@ -1104,12 +1105,15 @@ export const usePlayList = create<State & Action>()(
             randomHistoryIndex = 0;
           }
 
+          // 本地文件的 id 会复用。筛选后首曲未变时，订阅器不会触发播放。
+          const resumeCurrent = get().playId === startId && audio.paused;
           set(state => {
             state.list = newList;
             state.playId = startId;
             // 旧列表遗留的 nextId 在新列表里不存在，必须清掉，否则下一次切歌会跳到空 id
             state.nextId = undefined;
           });
+          if (resumeCurrent) await startPlayback("resume");
         },
         next: async () => {
           if (getSyncplayControlHooks()?.next()) return;
@@ -1277,10 +1281,11 @@ export const usePlayList = create<State & Action>()(
             set(state => {
               state.nextId = list[existItemIndex].id;
               // 将已存在项移动到下一首
-              const currentItemIndex = list.findIndex(item => item.id === playId);
-              if (currentItemIndex !== existItemIndex - 1) {
-                state.list.splice(existItemIndex, 1);
-                state.list.splice(currentItemIndex, 0, list[existItemIndex]);
+              if (playId && list[existItemIndex - 1]?.id !== playId) {
+                const [queued] = state.list.splice(existItemIndex, 1);
+                // 移除候选项后再定位当前曲目，兼容从前面和后面插队。
+                const currentIndex = state.list.findIndex(entry => entry.id === playId);
+                state.list.splice(currentIndex + 1, 0, queued);
               }
             });
             return;
@@ -1510,7 +1515,7 @@ export const usePlayList = create<State & Action>()(
   ),
 );
 
-type PlaybackMode = "switch" | "resume" | "recover" | "prepare";
+type PlaybackMode = "switch" | "resume" | "recover" | "prepare" | "restore";
 
 /** 展开分集时保留第一项的 id，避免再次触发订阅，也保留随机播放历史。 */
 async function expandPages(item: PlayData, signal: AbortSignal): Promise<PlayData | undefined> {
@@ -1571,13 +1576,18 @@ async function loadAndPlay(item: PlayData, mode: PlaybackMode, signal: AbortSign
     try {
       playableUrl = await resolvePlayableAudioUrl(url);
     } catch (cause) {
+      if (signal.aborted) return "cancelled";
       log.warn("[play] 音频代理失败", { url: url.slice(0, 80), error: String(cause).slice(0, 120) });
       return "failed";
     }
+    // 流式地址或 Blob 可能晚于切歌、清空，甚至 A → B → A 后才返回。
+    if (signal.aborted) return "cancelled";
     const liveTarget = syncTarget ? (getSyncplayHooks()?.getTarget() ?? syncTarget) : undefined;
     if (mode !== "resume" || audio.src !== playableUrl || audio.error) {
       audio.src = playableUrl;
       audio.load();
+      // load() 会把播放速率重置为默认值，重新应用当前设置（包括房间变速）。
+      audio.playbackRate = usePlayList.getState().rate;
       audio.currentTime = Math.max(0, liveTarget ? liveTarget.position : offset);
     }
     if (mode === "prepare") return "prepared";
@@ -1632,16 +1642,27 @@ async function loadAndPlay(item: PlayData, mode: PlaybackMode, signal: AbortSign
   return "failed";
 }
 
-async function startPlayback(mode: PlaybackMode) {
+async function startPlayback(mode: PlaybackMode, cancelRestore?: AbortSignal) {
   const item = usePlayList.getState().getPlayItem();
-  if (!item) return;
+  if (!item || cancelRestore?.aborted) return;
   playback?.abort();
-  playback = new AbortController();
-  const { signal } = playback;
+  const request = new AbortController();
+  playback = request;
+  const { signal } = request;
+  // 还原时的取流可能无法中途取消。再次进房或手动切歌要立即结束本次等待，
+  // 同时保证迟到的取消操作不会中断下一首。
+  const abortRestore = () => request.abort();
+  const cancelled = cancelRestore && Promise.withResolvers<"cancelled">();
+  const release = () => cancelled?.resolve("cancelled");
+  if (cancelRestore) {
+    cancelRestore.addEventListener("abort", abortRestore, { once: true });
+    signal.addEventListener("abort", release, { once: true });
+  }
   resetStallState();
   starting = true;
   try {
-    const result = await loadAndPlay(item, mode, signal);
+    const loading = loadAndPlay(item, mode, signal);
+    const result = await (cancelled ? Promise.race([loading, cancelled.promise]) : loading);
     if (signal.aborted || result === "cancelled") return;
     if (result !== "failed") {
       const current = usePlayList.getState().getPlayItem();
@@ -1666,13 +1687,53 @@ async function startPlayback(mode: PlaybackMode) {
     if (signal.aborted) return;
     log.error("起播失败", { bvid: item.bvid, sid: item.sid });
   } finally {
-    if (!signal.aborted) starting = false;
+    if (cancelRestore) {
+      cancelRestore.removeEventListener("abort", abortRestore);
+      signal.removeEventListener("abort", release);
+    }
+    if (playback === request) starting = false;
   }
 
   if (signal.aborted) return;
   audio.pause();
   if (mode === "switch" || mode === "recover") skipUnplayable(item, signal);
-  else if (mode === "resume") toastError("无法播放当前歌曲");
+  else if (mode === "resume" || mode === "restore") toastError("无法播放当前歌曲");
+}
+
+/** 恢复入房前的本地会话，避免普通切歌订阅把位置归零并强制播放。 */
+export async function restorePlaybackSession(
+  snapshot: {
+    list: PlayData[];
+    playId?: string;
+    nextId?: string;
+    currentTime: number;
+    paused: boolean;
+  },
+  signal?: AbortSignal,
+) {
+  if (signal?.aborted) return;
+  selectionId++;
+  resetPlaybackFailureState();
+  starting = false;
+  if (!audio.paused) audio.pause();
+  const { list, currentTime, paused } = snapshot;
+  const item = list.find(entry => entry.id === snapshot.playId);
+  const nextId = list.find(entry => entry.id === snapshot.nextId && entry.id !== item?.id)?.id;
+  restoringQueue = true;
+  try {
+    usePlayList.setState({ list, playId: item?.id, nextId, duration: item?.duration, isPlaying: false });
+  } finally {
+    restoringQueue = false;
+  }
+  const position = item && Number.isFinite(currentTime) ? Math.max(0, currentTime) : 0;
+  usePlayProgress.getState().setCurrentTime(position);
+  usePlayProgress.getState().saveCurrentTime(true);
+  if (!item) {
+    audio.src = "";
+    return;
+  }
+  if (!paused && shouldReportPlayRecord(item)) void beginPlayReport(item);
+  await startPlayback(paused ? "prepare" : "restore", signal);
 }
 
 // 只有 playId 的变化触发切歌，暂停、重试和快速切歌均使上次请求失效。
