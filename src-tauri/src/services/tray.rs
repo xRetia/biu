@@ -278,7 +278,13 @@ pub fn on_menu_window_event(window: &tauri::Window, event: &tauri::WindowEvent) 
         }
         tauri::WindowEvent::Focused(false) => {
             if MENU_FOCUSED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                let _ = window.hide();
+                let window = window.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    if !window.is_focused().unwrap_or(false) {
+                        let _ = window.hide();
+                    }
+                });
             }
         }
         tauri::WindowEvent::Destroyed => {

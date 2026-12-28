@@ -15,6 +15,7 @@ const MINI_LABEL: &str = "mini-player";
 const LYRICS_LABEL: &str = "desktop-lyrics";
 
 const LYRICS_STORE: &str = "desktop-lyrics";
+const MINI_STORE: &str = "mini-player";
 const APP_SETTINGS_STORE: &str = "app-settings";
 
 const LYRICS_HEIGHT: f64 = 244.0;
@@ -244,6 +245,26 @@ impl WindowManager {
         let _ = storage::set(&self.app, LYRICS_STORE, &value);
     }
 
+    fn read_mini_bounds(&self) -> Option<(f64, f64)> {
+        let value = storage::get(&self.app, MINI_STORE).ok().flatten()?;
+        let bounds = value.get("bounds")?;
+        let x = bounds.get("x")?.as_f64()?;
+        let y = bounds.get("y")?.as_f64()?;
+        Some((x, y))
+    }
+
+    fn write_mini_bounds(&self, x: i64, y: i64) {
+        let value = json!({ "bounds": { "x": x, "y": y } });
+        let _ = storage::set(&self.app, MINI_STORE, &value);
+    }
+
+    fn on_mini_moved(&self, window: &WebviewWindow, position: tauri::PhysicalPosition<i32>) {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let x = position.x as f64 / scale;
+        let y = position.y as f64 / scale;
+        self.write_mini_bounds(x.round() as i64, y.round() as i64);
+    }
+
     fn read_lyrics_settings(&self) -> (bool, f64) {
         let value = storage::get(&self.app, APP_SETTINGS_STORE).ok().flatten();
         let locked = value
@@ -277,6 +298,21 @@ impl WindowManager {
 
         let width = MINI_PANEL_WIDTH + MINI_GUTTER_X * 2.0;
         let height = MINI_PANEL_HEIGHT + MINI_GUTTER_TOP + MINI_GUTTER_BOTTOM;
+
+        // 读取上次保存的位置并做防溢出 clamp
+        let saved = self.read_mini_bounds();
+        let (work_x, work_y, work_width, work_height) = self.work_area();
+        let default_x = work_x + ((work_width - width) / 2.0).round();
+        let default_y = work_y + ((work_height - height) / 2.0).round();
+        let x = saved
+            .map(|(value, _)| value)
+            .unwrap_or(default_x)
+            .clamp(work_x, (work_x + work_width - width).max(work_x));
+        let y = saved
+            .map(|(_, value)| value)
+            .unwrap_or(default_y)
+            .clamp(work_y, (work_y + work_height - height).max(work_y));
+
         let args = browser_args();
         let builder = WebviewWindowBuilder::new(
             &self.app,
@@ -285,6 +321,7 @@ impl WindowManager {
         )
         .title("Biu Mini Player")
         .inner_size(width, height)
+        .position(x, y)
         .resizable(false)
         .decorations(false)
         .transparent(true)
@@ -292,7 +329,6 @@ impl WindowManager {
         .always_on_top(true)
         .skip_taskbar(true)
         .maximizable(false)
-        .center()
         .focused(true)
         .browser_accelerator_keys(false)
         .zoom_hotkeys_enabled(false)
@@ -301,6 +337,14 @@ impl WindowManager {
 
         match builder.build() {
             Ok(win) => {
+                let manager = self.clone();
+                let win_clone = win.clone();
+                win.on_window_event(move |event| match event {
+                    tauri::WindowEvent::Moved(position) => {
+                        manager.on_mini_moved(&win_clone, *position);
+                    }
+                    _ => {}
+                });
                 let _ = win.set_focus();
             }
             Err(error) => {
