@@ -48,13 +48,12 @@ export interface LyricsCandidate {
   duration?: number;
   /** 被多少个查询词搜到过；同一首歌被多个关键词命中是「匹配可信」的强信号 */
   hitCount?: number;
-  id: number;
-  lyrics?: string;
+  /** 稳定标识：网易云为数字 id，QQ 音乐为 mid，酷狗为 FileHash */
+  id: number | string;
   name: string;
   query: string;
   queryType: SearchQueryType;
-  source: "lrclib" | "netease";
-  tLyrics?: string;
+  source: "kugou" | "netease" | "qqmusic";
 }
 
 export interface ScoredCandidate {
@@ -168,8 +167,9 @@ const QUERY_PRIORITY: Record<SearchQueryType, number> = {
 };
 
 const SOURCE_PRIORITY: Record<LyricsCandidate["source"], number> = {
-  netease: 2,
-  lrclib: 1,
+  netease: 3,
+  qqmusic: 2,
+  kugou: 1,
 };
 
 interface BracketMeta {
@@ -217,6 +217,7 @@ const GLYPH_ALIASES: Record<string, string> = {
   峯: "峰",
   // 日文新字体 / 繁体 -> 简体（B 站标题常用简体，平台条目常用日文/繁体）
   桜: "樱",
+  姫: "姬",
   絵: "绘",
   楽: "乐",
   気: "气",
@@ -1448,6 +1449,10 @@ export function rankCandidates(candidates: LyricsCandidate[], hints: LyricsMatch
  * 不设歌名相似度门槛、也不看时长差，只排除结构上不可能提供歌词的候选
  * （伴奏版、纯标签名、slashSplit 误配），其余按置信度从高到低排列。
  * 调用方取最前面的候选尝试拉歌词：宁可给一个不确定的匹配，也不直接判定无歌词。
+ *
+ * 歌手匹配的候选优先尝试：合并多平台后同名但歌手不匹配的候选变多
+ * （如酷狗里同名不同歌的作品），不能因为歌名更相似就抢先于歌手对得上的候选；
+ * 没有歌手匹配的候选仍保留在后面兜底。
  */
 /** 低置信兜底的最低歌名相似度：低于这个值说明只是沾了点边，不能当歌词用 */
 const FALLBACK_MIN_SIMILARITY = 0.65;
@@ -1579,7 +1584,7 @@ export function rankFallbackCandidates(candidates: LyricsCandidate[], hints: Lyr
 
       return true;
     })
-    .toSorted(compareBySelection);
+    .toSorted((a, b) => Number(b.artistMatch) - Number(a.artistMatch) || compareBySelection(a, b));
 }
 
 export function compareBySelection(a: ScoredCandidate, b: ScoredCandidate) {
@@ -1608,53 +1613,76 @@ export const MAX_DURATION_DIFF = 15;
 const STRONG_MATCH_DURATION_DIFF = 30;
 
 /**
+ * 歌名不完全一致且歌手对不上时的时长容差：
+ * 类似「好感度 (I need you)」对「0好感度」这种部分匹配的歌曲，时差大说明多半不是同一首。
+ * 超过这个容差就降级到低置信兜底，让歌手匹配的跨语言候选（0好感度 vs 0ハート）有机会胜出。
+ */
+const PARTIAL_MATCH_MAX_DURATION_DIFF = 5;
+
+/**
  * 歌名相似度 Top5 -> 时长差排序。
  * 歌手匹配的候选优先于仅时长接近的候选；时长差在 2 秒内的候选视为同档优先，
  * 短歌容差 2 秒，长歌 10 秒。普通候选时长差超过 15 秒排除，歌名命中且歌手
  * 匹配时放宽到 30 秒，只保留「时长未知」的候选可试。
+ *
+ * 多个平台合并后候选变多，同名候选可能同时被多个查询词命中而挤占 Top5。
+ * 这里先按「时长是否有效」收敛候选池，再做 Top5 截断：时差明显的同名候选
+ * 不会把时长对得上的原曲挤出正常选择；只有没有任何有效时长候选时才退回
+ * 全局 Top5，保持原行为。
+ *
+ * 歌名不是完全一致又对不上歌手时，只接受 5 秒内的时长差（如「好感度」对「0好感度」），
+ * 否则降级到低置信兜底；完全同名或歌手匹配的候选仍沿用 15/30 秒容差。
  */
 export function orderCandidates(scored: ScoredCandidate[], targetDuration?: number) {
-  const pool = scored.slice(0, 5);
+  if (!isValidDuration(targetDuration)) return scored.slice(0, 5);
 
-  if (!isValidDuration(targetDuration)) return pool;
-
-  const withDuration = pool.filter(item => item.durationDiff !== undefined);
-  if (!withDuration.length) return pool;
-
+  const withDuration = scored.filter(item => item.durationDiff !== undefined);
   const tolerance = targetDuration >= 300 ? 10 : 2;
   const valid = withDuration.filter(item => {
     const diff = item.durationDiff as number;
-    if (diff <= MAX_DURATION_DIFF) return true;
+
+    if (diff <= MAX_DURATION_DIFF) {
+      if (!item.artistMatch && item.nameSimilarity < 0.999 && diff > PARTIAL_MATCH_MAX_DURATION_DIFF) return false;
+
+      return true;
+    }
 
     return item.artistMatch && item.nameSimilarity >= 0.9 && diff <= STRONG_MATCH_DURATION_DIFF;
   });
-  // 带时长的候选全都不合格时，只剩「时长未知」的候选可试；未知不等于错误
-  if (!valid.length) return pool.filter(item => item.durationDiff === undefined);
 
-  // 歌手能对上的候选优先，其余候选只在歌手匹配的候选都不可用时才尝试
-  const artistMatched = valid.filter(item => item.artistMatch);
-  const durationPool = artistMatched.length ? artistMatched : valid;
-  // 同一档里先看歌名相似度：低分候选不能靠时长更接近盖过高分候选
-  const topSimilarity = Math.max(...durationPool.map(item => item.nameSimilarity));
-  const similarityPool = durationPool.filter(item => item.nameSimilarity >= topSimilarity - 0.001);
+  if (!withDuration.length) {
+    // 没有一条带时长的候选：维持原行为，取排序前 5
+    return scored.slice(0, 5);
+  }
+  // 带时长的候选全都超出容差：只剩「时长未知」的候选可试；未知不等于错误
+  if (!valid.length) return scored.filter(item => item.durationDiff === undefined).slice(0, 5);
+
+  // 有候选带时长时，优先在时长有效的候选里挑，Top5 只截这里；时差明显的
+  // 同名候选（哪怕命中次数更高）不占名额
+  const durationPool = valid.slice(0, 5);
+  const artistMatched = durationPool.filter(item => item.artistMatch);
+  const durationPoolUsed = artistMatched.length ? artistMatched : durationPool;
+  const noDuration = scored.filter(item => item.durationDiff === undefined);
+  const topSimilarity = Math.max(...durationPoolUsed.map(item => item.nameSimilarity));
+  const similarityPool = durationPoolUsed.filter(item => item.nameSimilarity >= topSimilarity - 0.001);
   const withinTolerance = similarityPool.filter(item => (item.durationDiff as number) <= tolerance);
   const basePool = withinTolerance.length ? withinTolerance : similarityPool;
   const minDiff = Math.min(...basePool.map(item => item.durationDiff as number));
   const near = basePool.filter(item => (item.durationDiff as number) <= minDiff + 2);
   const nearSet = new Set(near);
 
-  // 有时长且在 15/30 秒内的候选优先尝试；无时长候选放在它们之后，
-  // 只有所有有时长候选都不可用时才尝试无时长候选。
+  // 剩余有效候选按时长差排列，再接「时长未知」候选；整体截断在 10 个内，避免
+  // 多平台候选池导致正常阶段逐个拉歌词的次数过多。
   const remainingValid = valid
     .filter(item => !nearSet.has(item))
     .toSorted((a, b) => (a.durationDiff as number) - (b.durationDiff as number) || compareBySelection(a, b));
-  const noDuration = pool.filter(item => item.durationDiff === undefined);
 
-  return [...near.toSorted(compareBySelection), ...remainingValid, ...noDuration];
+  return [...near.toSorted(compareBySelection), ...remainingValid, ...noDuration].slice(0, 10);
 }
 
 function getCandidateKey(candidate: LyricsCandidate) {
-  if (candidate.id > 0) return `${candidate.source}:${candidate.id}`;
+  const hasId = typeof candidate.id === "string" ? Boolean(candidate.id) : candidate.id > 0;
+  if (hasId) return `${candidate.source}:${candidate.id}`;
 
   return `${candidate.source}:${normalizeText(candidate.name)}:${normalizeText(candidate.artists.join("/"))}:${candidate.duration ?? ""}`;
 }
@@ -1678,7 +1706,7 @@ export function dedupeCandidates(candidates: LyricsCandidate[]) {
       continue;
     }
 
-    // 保留候选已有的命中次数：同一批候选可能被重复去重（阶段内一次、与 LrcLib 合并再一次）
+    // 保留候选已有的命中次数：同一批候选可能被重复去重（阶段内一次、跨平台合并再一次）
     map.set(key, { ...candidate, hitCount: candidate.hitCount ?? 1 });
   }
 

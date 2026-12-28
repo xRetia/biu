@@ -16,14 +16,15 @@ import { StoreNameMap } from "@shared/store";
 
 import type { AdoptLyricsHandler } from "./netease-tab";
 
-import LrclibTab from "./lrclib-tab";
+import KugouTab from "./kugou-tab";
 import NeteaseTab from "./netease-tab";
+import QQMusicTab from "./qqmusic-tab";
 import SubtitleTab from "./subtitle-tab";
 
 const NETEASE_TYPE_SONG = 1;
 const DEFAULT_LIMIT = 20;
 
-type LyricsSearchTab = "netease" | "lrclib" | "subtitle";
+type LyricsSearchTab = "netease" | "qqmusic" | "kugou" | "subtitle";
 
 interface Props {
   isOpen: boolean;
@@ -37,30 +38,37 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
   const [keyword, setKeyword] = useState("");
   const [activeTab, setActiveTab] = useState<LyricsSearchTab>("netease");
   const [neteaseSongs, setNeteaseSongs] = useState<NeteaseSong[]>([]);
-  const [lrclibSongs, setLrclibSongs] = useState<SearchSongByLrclibResponse[]>([]);
+  const [qqMusicSongs, setQQMusicSongs] = useState<QQMusicSong[]>([]);
+  const [kugouSongs, setKugouSongs] = useState<KugouSong[]>([]);
   const [neteaseLoading, setNeteaseLoading] = useState(false);
-  const [lrclibLoading, setLrclibLoading] = useState(false);
+  const [qqMusicLoading, setQQMusicLoading] = useState(false);
+  const [kugouLoading, setKugouLoading] = useState(false);
   const keywordRef = useRef("");
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const resetSearchState = useCallback(() => {
+    setNeteaseSongs([]);
+    setQQMusicSongs([]);
+    setKugouSongs([]);
+    setNeteaseLoading(false);
+    setQQMusicLoading(false);
+    setKugouLoading(false);
+  }, []);
 
   const resetState = useCallback(() => {
     setKeyword("");
     setActiveTab("netease");
-    setNeteaseSongs([]);
-    setLrclibSongs([]);
-    setNeteaseLoading(false);
-    setLrclibLoading(false);
-  }, []);
+    resetSearchState();
+  }, [resetSearchState]);
 
   useEffect(() => {
     if (!isOpen) return;
     const playItem = getPlayItem();
     if (playItem) {
       setKeyword(playItem.pageTitle || playItem.title);
-      setNeteaseSongs([]);
-      setLrclibSongs([]);
+      resetSearchState();
     }
-  }, [playId, isOpen, getPlayItem]);
+  }, [playId, isOpen, getPlayItem, resetSearchState]);
 
   useEffect(() => {
     keywordRef.current = keyword;
@@ -74,8 +82,9 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
       const query = keywordRef.current.trim();
       if (query === "") return;
 
+      resetSearchState();
+
       if (tab === "netease") {
-        setLrclibLoading(false);
         try {
           setNeteaseLoading(true);
           const res = await window.electron.searchNeteaseSongs({
@@ -92,21 +101,40 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
         } finally {
           setNeteaseLoading(false);
         }
-      } else {
-        setNeteaseLoading(false);
+        return;
+      }
+
+      if (tab === "qqmusic") {
         try {
-          setLrclibLoading(true);
-          const res = await window.electron.searchLrclibLyrics({ q: query });
-          setLrclibSongs(res ?? []);
+          setQQMusicLoading(true);
+          const res = await window.electron.searchQQMusicSongs({ keyword: query, limit: DEFAULT_LIMIT, page: 1 });
+
+          setQQMusicSongs(res?.data?.song?.list ?? []);
         } catch {
-          setLrclibSongs([]);
-          addToast({ title: "LrcLib 搜索失败", color: "danger" });
+          setQQMusicSongs([]);
+          addToast({ title: "QQ 音乐搜索失败", color: "danger" });
         } finally {
-          setLrclibLoading(false);
+          setQQMusicLoading(false);
         }
+        return;
+      }
+
+      if (tab === "kugou") {
+        try {
+          setKugouLoading(true);
+          const res = await window.electron.searchKugouSongs({ keyword: query, limit: DEFAULT_LIMIT, page: 1 });
+
+          setKugouSongs(res?.data?.lists ?? []);
+        } catch {
+          setKugouSongs([]);
+          addToast({ title: "酷狗搜索失败", color: "danger" });
+        } finally {
+          setKugouLoading(false);
+        }
+        return;
       }
     },
-    [activeTab],
+    [activeTab, resetSearchState],
   );
 
   useEffect(() => {
@@ -130,6 +158,7 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
       const nextLyrics: MusicLyrics = {
         lyrics: lyricsText,
         tLyrics: tLyricsText,
+        externalSource: "user",
       };
 
       try {
@@ -137,6 +166,12 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
         const prev = store?.[key] || {};
         const nextStore = { ...(store ?? {}), [key]: { ...prev, ...nextLyrics } };
         await window.electron.setStore(StoreNameMap.LyricsCache, nextStore);
+        const { broadcastLyricsCacheRefresh } = await import("@/common/utils/lyrics-cache");
+        if (current?.source === "local") {
+          broadcastLyricsCacheRefresh(undefined, key);
+        } else if (current?.bvid) {
+          broadcastLyricsCacheRefresh(current.bvid);
+        }
         onLyricsAdopted?.(lyricsText, tLyricsText);
         return true;
       } catch {
@@ -231,24 +266,25 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
             onSelectionChange={key => {
               const nextTab = key as LyricsSearchTab;
               setActiveTab(nextTab);
-              setNeteaseLoading(false);
-              setLrclibLoading(false);
-              setNeteaseSongs([]);
-              setLrclibSongs([]);
+              resetSearchState();
             }}
             classNames={{
               panel: "py-0",
             }}
           >
             <Tab key="netease" title="网易云" />
-            <Tab key="lrclib" title="LrcLib" />
+            <Tab key="qqmusic" title="QQ 音乐" />
+            <Tab key="kugou" title="酷狗" />
             <Tab key="subtitle" title="视频字幕" />
           </Tabs>
           {activeTab === "netease" && (
             <NeteaseTab songs={neteaseSongs} loading={neteaseLoading} onAdoptLyrics={handleAdoptLyrics} />
           )}
-          {activeTab === "lrclib" && (
-            <LrclibTab songs={lrclibSongs} loading={lrclibLoading} onAdoptLyrics={handleAdoptLyrics} />
+          {activeTab === "qqmusic" && (
+            <QQMusicTab songs={qqMusicSongs} loading={qqMusicLoading} onAdoptLyrics={handleAdoptLyrics} />
+          )}
+          {activeTab === "kugou" && (
+            <KugouTab songs={kugouSongs} loading={kugouLoading} onAdoptLyrics={handleAdoptLyrics} />
           )}
           {activeTab === "subtitle" && <SubtitleTab onAdoptLyrics={handleAdoptLyrics} />}
         </ModalBody>
