@@ -19,6 +19,7 @@ import {
   addToast,
 } from "@heroui/react";
 import {
+  RiCloseLine,
   RiErrorWarningLine,
   RiGroupLine,
   RiLogoutBoxLine,
@@ -42,6 +43,7 @@ import {
   updateRoomPassword,
 } from "@/common/utils/syncplay-controller";
 import { stripSyncplayRoomKeySuffix } from "@/common/utils/syncplay-room-key";
+import IconButton from "@/components/icon-button";
 import Image from "@/components/image";
 import ShareRoomModal from "@/components/share-room-modal";
 import { useBBPTokenStore } from "@/store/bbp-token";
@@ -83,6 +85,7 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
   const songRequestPolicy = useSyncplayStore(s => s.songRequestPolicy);
   const avatars = useSyncplayStore(s => s.avatars);
   const syncplayInvite = useModalStore(s => s.syncplayInvite);
+  const onOpenConfirmModal = useModalStore(s => s.onOpenConfirmModal);
   const biliUser = useUser(s => s.user);
   const bbpAccount = useBBPTokenStore(s => s.account);
   const isHost = Boolean(hostName) && hostName === username;
@@ -187,6 +190,23 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
     addToast({ title: "已退出一起听房间", color: "success" });
   };
 
+  const handleRequestLeave = () => {
+    onOpenConfirmModal({
+      title: "确认退出房间吗？",
+      type: "danger",
+      confirmText: "退出房间",
+      onConfirm: async () => {
+        try {
+          await handleLeave();
+          return true;
+        } catch {
+          addToast({ title: "退出房间失败", color: "danger" });
+          return false;
+        }
+      },
+    });
+  };
+
   const handleSendChat = () => {
     if (!chatText.trim()) return;
     sendSyncplayChat(chatText);
@@ -202,6 +222,7 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
         isOpen={isOpen}
         onOpenChange={onOpenChange}
         disableAnimation
+        hideCloseButton
         classNames={{ base: "bg-white/80 dark:bg-background/70 backdrop-blur-2xl backdrop-saturate-150" }}
       >
         <ModalContent>
@@ -225,17 +246,45 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
                 兼容模式功能缺失
               </Chip>
             )}
-            <div className="mr-10 ml-auto flex items-center gap-1">
+            <div className="ml-auto flex shrink-0 items-center gap-1">
               {showRoom && (
-                <Button
-                  size="sm"
-                  variant="flat"
-                  startContent={<RiShareLine size={16} />}
-                  onPress={() => setShareOpen(true)}
-                >
-                  分享房间
-                </Button>
+                <>
+                  <IconButton
+                    radius="full"
+                    variant="flat"
+                    size="sm"
+                    className="size-8 min-w-8"
+                    tooltip="分享房间"
+                    aria-label="分享房间"
+                    onPress={() => setShareOpen(true)}
+                  >
+                    <RiShareLine size={16} />
+                  </IconButton>
+                  <IconButton
+                    radius="full"
+                    variant="flat"
+                    color="danger"
+                    size="sm"
+                    className="size-8 min-w-8"
+                    tooltip="退出房间"
+                    aria-label="退出房间"
+                    onPress={handleRequestLeave}
+                  >
+                    <RiLogoutBoxLine size={16} />
+                  </IconButton>
+                </>
               )}
+              <IconButton
+                radius="full"
+                variant="flat"
+                size="sm"
+                className="size-8 min-w-8"
+                tooltip="关闭"
+                aria-label="关闭一起听"
+                onPress={() => onOpenChange(false)}
+              >
+                <RiCloseLine size={16} />
+              </IconButton>
             </div>
           </ModalHeader>
           <ModalBody className="gap-4 pb-6">
@@ -350,21 +399,10 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
               </div>
             ) : (
               <div className="flex flex-col gap-4">
-                <div className="flex items-center justify-between gap-2 pr-10">
-                  <div className="flex items-center gap-2">
-                    <span className="text-foreground-500 text-xs">
-                      {members.length} 人在房间{hostName ? ` · 房主：${hostName}` : ""}
-                    </span>
-                  </div>
-                  <Button
-                    size="sm"
-                    color="danger"
-                    variant="flat"
-                    startContent={<RiLogoutBoxLine size={16} />}
-                    onPress={handleLeave}
-                  >
-                    退出房间
-                  </Button>
+                <div className="flex items-center gap-2">
+                  <span className="text-foreground-500 text-xs">
+                    {members.length} 人在房间{hostName ? ` · 房主：${hostName}` : ""}
+                  </span>
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">

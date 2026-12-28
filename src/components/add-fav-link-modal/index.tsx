@@ -261,11 +261,13 @@ const AddFavLinkModal = ({ isOpen, onOpenChange, initialLink, requestKey }: Prop
             </div>
           ) : null}
         </ModalBody>
-        <ModalFooter>
-          <Button variant="light" onPress={() => onOpenChange(false)}>
-            关闭
-          </Button>
-        </ModalFooter>
+        {preview ? (
+          <ModalFooter>
+            <Button variant="light" onPress={() => setPreview(null)} isDisabled={submitting}>
+              取消
+            </Button>
+          </ModalFooter>
+        ) : null}
       </ModalContent>
     </Modal>
   );
