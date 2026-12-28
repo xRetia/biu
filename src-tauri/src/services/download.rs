@@ -1200,6 +1200,7 @@ impl DownloadManager {
             ),
             headers: Vec::new(),
             body: None,
+            skip_cookies: false,
         })?;
         serde_json::from_str(&response.body).map_err(|error| format!("解析音频链接失败: {:?}", error))
     }

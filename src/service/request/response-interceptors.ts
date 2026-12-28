@@ -3,6 +3,9 @@ import type { AxiosResponse } from "axios";
 import axios from "axios";
 
 export const geetestInterceptors = async (response: AxiosResponse) => {
+  // 外部歌单匹配等批量后台请求不弹极验，遇到 -352/412 由调用方按冷却重试处理
+  if (response.config.skipGeetest) return response;
+
   if (response?.data?.data?.v_voucher) {
     const { verifyGeetest } = await import("@/common/utils/geetest");
     const { postGaiaVGateRegister, postGaiaVGateValidate } = await import("@/service/gaia-vgate");

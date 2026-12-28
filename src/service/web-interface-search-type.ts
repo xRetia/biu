@@ -115,6 +115,8 @@ export interface SearchVideoItem {
   favorites?: number;
   review?: number;
   duration?: string | number;
+  /** 分区 id，接口返回字符串（如 "130"） */
+  typeid?: string | number;
 }
 
 export interface SearchUserItem {
@@ -151,10 +153,12 @@ export interface SearchPhotoItem {
  */
 export async function getWebInterfaceWbiSearchType<T = any>(
   params: WebSearchTypeParams,
+  config?: { skipGeetest?: boolean; skipCookie?: boolean },
 ): Promise<WebSearchTypeResponse<T>> {
   return apiRequest.get<WebSearchTypeResponse<T>>("/x/web-interface/wbi/search/type", {
     params,
     useWbi: true,
+    ...config,
   });
 }
 

@@ -252,6 +252,6 @@ export interface Honor {
  * @param params 请求参数
  * @returns Promise<WebInterfaceViewResponse>
  */
-export const getWebInterfaceView = (params: WebInterfaceViewRequestParams) => {
-  return apiRequest.get<WebInterfaceViewResponse>("/x/web-interface/view", { params });
+export const getWebInterfaceView = (params: WebInterfaceViewRequestParams, config?: { skipGeetest?: boolean }) => {
+  return apiRequest.get<WebInterfaceViewResponse>("/x/web-interface/view", { params, ...config });
 };

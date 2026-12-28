@@ -18,5 +18,9 @@ declare module 'axios' {
     useCSRF?: boolean;
     skipRefreshCheck?: boolean;
     skipAuth?: boolean;
+    /** 跳过全局极验验证拦截（用于批量后台请求，避免反复弹验证码） */
+    skipGeetest?: boolean;
+    /** 本次请求不携带 B 站登录 Cookie（外部歌单匹配搜索用，避免个性化结果干扰排序） */
+    skipCookie?: boolean;
   }
 }

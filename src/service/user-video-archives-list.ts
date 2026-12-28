@@ -66,9 +66,11 @@ export interface PolymerSeasonsArchivesListRequestParams {
  */
 export function getUserVideoArchivesList(
   params: PolymerSeasonsArchivesListRequestParams,
+  config?: { skipGeetest?: boolean },
 ): Promise<PolymerSeasonsArchivesListResponse> {
   return apiRequest.get<PolymerSeasonsArchivesListResponse>("/x/space/fav/season/list", {
     params,
     useWbi: true,
+    ...config,
   });
 }
