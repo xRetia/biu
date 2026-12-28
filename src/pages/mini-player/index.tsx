@@ -10,9 +10,11 @@ import type { WebPlayerParams } from "@/service/web-player";
 
 import { ReactComponent as LogoIcon } from "@/assets/icons/logo.svg";
 import { getPlayModeList } from "@/common/constants/audio";
+import { canReuseCachedLyrics, getLyricBindingKey } from "@/common/utils/lyrics-binding";
+import { readLyricsCacheEntry } from "@/common/utils/lyrics-cache";
 import { createBroadcastChannel, toggleMiniMode, type MiniPlayerViewSettings } from "@/common/utils/mini-player";
 import Image from "@/components/image";
-import { getLyricsAuto, parseLrcToLines } from "@/components/lyrics/get-lyrics";
+import { getExternalPlaylistBoundLyrics, getLyricsAuto, parseLrcToLines } from "@/components/lyrics/get-lyrics";
 import { localLyricsCacheKey, resolveLocalLyrics } from "@/components/lyrics/local-lyrics";
 import MarqueeLights from "@/components/marquee-lights";
 import { usePlayProgress } from "@/store/play-progress";
@@ -217,9 +219,10 @@ const MiniPlayer = () => {
   const [viewOverride, setViewOverride] = useState<MiniPlayerViewSettings | null>(null);
   const marqueeEnabled = viewOverride?.marquee ?? marqueeFromSettings;
 
-  // 歌词加载去重：同一 bvid+cid 只拉一次
+  // 歌词加载去重：同一 bvid+cid 且绑定身份未变时只拉一次；切歌/绑定更新时以最新请求为准
   const loadedLyricsKeyRef = useRef<string>("");
-  const lyricsLoadingRef = useRef<boolean>(false);
+  const lyricsRequestIdRef = useRef(0);
+  const snapshotRef = useRef<MiniPlayerMainStateSnapshot | null>(null);
 
   const postMessage = (type: string, state?: any) => {
     if (!bcRef.current) return;
@@ -239,47 +242,63 @@ const MiniPlayer = () => {
     return PlayModeList.find(item => item.value === playMode)?.icon;
   }, [playMode]);
 
-  // 异步加载歌词（去重：同一 bvid+cid 只拉一次）
-  const loadLyrics = async (bvid: string, cid: string, songTitle: string, duration?: number, artist?: string) => {
-    const key = `${bvid}-${cid}`;
-    if (loadedLyricsKeyRef.current === key) return;
-    if (lyricsLoadingRef.current) return;
-    loadedLyricsKeyRef.current = key;
-    lyricsLoadingRef.current = true;
+  // 异步加载歌词（同曲同绑定去重；旧请求完成后不得覆盖新曲/新绑定结果）
+  const loadLyrics = async (
+    bvid: string,
+    cid: string,
+    songTitle: string,
+    duration?: number,
+    artist?: string,
+    binding?: ExternalPlaylistLyricBinding,
+    force = false,
+  ) => {
+    const bindingKey = getLyricBindingKey(binding);
+    const requestKey = `${bvid}-${cid}|${bindingKey}`;
+    if (!force && loadedLyricsKeyRef.current === requestKey) return;
+    loadedLyricsKeyRef.current = requestKey;
+    const requestId = ++lyricsRequestIdRef.current;
 
-    // 切歌瞬间先清空上一首的歌词，避免抓取期间继续显示旧歌词
+    // 切歌或切换绑定瞬间先清空上一版歌词，避免按新歌进度高亮旧歌词
     usePlayState.getState().update({ ...usePlayState.getState(), lyrics: [] });
 
     try {
-      const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-      const cached = store?.[key];
-      const lines = parseLrcToLines(cached?.lyrics);
-      // 应用歌词缓存里保存的偏移（切歌时重置为缓存值/0）
+      const cached = await readLyricsCacheEntry(bvid, cid);
+      if (requestId !== lyricsRequestIdRef.current) return;
+      const cachedUsable = canReuseCachedLyrics(cached, binding ? bindingKey : undefined);
+      const lines = cachedUsable ? parseLrcToLines(cached.lyrics) : [];
+      // 无缓存偏移时显式归零，避免残留上一首的偏移
       setLyricOffset(typeof cached?.offset === "number" ? cached.offset : 0);
 
       let nextLines = lines;
       if (!nextLines.length) {
         const params: WebPlayerParams = { cid: Number(cid) };
         if (bvid) params.bvid = bvid;
-        const result = await getLyricsAuto({ params, keyword: songTitle || "", bvid, cid, duration, artist });
+        const result = binding
+          ? await getExternalPlaylistBoundLyrics({
+              binding,
+              params,
+              keyword: binding.title || songTitle || "",
+              bvid,
+              cid,
+              duration: binding.duration ?? duration,
+              artist: binding.artist || artist,
+            })
+          : await getLyricsAuto({ params, keyword: songTitle || "", bvid, cid, duration, artist });
         if (result?.lyrics.length) nextLines = result.lyrics;
       }
 
-      if (nextLines.length) {
-        usePlayState.getState().update({ ...usePlayState.getState(), lyrics: nextLines });
-      }
+      if (requestId !== lyricsRequestIdRef.current) return;
+      usePlayState.getState().update({ ...usePlayState.getState(), lyrics: nextLines });
     } catch {
       // 静默失败
-    } finally {
-      lyricsLoadingRef.current = false;
     }
   };
 
   // 本地歌曲：无 bvid/cid，走 local-<playId> 缓存 + 同目录 .lrc + 互联网搜索链
   const loadLocalLyrics = async (key: string, state: MiniPlayerMainStateSnapshot) => {
-    if (!state.playId || lyricsLoadingRef.current) return;
+    if (!state.playId) return;
     loadedLyricsKeyRef.current = key;
-    lyricsLoadingRef.current = true;
+    const requestId = ++lyricsRequestIdRef.current;
 
     usePlayState.getState().update({ ...usePlayState.getState(), lyrics: [] });
 
@@ -291,8 +310,10 @@ const MiniPlayer = () => {
         artist: state.ownerName,
         duration: state.duration || undefined,
       });
+      if (requestId !== lyricsRequestIdRef.current) return;
 
       const store = await window.electron.getStore(StoreNameMap.LyricsCache);
+      if (requestId !== lyricsRequestIdRef.current) return;
       const cached = store?.[key];
       setLyricOffset(typeof cached?.offset === "number" ? cached.offset : 0);
 
@@ -301,8 +322,6 @@ const MiniPlayer = () => {
       }
     } catch {
       // 静默失败
-    } finally {
-      lyricsLoadingRef.current = false;
     }
   };
 
@@ -323,7 +342,30 @@ const MiniPlayer = () => {
         setViewOverride(settings);
         return;
       }
+      if (type === "lyricsCacheRefresh") {
+        const current = snapshotRef.current;
+        if (current?.bvid && current.cid && ev.data?.bvid === current.bvid) {
+          void loadLyrics(
+            current.bvid,
+            current.cid,
+            current.title || "",
+            current.duration,
+            current.ownerName,
+            current.lyricBinding,
+            true,
+          );
+        } else if (
+          current?.source === "local" &&
+          current.playId &&
+          ev.data?.localKey === localLyricsCacheKey(current.playId)
+        ) {
+          void loadLocalLyrics(ev.data.localKey, current);
+        }
+        return;
+      }
       if (!state) return;
+
+      snapshotRef.current = state;
 
       // 1. 播放进度（小窗只显示歌词，进度用于定位当前歌词行）
       if (typeof state.currentTime === "number") {
@@ -333,19 +375,17 @@ const MiniPlayer = () => {
       // 2. 更新 play-state（isPlaying, title, cover 等）
       updatePlayState(state);
 
-      // 3. 歌词去重加载：仅当 bvid/cid（或本地 playId）变化时触发
+      // 3. 歌词去重加载：bvid/cid、歌词绑定（或本地 playId）变化时触发
       if (state.bvid && state.cid) {
-        const key = `${state.bvid}-${state.cid}`;
-        if (loadedLyricsKeyRef.current !== key && !lyricsLoadingRef.current) {
-          void loadLyrics(state.bvid, state.cid, state.title || "", state.duration, state.ownerName);
-        }
+        void loadLyrics(state.bvid, state.cid, state.title || "", state.duration, state.ownerName, state.lyricBinding);
       } else if (state.source === "local" && state.playId) {
         const key = localLyricsCacheKey(state.playId);
-        if (loadedLyricsKeyRef.current !== key && !lyricsLoadingRef.current) {
+        if (loadedLyricsKeyRef.current !== key) {
           void loadLocalLyrics(key, state);
         }
       } else {
         // 无 bvid/cid → 清空歌词
+        lyricsRequestIdRef.current += 1;
         loadedLyricsKeyRef.current = "";
         if (lyrics.length) {
           usePlayState.getState().update({ ...usePlayState.getState(), lyrics: [] });

@@ -52,6 +52,6 @@ export interface SeriesStat {
   vt: number;
 }
 
-export function getSeriesArchives(params: SeriesArchivesRequestParams) {
-  return apiRequest.get<SeriesArchivesResponse>("/x/series/archives", { params });
+export function getSeriesArchives(params: SeriesArchivesRequestParams, config?: { skipGeetest?: boolean }) {
+  return apiRequest.get<SeriesArchivesResponse>("/x/series/archives", { params, ...config });
 }

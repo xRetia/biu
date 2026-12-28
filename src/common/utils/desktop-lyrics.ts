@@ -1,6 +1,7 @@
 import { shallow } from "zustand/shallow";
 
 import { normalizeAnimationFps } from "@/common/audio/frame-rate";
+import { useExternalPlaylistImportStore } from "@/store/external-playlist-import";
 import { usePlayList } from "@/store/play-list";
 import { usePlayProgress } from "@/store/play-progress";
 import { useSettings } from "@/store/settings";
@@ -55,7 +56,7 @@ interface MessageFromLyrics {
 
 interface MessageFromMain {
   from: "main";
-  type: "state" | "lyricsOffset" | "settings";
+  type: "state" | "lyricsOffset" | "settings" | "lyricsCacheRefresh";
   state?: MiniPlayerMainStateSnapshot;
   offset?: number;
   settings?: DesktopLyricsViewSettings;
@@ -201,6 +202,13 @@ function startDesktopLyricsMainSync() {
     useSettings.subscribe((state, prevState) => {
       if (!shallow(pickDesktopLyricsView(state), pickDesktopLyricsView(prevState))) {
         postSettingsToLyrics();
+      }
+    }),
+    useExternalPlaylistImportStore.subscribe((state, prevState) => {
+      const currentBvid = usePlayList.getState().getPlayItem()?.bvid;
+      if (!currentBvid) return;
+      if (!shallow(state.bindings[currentBvid], prevState.bindings[currentBvid])) {
+        postToLyrics({ from: "main", type: "state", state: getMainStateSnapshot() });
       }
     }),
   );

@@ -107,9 +107,13 @@ export interface SpaceWbiArcSearchResponse {
 /**
  * 查询用户投稿视频明细（WBI签名）
  */
-export function getSpaceWbiArcSearch(params: SpaceWbiArcSearchRequestParams): Promise<SpaceWbiArcSearchResponse> {
+export function getSpaceWbiArcSearch(
+  params: SpaceWbiArcSearchRequestParams,
+  config?: { skipGeetest?: boolean },
+): Promise<SpaceWbiArcSearchResponse> {
   return apiRequest.get<SpaceWbiArcSearchResponse>("/x/space/wbi/arc/search", {
     params,
     useWbi: true,
+    ...config,
   });
 }

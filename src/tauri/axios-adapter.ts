@@ -62,7 +62,13 @@ export const tauriAdapter: AxiosAdapter = async config => {
   let response: ProxyResponse;
   try {
     response = await invoke<ProxyResponse>("http_request", {
-      request: { method, url, headers: Object.entries(headers), body: body ?? null },
+      request: {
+        method,
+        url,
+        headers: Object.entries(headers),
+        body: body ?? null,
+        skip_cookies: Boolean(requestConfig.skipCookie),
+      },
     });
   } catch (cause) {
     const message = typeof cause === "string" ? cause : cause instanceof Error ? cause.message : "网络请求失败";

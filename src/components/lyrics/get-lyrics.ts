@@ -1,6 +1,7 @@
+import { getLyricBindingKey } from "@/common/utils/lyrics-binding";
+import { updateLyricsCacheEntry } from "@/common/utils/lyrics-cache";
 import { getLyric } from "@/service/ai-lyrics";
 import { getWebPlayerInfo, type WebPlayerParams } from "@/service/web-player";
-import { StoreNameMap } from "@shared/store";
 
 import {
   buildSearchQueries,
@@ -363,19 +364,59 @@ function mapNeteaseCandidates(songs: NeteaseSong[] | undefined, query: SearchQue
     }));
 }
 
-function mapLrclibCandidates(items: SearchSongByLrclibResponse[] | undefined, query: SearchQuery): LyricsCandidate[] {
-  return (items ?? [])
-    .filter(item => item.syncedLyrics?.trim())
-    .map(item => ({
-      artists: item.artistName ? [item.artistName] : [],
-      duration: item.duration && item.duration > 0 ? item.duration : undefined,
-      id: typeof item.id === "number" ? item.id : 0,
-      lyrics: item.syncedLyrics?.trim() || "",
-      name: item.trackName || item.name || "",
+function mapQQMusicCandidates(songs: QQMusicSong[] | undefined, query: SearchQuery): LyricsCandidate[] {
+  return (songs ?? [])
+    .filter((song): song is QQMusicSong & { mid: string } => Boolean(song.mid))
+    .map(song => ({
+      artists: (song.singer ?? []).map(singer => singer.name).filter((name): name is string => Boolean(name)),
+      duration: song.interval && song.interval > 0 ? song.interval : undefined,
+      id: song.mid,
+      // QQ 音乐搜索结果的 name 会丢掉括号里的版本信息（Live / 伴奏 / Cover 等），title 才是完整标题
+      name: song.title || song.name || "",
       query: query.query,
       queryType: query.type,
-      source: "lrclib" as const,
-    }));
+      source: "qqmusic" as const,
+    }))
+    .filter(candidate => Boolean(candidate.name));
+}
+
+function splitKugouArtistName(song: KugouSong) {
+  const raw = song.SingerName?.trim() ?? "";
+  if (raw)
+    return raw
+      .split(/[、/]/)
+      .map(name => name.trim())
+      .filter(Boolean);
+
+  const filename = song.FileName?.trim() ?? "";
+  const separatorIndex = filename.indexOf(" - ");
+
+  return separatorIndex > 0 ? [filename.slice(0, separatorIndex).trim()].filter(Boolean) : [];
+}
+
+function getKugouSongName(song: KugouSong) {
+  const name = song.SongName?.trim();
+  if (name) return name;
+
+  const filename = song.FileName?.trim() ?? "";
+  const separatorIndex = filename.indexOf(" - ");
+
+  return separatorIndex >= 0 ? filename.slice(separatorIndex + 3).trim() : filename;
+}
+
+function mapKugouCandidates(songs: KugouSong[] | undefined, query: SearchQuery): LyricsCandidate[] {
+  return (songs ?? [])
+    .filter((song): song is KugouSong & { FileHash: string } => Boolean(song.FileHash))
+    .map(song => ({
+      artists: splitKugouArtistName(song),
+      duration: song.Duration && song.Duration > 0 ? song.Duration : undefined,
+      id: song.FileHash,
+      name: getKugouSongName(song),
+      query: query.query,
+      queryType: query.type,
+      source: "kugou" as const,
+    }))
+    .filter(candidate => Boolean(candidate.name));
 }
 
 /**
@@ -428,8 +469,47 @@ async function searchNeteaseCandidates(queries: SearchQuery[]) {
   return dedupeCandidates(results.flat());
 }
 
-/** LrcLib 单次请求超时：它常年 600~1100ms，偶发卡到 10 秒，超时直接放弃 */
-const LRCLIB_TIMEOUT_MS = 3000;
+/** QQ 音乐搜索：按 SEARCH_CONCURRENCY 并发执行 */
+async function searchQQMusicCandidates(queries: SearchQuery[]) {
+  const results = await mapWithConcurrency(queries, SEARCH_CONCURRENCY, async query => {
+    try {
+      const res = await window.electron.searchQQMusicSongs({
+        keyword: query.query,
+        limit: 20,
+        page: 1,
+      });
+
+      return mapQQMusicCandidates(res?.data?.song?.list, query);
+    } catch (error) {
+      console.warn("[lyrics] QQ 音乐搜索失败：", query.query, error);
+
+      return [];
+    }
+  });
+
+  return dedupeCandidates(results.flat());
+}
+
+/** 酷狗搜索：按 SEARCH_CONCURRENCY 并发执行 */
+async function searchKugouCandidates(queries: SearchQuery[]) {
+  const results = await mapWithConcurrency(queries, SEARCH_CONCURRENCY, async query => {
+    try {
+      const res = await window.electron.searchKugouSongs({
+        keyword: query.query,
+        limit: 20,
+        page: 1,
+      });
+
+      return mapKugouCandidates(res?.data?.lists, query);
+    } catch (error) {
+      console.warn("[lyrics] 酷狗搜索失败：", query.query, error);
+
+      return [];
+    }
+  });
+
+  return dedupeCandidates(results.flat());
+}
 
 const TIMEOUT = Symbol("timeout");
 
@@ -463,57 +543,56 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | typeof TIM
   });
 }
 
-/**
- * LrcLib 搜索：限制并发执行，每个请求带超时。
- * 单次约 1.4s（比网易云慢 6 倍），串行 4 次要 2s，限并发后仍明显更快；
- * 与网易云共用并发上限，避免同时向两个外部服务各打一把请求。
- */
-async function searchLrclibCandidates(queries: SearchQuery[]) {
-  const results = await mapWithConcurrency(queries, SEARCH_CONCURRENCY, async query => {
-    try {
-      const res = await withTimeout(window.electron.searchLrclibLyrics({ q: query.query }), LRCLIB_TIMEOUT_MS);
-      if (res === TIMEOUT) {
-        console.warn("[lyrics] LrcLib 超时，跳过：", query.query);
-
-        return [];
-      }
-      if (!res) {
-        console.warn("[lyrics] LrcLib 无结果：", query.query);
-
-        return [];
-      }
-
-      return mapLrclibCandidates(res, query);
-    } catch (error) {
-      console.warn("[lyrics] LrcLib 搜索失败：", query.query, error);
-
-      return [];
-    }
-  });
-
-  return dedupeCandidates(results.flat());
-}
-
 interface ResolvedLyricText {
   lyrics: string;
   tLyrics: string;
 }
 
+const SOURCE_LABELS: Record<LyricsCandidate["source"], string> = {
+  netease: "网易云",
+  qqmusic: "QQ 音乐",
+  kugou: "酷狗",
+};
+
+/** QQ 音乐歌词接口返回的文本可能带有 HTML 实体（如 &apos;），统一还原 */
+export function decodeLyricEntities(text: string) {
+  return text
+    .replace(/&(?:apos|#39|#x27);/gi, "'")
+    .replace(/&(?:quot|#34|#x22);/gi, '"')
+    .replace(/&(?:lt|#60|#x3c);/gi, "<")
+    .replace(/&(?:gt|#62|#x3e);/gi, ">")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&(?:amp|#38|#x26);/gi, "&");
+}
+
 async function resolveCandidateLyrics(candidate: LyricsCandidate): Promise<ResolvedLyricText | null> {
-  if (candidate.source === "lrclib") {
-    const lyrics = candidate.lyrics?.trim();
-
-    return lyrics ? { lyrics, tLyrics: candidate.tLyrics?.trim() || "" } : null;
-  }
-
   try {
-    const res = await window.electron.getNeteaseLyrics({ id: candidate.id });
-    const lyrics = res?.lrc?.lyric?.trim() || res?.klyric?.lyric?.trim() || "";
-    if (!lyrics) return null;
+    if (candidate.source === "netease") {
+      const res = await window.electron.getNeteaseLyrics({ id: Number(candidate.id) });
+      const lyrics = res?.lrc?.lyric?.trim() || res?.klyric?.lyric?.trim() || "";
+      if (!lyrics) return null;
 
-    return { lyrics, tLyrics: res?.tlyric?.lyric?.trim() || "" };
+      return { lyrics, tLyrics: res?.tlyric?.lyric?.trim() || "" };
+    }
+
+    if (candidate.source === "qqmusic") {
+      const res = await window.electron.getQQMusicLyrics({ mid: String(candidate.id) });
+      const lyrics = decodeLyricEntities(res?.lyric?.trim() || "");
+      if (!lyrics) return null;
+
+      return { lyrics, tLyrics: decodeLyricEntities(res?.trans?.trim() || "") };
+    }
+
+    const res = await window.electron.getKugouLyrics({
+      duration: candidate.duration,
+      hash: String(candidate.id),
+      keyword: candidate.name,
+    });
+    const lyrics = res?.lyric?.trim() || "";
+
+    return lyrics ? { lyrics, tLyrics: "" } : null;
   } catch (error) {
-    console.warn("[lyrics] 获取网易云歌词失败：", candidate.name, error);
+    console.warn(`[lyrics] 获取${SOURCE_LABELS[candidate.source]}歌词失败：`, candidate.name, error);
 
     return null;
   }
@@ -521,7 +600,8 @@ async function resolveCandidateLyrics(candidate: LyricsCandidate): Promise<Resol
 
 /** 拉歌词缓存的 key：与 dedupeCandidates 保持同一套身份，避免重复请求 */
 function getResolveCacheKey(candidate: LyricsCandidate) {
-  if (candidate.id > 0) return `${candidate.source}:${candidate.id}`;
+  const hasId = typeof candidate.id === "string" ? Boolean(candidate.id) : candidate.id > 0;
+  if (hasId) return `${candidate.source}:${candidate.id}`;
 
   return `${candidate.source}:${candidate.name}:${candidate.artists.join("/")}:${candidate.duration ?? ""}`;
 }
@@ -558,10 +638,11 @@ interface PickedLyrics {
 }
 
 /**
- * 低置信兜底最多尝试的候选数：每个候选都要拉一次歌词，
- * 3 个足够覆盖「最高置信那首没有歌词」的情况，又不至于把请求拖长。
+ * 低置信兜底最多尝试的候选数：每个候选都要拉一次歌词。
+ * 合并网易云、QQ 音乐、酷狗后候选池变大，多平台候选可能排在正确候选前面，
+ * 多试几个候选可以覆盖到后面平台的候选，又不至于把请求拖得过长。
  */
-const FALLBACK_ATTEMPTS = 3;
+const FALLBACK_ATTEMPTS = 5;
 
 /** 署名行：网易云的纯音乐条目常返回「作词/作曲/编曲」+「纯音乐，请欣赏」 */
 const CREDIT_LINE_PATTERN =
@@ -752,22 +833,31 @@ async function translateTitleForFallback(hints: LyricsMatchHints, candidates: Ly
   }
 }
 
-/**
- * 将原始 LRC 文本写入 LyricsCache（与手动搜索采用同一缓存结构）。
- *
- * 空字符串不覆盖已有内容：某次抓取时翻译可能恰好拿不到（LrcLib 没有翻译、
- * 网易云偶发返回空 tlyric），如果把它写进缓存，之后每次播放都命中这份空翻译，
- * 就再也不会重新拉取了。
- */
-async function cacheLyrics(bvid: string, cid: string, lyrics: string, tLyrics?: string) {
+/** 将一首歌的歌词、翻译和来源身份原子地合并进缓存，避免来源标记落后于正文。 */
+async function cacheLyrics(
+  bvid: string,
+  cid: string,
+  lyrics: string,
+  tLyrics: string,
+  source?: MusicLyrics["externalSource"],
+  externalBindingKey?: string,
+) {
   try {
-    const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-    const key = `${bvid}-${cid}`;
-    const prev = store?.[key] || {};
-    const nextTLyrics = tLyrics?.trim() ? tLyrics : (prev.tLyrics ?? "");
-    await window.electron.setStore(StoreNameMap.LyricsCache, {
-      ...(store || {}),
-      [key]: { ...prev, lyrics, tLyrics: nextTLyrics },
+    await updateLyricsCacheEntry(bvid, cid, previous => {
+      // 用户手动选择的版本比后台自动匹配更可信，自动刷新不得覆盖。
+      if (previous?.externalSource === "user" && source !== "user") return previous;
+      const sameLyricIdentity =
+        previous?.lyrics === lyrics &&
+        previous?.externalSource === source &&
+        previous?.externalBindingKey === externalBindingKey;
+      return {
+        ...previous,
+        lyrics,
+        // 仅在歌词和来源身份均未变化时保留已有翻译；新来源绝不继承旧翻译。
+        tLyrics: tLyrics.trim() ? tLyrics : sameLyricIdentity ? (previous?.tLyrics ?? "") : "",
+        externalSource: source,
+        externalBindingKey,
+      };
     });
   } catch {
     // 缓存失败不阻塞
@@ -782,7 +872,7 @@ async function cacheLyrics(bvid: string, cid: string, lyrics: string, tLyrics?: 
  */
 async function finalizeLyrics(
   picked: PickedLyrics | null,
-  cacheKey: { bvid?: string; cid?: string },
+  cacheKey: { bvid?: string; cid?: string; externalBindingKey?: string },
   options: { cache?: boolean; translate?: boolean } = {},
 ): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
   if (!picked) return null;
@@ -791,7 +881,14 @@ async function finalizeLyrics(
   if (!tLyrics.length && options.translate !== false) tLyrics = await translateLyricLines(picked.parsed);
 
   if (options.cache !== false && cacheKey.bvid && cacheKey.cid) {
-    await cacheLyrics(cacheKey.bvid, cacheKey.cid, picked.lyrics.lyrics, serializeLrcToText(tLyrics));
+    await cacheLyrics(
+      cacheKey.bvid,
+      cacheKey.cid,
+      picked.lyrics.lyrics,
+      serializeLrcToText(tLyrics),
+      picked.candidate.source,
+      cacheKey.externalBindingKey,
+    );
   }
 
   return { lyrics: picked.parsed, tLyrics };
@@ -848,7 +945,7 @@ export async function getLyricsByBili(params: WebPlayerParams) {
 /**
  * 自动搜索歌词的 fallback 链：
  * 1. B 站 CC 字幕
- * 2. 原始完整歌名（网易云 → LrcLib）
+ * 2. 原始完整歌名（网易云 / QQ 音乐 / 酷狗）
  * 3. 兜底 query（括号内歌名 / 主标题 / 去括号标题 / 主标题+歌手）
  *
  * 音乐平台候选先按歌名相似度 ≥ 0.8 过滤，取 Top5 后再按目标时长差选择；
@@ -867,13 +964,17 @@ export interface GetLyricsAutoOptions {
   keyword: string;
   /** 传给 B 站播放器接口的参数；其中 params.cid 是 number。本地歌曲无 B 站身份，传空即可跳过 B 站字幕源 */
   params?: WebPlayerParams;
+  /** 外部歌单绑定原平台歌词时跳过 B 站字幕优先，先按原平台歌曲信息搜索 */
+  skipBili?: boolean;
+  /** 外部原曲绑定身份，防止自动搜索结果误命中别的绑定缓存 */
+  externalBindingKey?: string;
 }
 
 /**
- * 单个阶段的搜索与挑选：先网易云，选不出再补 LrcLib 一起合并比较。
- * 返回 null 表示该阶段没有可用歌词。
+ * 单个阶段的搜索与挑选：并行搜网易云、QQ 音乐、酷狗并合并比较。
+ * 返回 null 表示该阶段没有可用歌词，候选会进入低置信兜底池。
  *
- * `resolveCache` 在同一首歌被多次挑选时复用已拉到的歌词，避免重复请求网易云。
+ * `resolveCache` 在同一首歌被多次挑选时复用已拉到的歌词，避免重复请求音乐平台。
  */
 async function searchAndPickStage(
   stageQueries: SearchQuery[],
@@ -884,27 +985,30 @@ async function searchAndPickStage(
   fallbackPool?: LyricsCandidate[],
   placeholders?: PickedLyrics[],
 ): Promise<PickedLyrics | null> {
-  const neteaseCandidates = await searchNeteaseCandidates(stageQueries);
-  const neteasePick = await pickFromStage(
-    neteaseCandidates,
+  const [neteaseCandidates, qqMusicCandidates, kugouCandidates] = await Promise.all([
+    searchNeteaseCandidates(stageQueries),
+    searchQQMusicCandidates(stageQueries),
+    searchKugouCandidates(stageQueries),
+  ]);
+  const platformCandidates = dedupeCandidates([...neteaseCandidates, ...qqMusicCandidates, ...kugouCandidates]);
+  const platformPick = await pickFromStage(
+    platformCandidates,
     hints,
-    `${label}-网易云`,
+    `${label}-音乐平台`,
     isStageOriginal,
     resolveCache,
     placeholders,
   );
-  if (neteasePick) return neteasePick;
+  if (platformPick) return platformPick;
 
-  const lrclibCandidates = await searchLrclibCandidates(stageQueries);
-  const merged = dedupeCandidates([...neteaseCandidates, ...lrclibCandidates]);
-  fallbackPool?.push(...merged);
+  fallbackPool?.push(...platformCandidates);
 
-  return pickFromStage(merged, hints, `${label}-合并`, isStageOriginal, resolveCache, placeholders);
+  return null;
 }
 
 /**
  * 该阶段的命中是否足够强，可以直接返回、不再比较后续阶段：
- * 歌名完全命中且歌手对得上；候选没有歌手信息（部分 LrcLib / 测试数据）时
+ * 歌名完全命中且歌手对得上；候选没有歌手信息（测试数据）时
  * 沿用「歌名完全命中即采用」的旧行为。版本标签也必须一致。
  */
 function isConfidentPick(picked: PickedLyrics) {
@@ -924,10 +1028,11 @@ export async function getLyricsAuto({
   cid,
   duration,
   artist,
+  skipBili,
+  externalBindingKey,
 }: GetLyricsAutoOptions): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
   const title = keyword?.trim();
   if (!title) return null;
-
   const hints: LyricsMatchHints = { artist, duration, title };
   const queries = buildSearchQueries(title, artist);
 
@@ -951,14 +1056,15 @@ export async function getLyricsAuto({
 
   // B 站字幕接口慢（要先拿播放信息再下载字幕），提前发出去；
   // 同时立刻启动第一阶段的平台搜索，两者真正并行，谁快都不会互相阻塞。
-  // 本地歌曲没有 B 站身份，没有 params 就直接跳过字幕源。
-  const biliPromise = params?.cid
-    ? getLyricsByBili(params).catch(error => {
-        console.warn("[lyrics] B 站字幕获取失败，尝试音乐平台兜底", error);
+  // 本地歌曲没有 B 站身份、外部歌单绑定原平台歌词时都跳过 B 站字幕源。
+  const biliPromise =
+    !skipBili && params?.cid
+      ? getLyricsByBili(params).catch(error => {
+          console.warn("[lyrics] B 站字幕获取失败，尝试音乐平台兜底", error);
 
-        return null;
-      })
-    : Promise.resolve(null);
+          return null;
+        })
+      : Promise.resolve(null);
 
   const resolveCache = new Map<string, ResolvedLyricText | null>();
   // 各阶段搜到的全部候选：正常流程都没选出结果时，从这里按置信度取最高的兜底
@@ -1016,7 +1122,7 @@ export async function getLyricsAuto({
 
   const stage1Pick = await stage1Promise;
   considerPick(stage1Pick);
-  if (bestPick && isConfidentPick(bestPick)) return finalizeLyrics(bestPick, { bvid, cid });
+  if (bestPick && isConfidentPick(bestPick)) return finalizeLyrics(bestPick, { bvid, cid, externalBindingKey });
 
   // 3. 第 2~4 阶段：按顺序回退。
   for (let stage = 2; stage <= 4; stage += 1) {
@@ -1033,17 +1139,17 @@ export async function getLyricsAuto({
       placeholders,
     );
     considerPick(picked);
-    if (bestPick && isConfidentPick(bestPick)) return finalizeLyrics(bestPick, { bvid, cid });
+    if (bestPick && isConfidentPick(bestPick)) return finalizeLyrics(bestPick, { bvid, cid, externalBindingKey });
   }
 
-  if (bestPick) return finalizeLyrics(bestPick, { bvid, cid });
+  if (bestPick) return finalizeLyrics(bestPick, { bvid, cid, externalBindingKey });
 
   // 4. 所有阶段都没有合格候选：先从全部候选里按置信度取最高的，不再直接判定无歌词。
   // 跨语言标题（英文标题 vs 平台日文原名 + 中文译名）先翻译标题再比对候选别名。
   const translatedTitles = await translateTitleForFallback(hints, fallbackPool);
   const fallbackHints = translatedTitles.length ? { ...hints, translatedTitles } : hints;
   const fallbackPick = await pickFromFallbackPool(fallbackPool, fallbackHints, resolveCache);
-  if (fallbackPick) return finalizeLyrics(fallbackPick, { bvid, cid }, { cache: false });
+  if (fallbackPick) return finalizeLyrics(fallbackPick, { bvid, cid, externalBindingKey }, { cache: false });
 
   // 5. 所有歌词源都只有署名/纯音乐占位：取置信度最高的一份展示（仍能看到作者等信息），不写缓存、不做机翻
   const placeholderPick = pickPlaceholderPick(placeholders);
@@ -1062,6 +1168,107 @@ export async function getLyricsAuto({
   }
 
   console.info("[lyrics] 所有歌词源均未命中：", title);
+
+  return null;
+}
+
+/** 按原平台歌曲 ID 直接拉取歌词（网易云 id / QQ mid / 酷狗 hash） */
+async function resolveExactBoundLyrics(binding: ExternalPlaylistLyricBinding): Promise<ResolvedLyricText | null> {
+  if (!binding.sourceId || binding.source === "manual") return null;
+
+  try {
+    if (binding.source === "netease") {
+      const id = Number(binding.sourceId);
+      if (!Number.isFinite(id)) return null;
+      const res = await window.electron.getNeteaseLyrics({ id });
+      const lyrics = res?.lrc?.lyric?.trim() || res?.klyric?.lyric?.trim() || "";
+      if (!lyrics) return null;
+      return { lyrics, tLyrics: res?.tlyric?.lyric?.trim() || "" };
+    }
+
+    if (binding.source === "qqmusic") {
+      const res = await window.electron.getQQMusicLyrics({ mid: binding.sourceId });
+      const lyrics = decodeLyricEntities(res?.lyric?.trim() || "");
+      if (!lyrics) return null;
+      return { lyrics, tLyrics: decodeLyricEntities(res?.trans?.trim() || "") };
+    }
+
+    const res = await window.electron.getKugouLyrics({
+      duration: binding.duration,
+      hash: binding.sourceId,
+      keyword: binding.title,
+    });
+    const lyrics = res?.lyric?.trim() || "";
+    return lyrics ? { lyrics, tLyrics: "" } : null;
+  } catch (error) {
+    console.warn("[lyrics] 获取外部歌单绑定歌词失败：", binding.title, error);
+    return null;
+  }
+}
+
+/**
+ * 外部歌单绑定歌曲的歌词入口：
+ * 1. 有原平台歌曲 ID 时直接拉原平台歌词（最精确）；
+ * 2. 没有 ID 或直接拉取失败时，用原歌名/歌手搜索音乐平台歌词，并跳过 B 站字幕优先；
+ * 3. 音乐平台都没有时再用 B 站字幕兜底。
+ */
+export async function getExternalPlaylistBoundLyrics({
+  binding,
+  ...options
+}: GetLyricsAutoOptions & {
+  binding: ExternalPlaylistLyricBinding;
+}): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
+  const externalBindingKey = getLyricBindingKey(binding);
+  const exact = await resolveExactBoundLyrics(binding);
+  if (exact) {
+    const lyrics = parseLrcToLines(exact.lyrics);
+    if (lyrics.length) {
+      let tLyrics = parseLrcToLines(exact.tLyrics);
+      if (!tLyrics.length) tLyrics = await translateLyricLines(lyrics);
+      if (options.bvid && options.cid) {
+        await cacheLyrics(
+          options.bvid,
+          options.cid,
+          exact.lyrics,
+          serializeLrcToText(tLyrics),
+          binding.source,
+          externalBindingKey,
+        );
+      }
+      return { lyrics, tLyrics };
+    }
+  }
+
+  const searched = await getLyricsAuto({
+    ...options,
+    artist: binding.artist || undefined,
+    duration: binding.duration ?? options.duration,
+    // 主搜索词保持原歌名 binding.title（翻译名已在候选评分内作为补充写法参与），避免原语言候选歌名失配
+    keyword: binding.title || options.keyword,
+    skipBili: true,
+    externalBindingKey,
+  });
+  if (searched?.lyrics.length) return searched;
+
+  try {
+    const biliLyrics = options.params ? await getLyricsByBili(options.params) : null;
+    if (biliLyrics?.length) {
+      const tLyrics = await translateLyricLines(biliLyrics);
+      if (options.bvid && options.cid) {
+        await cacheLyrics(
+          options.bvid,
+          options.cid,
+          serializeLrcToText(biliLyrics),
+          serializeLrcToText(tLyrics),
+          "bilibili",
+          externalBindingKey,
+        );
+      }
+      return { lyrics: biliLyrics, tLyrics };
+    }
+  } catch (error) {
+    console.warn("[lyrics] 外部歌单歌曲 B 站字幕兜底失败：", error);
+  }
 
   return null;
 }

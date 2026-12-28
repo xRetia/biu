@@ -8,7 +8,10 @@ import { debounce } from "es-toolkit";
 import type { WebPlayerParams } from "@/service/web-player";
 
 import { postDesktopLyricsOffset } from "@/common/utils/desktop-lyrics";
+import { canReuseCachedLyrics, getLyricBindingKey } from "@/common/utils/lyrics-binding";
+import { readLyricsCacheEntry, updateLyricsCacheEntry } from "@/common/utils/lyrics-cache";
 import { postLyricsOffset } from "@/common/utils/mini-player";
+import { useExternalPlaylistImportStore } from "@/store/external-playlist-import";
 import { usePlayList } from "@/store/play-list";
 import { usePlayProgress } from "@/store/play-progress";
 import { useSettings } from "@/store/settings";
@@ -17,7 +20,7 @@ import { StoreNameMap } from "@shared/store";
 import IconButton from "../icon-button";
 import LyricsSearchModal from "../lyrics-search-modal";
 import FontSizeControl from "./font-size-control";
-import { getLyricsAuto } from "./get-lyrics";
+import { getLyricsAuto, getExternalPlaylistBoundLyrics } from "./get-lyrics";
 import { isJapaneseLyrics } from "./kana";
 import { fileUrlToPath, resolveLocalLyrics, songLyricsCacheKey } from "./local-lyrics";
 import OffsetControl from "./offset-control";
@@ -29,6 +32,14 @@ type LyricLine = {
 };
 
 type PlayItem = ReturnType<ReturnType<typeof usePlayList.getState>["getPlayItem"]>;
+
+/** 当前歌曲是否有可写的歌词缓存：本地歌曲走 local-<id>，在线歌曲需要合法的 bvid + 数字 cid */
+const hasLyricsCacheTarget = (playItem: PlayItem) => {
+  if (!songLyricsCacheKey(playItem)) return false;
+  if (playItem?.source === "local") return true;
+  const cid = playItem?.cid ? Number(playItem.cid) : undefined;
+  return cid !== undefined && !Number.isNaN(cid);
+};
 
 const activeTextBase = "text-white drop-shadow-[0_4px_24px_rgba(0,0,0,0.35)]";
 
@@ -70,6 +81,12 @@ const Lyrics = ({
    * 加了这个 selector，`cid` 一到 key 就从 "" 变成 "bvid-cid"，抓取 effect 随之重跑。
    */
   const lyricsKey = usePlayList(s => songLyricsCacheKey(s.getPlayItem()));
+  const currentBvid = usePlayList(s => s.getPlayItem()?.bvid);
+  /** 当前歌曲若来自外部歌单导入，监听其原平台歌词绑定；绑定在后台补全完成后到达时要重新抓取 */
+  const externalLyricBindingKey = useExternalPlaylistImportStore(s => {
+    const binding = currentBvid ? s.bindings[currentBvid] : undefined;
+    return binding ? getLyricBindingKey(binding) : "";
+  });
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
   const [translatedLyrics, setTranslatedLyrics] = useState<LyricLine[]>([]);
   const [offset, setOffset] = useState<number>(DEFAULT_OFFSET);
@@ -207,17 +224,6 @@ const Lyrics = ({
     return result.toSorted((a, b) => a.time - b.time);
   }, []);
 
-  const tryLoadCachedLyrics = useCallback(async () => {
-    const playItem = usePlayList.getState().getPlayItem();
-    if (!playItem?.bvid || !playItem?.cid) return null;
-
-    const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-    if (!store || typeof store !== "object") return null;
-
-    return store[`${playItem.bvid}-${playItem.cid}`] ?? null;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playId]);
-
   useEffect(() => {
     let canceled = false;
     // 切歌瞬间先清空上一首的歌词：歌词抓取要 100ms~2s（缓存命中除外），
@@ -239,6 +245,7 @@ const Lyrics = ({
         lyricsAttemptRef.current = attempt;
         try {
           const store = await window.electron.getStore(StoreNameMap.LyricsCache);
+          if (canceled) return;
           const cached = store?.[songKey];
           if (cached) {
             setOffset(typeof cached.offset === "number" ? cached.offset : DEFAULT_OFFSET);
@@ -289,12 +296,20 @@ const Lyrics = ({
       lyricsAttemptRef.current = attempt;
 
       try {
-        const cached = await tryLoadCachedLyrics();
+        const binding = playItem.bvid ? useExternalPlaylistImportStore.getState().bindings[playItem.bvid] : undefined;
+        const rawCached = playItem.bvid ? await readLyricsCacheEntry(playItem.bvid, String(playItem.cid)) : undefined;
+        const cached = canReuseCachedLyrics(rawCached, binding ? getLyricBindingKey(binding) : undefined)
+          ? rawCached
+          : null;
         if (canceled) return;
 
+        // 偏移与字号是用户对这首 B 站视频的显示设置：即使歌词来源变化需要重抓，也沿用这些设置。
+        if (rawCached) {
+          setOffset(typeof rawCached.offset === "number" ? rawCached.offset : DEFAULT_OFFSET);
+          setFontSize(typeof rawCached.fontSize === "number" ? rawCached.fontSize : DEFAULT_FONT_SIZE);
+        }
+
         if (cached) {
-          setOffset(typeof cached.offset === "number" ? cached.offset : DEFAULT_OFFSET);
-          setFontSize(typeof cached.fontSize === "number" ? cached.fontSize : DEFAULT_FONT_SIZE);
           const hasLyrics = Boolean(cached.lyrics);
           const hasTranslated = Boolean(cached.tLyrics);
           if (hasLyrics || hasTranslated) {
@@ -314,15 +329,25 @@ const Lyrics = ({
           params.aid = aidAsNumber;
         }
 
-        const keyword = playItem.pageTitle || playItem.title;
-        const result = await getLyricsAuto({
-          params,
-          keyword,
-          bvid: playItem.bvid,
-          cid: playItem.cid,
-          duration: playItem.duration,
-          artist: playItem.ownerName,
-        });
+        const keyword = binding?.title || playItem.pageTitle || playItem.title;
+        const result = binding
+          ? await getExternalPlaylistBoundLyrics({
+              binding,
+              params,
+              keyword,
+              bvid: playItem.bvid,
+              cid: playItem.cid,
+              duration: binding.duration ?? playItem.duration,
+              artist: binding.artist || playItem.ownerName,
+            })
+          : await getLyricsAuto({
+              params,
+              keyword,
+              bvid: playItem.bvid,
+              cid: playItem.cid,
+              duration: playItem.duration,
+              artist: playItem.ownerName,
+            });
 
         if (canceled) return;
 
@@ -352,7 +377,7 @@ const Lyrics = ({
     return () => {
       canceled = true;
     };
-  }, [parseLrc, playId, lyricsKey, tryLoadCachedLyrics, reloadToken]);
+  }, [parseLrc, playId, lyricsKey, reloadToken, externalLyricBindingKey]);
 
   /**
    * 回到前台时检查当前这首歌的歌词抓取账本：
@@ -422,19 +447,27 @@ const Lyrics = ({
     () =>
       debounce(async (playItem: PlayItem, nextOffset?: number, nextFontSize?: number) => {
         try {
-          const key = songLyricsCacheKey(playItem);
-          if (!key) return;
-          const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-          const prev = store?.[key] || {};
-
-          await window.electron.setStore(StoreNameMap.LyricsCache, {
-            ...(store || {}),
-            [key]: {
-              ...prev,
-              offset: nextOffset ?? 0,
-              fontSize: nextFontSize ?? 0,
-            },
-          });
+          if (playItem?.source === "local") {
+            const key = songLyricsCacheKey(playItem);
+            if (!key) return;
+            const store = await window.electron.getStore(StoreNameMap.LyricsCache);
+            const prev = store?.[key] || {};
+            await window.electron.setStore(StoreNameMap.LyricsCache, {
+              ...(store || {}),
+              [key]: {
+                ...prev,
+                offset: nextOffset ?? 0,
+                fontSize: nextFontSize ?? 0,
+              },
+            });
+            return;
+          }
+          if (!playItem?.bvid || !playItem?.cid) return;
+          await updateLyricsCacheEntry(playItem.bvid, String(playItem.cid), previous => ({
+            ...previous,
+            offset: nextOffset ?? 0,
+            fontSize: nextFontSize ?? 0,
+          }));
         } catch {
           addToast({ color: "danger", title: "保存失败" });
         }
@@ -447,8 +480,7 @@ const Lyrics = ({
       setOffset(next);
 
       const playItem = usePlayList.getState().getPlayItem();
-      const cid = playItem?.cid ? Number(playItem.cid) : undefined;
-      if (!playItem?.bvid || cid === undefined || Number.isNaN(cid)) return;
+      if (!hasLyricsCacheTarget(playItem)) return;
 
       // 实时同步偏移给小窗模式与桌面歌词（无对应窗口时静默忽略）
       postLyricsOffset(next);
@@ -464,8 +496,7 @@ const Lyrics = ({
       setFontSize(next);
 
       const playItem = usePlayList.getState().getPlayItem();
-      const cid = playItem?.cid ? Number(playItem.cid) : undefined;
-      if (!playItem?.bvid || cid === undefined || Number.isNaN(cid)) return;
+      if (!hasLyricsCacheTarget(playItem)) return;
 
       persistLyricsCache(playItem, offset, next);
     },

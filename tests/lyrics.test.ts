@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
-import { getBiliMusicRatio, getLyricsAuto, getLyricsByBili, parseLrcToLines } from "@/components/lyrics/get-lyrics";
+import {
+  decodeLyricEntities,
+  getBiliMusicRatio,
+  getExternalPlaylistBoundLyrics,
+  getLyricsAuto,
+  getLyricsByBili,
+  parseLrcToLines,
+} from "@/components/lyrics/get-lyrics";
 import {
   buildSearchQueries,
   dedupeCandidates,
@@ -23,10 +30,13 @@ vi.mock("@/service/ai-lyrics", () => ({
 }));
 
 const electronMock = {
+  getKugouLyrics: vi.fn(),
   getNeteaseLyrics: vi.fn(),
+  getQQMusicLyrics: vi.fn(),
   getStore: vi.fn(),
-  searchLrclibLyrics: vi.fn(),
+  searchKugouSongs: vi.fn(),
   searchNeteaseSongs: vi.fn(),
+  searchQQMusicSongs: vi.fn(),
   setStore: vi.fn(),
   translateLyrics: vi.fn(),
 };
@@ -47,10 +57,13 @@ function candidate(partial: Partial<LyricsCandidate> & Pick<LyricsCandidate, "id
 beforeEach(() => {
   (globalThis as any).window.electron = electronMock;
   vi.mocked(getWebPlayerInfo).mockResolvedValue({ data: { subtitle: { subtitles: [] } } } as any);
+  electronMock.getKugouLyrics.mockResolvedValue({});
   electronMock.getNeteaseLyrics.mockResolvedValue({ lrc: { lyric: LRC } });
+  electronMock.getQQMusicLyrics.mockResolvedValue({});
   electronMock.getStore.mockResolvedValue({});
-  electronMock.searchLrclibLyrics.mockResolvedValue([]);
+  electronMock.searchKugouSongs.mockResolvedValue({ data: { lists: [] } });
   electronMock.searchNeteaseSongs.mockResolvedValue({ result: { songs: [] } });
+  electronMock.searchQQMusicSongs.mockResolvedValue({ data: { song: { list: [] } } });
   electronMock.setStore.mockResolvedValue(undefined);
   electronMock.translateLyrics.mockResolvedValue([]);
 });
@@ -662,6 +675,16 @@ describe("候选排序与时长选择", () => {
     expect(scored[0]?.nameSimilarity).toBe(1);
   });
 
+  test("日文新字体「姫」与简体「姬」互相命中", () => {
+    const scored = rankCandidates([candidate({ id: 1, name: "歌姫失格", duration: 301 })], {
+      duration: 301,
+      title: "歌姬失格",
+    });
+
+    expect(scored).toHaveLength(1);
+    expect(scored[0].nameSimilarity).toBe(1);
+  });
+
   test("长标题用首段歌名参与匹配", () => {
     const scored = rankCandidates([candidate({ id: 1, name: "千本桜", duration: 252.5 })], {
       title: "【𝟰𝗞𝟲𝟬𝗛𝗶𝗥𝗲𝘀】千本樱 初音ミク 中日双语附罗马音 黒うさP 初音未来 20110917",
@@ -722,6 +745,14 @@ describe("候选排序与时长选择", () => {
     );
 
     expect(scored.map(item => item.candidate.id)).toEqual([2]);
+  });
+
+  test("低置信兜底优先尝试歌手匹配的候选", () => {
+    const wrong = candidate({ artists: ["别人"], duration: 200, id: 1, name: "Test Song" });
+    const right = candidate({ artists: ["Singer"], duration: 200, id: 2, name: "Test Song Extended" });
+    const ranked = rankFallbackCandidates([wrong, right], { artist: "Singer", duration: 200, title: "Test Song" });
+
+    expect(ranked.map(item => item.candidate.id)).toEqual([2, 1]);
   });
 
   test("翻唱 / 中文填词版本不会被选为原曲歌词", () => {
@@ -1089,6 +1120,44 @@ describe("候选排序与时长选择", () => {
     expect(ordered.map(item => item.candidate.id)).toEqual([]);
   });
 
+  test("同名但时差很大的候选不挤占正确候选的名额", () => {
+    // 多平台合并后同名候选变多，Top5 若按命中次数截断，时差很大的同名候选
+    // 会把时差匹配的原曲挤出正常选择；时长先收敛再截断应选到正确候选。
+    const sameNameMany = Array.from({ length: 4 }, (_, index) =>
+      candidate({ id: index + 1, name: "歌姬失格", duration: 400 - index * 10 }),
+    );
+    const good = candidate({ id: 5, name: "歌姬失格", duration: 301 });
+    const scored = rankCandidates([...sameNameMany, good], { duration: 301, title: "歌姬失格" });
+    const ordered = orderCandidates(scored, 301);
+
+    expect(ordered[0].candidate.id).toBe(5);
+  });
+
+  test("歌名部分匹配且歌手对不上时不接受大时差", () => {
+    const hints = {
+      artist: "sasaki__official",
+      duration: 136,
+      title: "【官方投稿】0好感度〈Full ver.〉/重音テト",
+    };
+    const wrong = candidate({ artists: ["别人"], duration: 121, id: 1, name: "好感度 (I need you)" });
+    const scored = rankCandidates([wrong], hints);
+
+    expect(scored).toHaveLength(1);
+    expect(scored[0].artistMatch).toBe(false);
+    expect(scored[0].nameSimilarity).toBeLessThan(1);
+    expect(orderCandidates(scored, 136)).toEqual([]);
+  });
+
+  test("多平台候选很多时，正常选择最多尝试 10 个候选", () => {
+    const candidates = Array.from({ length: 30 }, (_, index) =>
+      candidate({ id: index + 1, name: "歌姬失格", duration: 301 + (index % 5) }),
+    );
+    const scored = rankCandidates(candidates, { duration: 301, title: "歌姬失格" });
+    const ordered = orderCandidates(scored, 301);
+
+    expect(ordered.length).toBeLessThanOrEqual(10);
+  });
+
   test("歌名勉强过线时不因时长兜底而放宽", () => {
     // Happy 只有 0.843 相似度，时长差 94 秒，必须继续拒绝
     const scored = rankCandidates([candidate({ id: 1, name: "Happy", duration: 75.6 })], {
@@ -1100,37 +1169,47 @@ describe("候选排序与时长选择", () => {
     expect(scored).toHaveLength(0);
   });
 
-  test("LrcLib 缺少 id 时按歌名/歌手/时长去重，不误合并", () => {
+  test("候选缺少稳定 id 时按歌名/歌手/时长去重，不误合并", () => {
     const first = candidate({
       artists: ["ピノキオピー"],
       duration: 301,
-      id: 0,
+      id: "",
       name: "歌姬失格",
-      source: "lrclib",
+      source: "kugou",
     });
     const another = candidate({
       artists: ["ピノキオピー"],
       duration: 301,
-      id: 0,
+      id: "",
       name: "别的歌",
-      source: "lrclib",
+      source: "kugou",
     });
     const duplicate = candidate({
       artists: ["ピノキオピー"],
       duration: 301,
-      id: 0,
+      id: "",
       name: "歌姬失格",
-      source: "lrclib",
+      source: "kugou",
     });
     const differentDuration = candidate({
       artists: ["ピノキオピー"],
       duration: 280,
-      id: 0,
+      id: "",
       name: "歌姬失格",
-      source: "lrclib",
+      source: "kugou",
     });
 
     expect(dedupeCandidates([first, another, duplicate, differentDuration])).toHaveLength(3);
+  });
+
+  test("QQ 音乐 mid 与酷狗 hash 作为候选稳定标识去重", () => {
+    const qqMusic = candidate({ id: "QQMID123", name: "歌姬失格", source: "qqmusic" });
+    const qqMusicDuplicate = candidate({ id: "QQMID123", name: "歌姬失格", source: "qqmusic" });
+    const kugou = candidate({ id: "KUGOUHASH", name: "歌姬失格", source: "kugou" });
+    const deduped = dedupeCandidates([qqMusic, qqMusicDuplicate, kugou]);
+
+    expect(deduped).toHaveLength(2);
+    expect(deduped.find(item => item.source === "qqmusic")?.hitCount).toBe(2);
   });
 
   test("重复候选累计命中次数，命中多的候选排序更靠前", () => {
@@ -1394,7 +1473,6 @@ describe("getLyricsAuto 搜索流程", () => {
       limit: 20,
       offset: 0,
     });
-    expect(electronMock.searchLrclibLyrics).not.toHaveBeenCalled();
     expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
   });
 
@@ -1574,22 +1652,6 @@ describe("getLyricsAuto 搜索流程", () => {
     expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
   });
 
-  test("网易云 q0 无结果时使用 LrcLib q0", async () => {
-    electronMock.searchLrclibLyrics.mockResolvedValue([
-      { artistName: "ピノキオピー", duration: 301, id: 9, syncedLyrics: LRC, trackName: "歌姬失格" },
-    ]);
-
-    const result = await getLyricsAuto({
-      params: { cid: 1 },
-      keyword: "歌姬失格",
-      bvid: "BV1",
-      cid: "1",
-      duration: 301,
-    });
-
-    expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
-  });
-
   test("前面阶段都无结果时，第四阶段用 “/” 分隔符左边单独搜索", async () => {
     const title = "オーソドキシー / 無來【本家投稿】";
 
@@ -1644,6 +1706,201 @@ describe("getLyricsAuto 搜索流程", () => {
     });
 
     expect(fetchedIds).toEqual([3]);
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+
+  test("网易云无结果时回退 QQ 音乐并获取歌词", async () => {
+    electronMock.searchQQMusicSongs.mockResolvedValue({
+      data: {
+        song: {
+          list: [
+            {
+              album: { name: "专辑" },
+              interval: 301,
+              mid: "QQMID123",
+              name: "歌姬失格",
+              singer: [{ name: "ピノキオピー" }],
+            },
+          ],
+        },
+      },
+    });
+    electronMock.getQQMusicLyrics.mockResolvedValue({ lyric: "[00:01.00]歌姬失格 &apos;test&apos;" });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+      artist: "ピノキオピー",
+    });
+
+    expect(electronMock.searchQQMusicSongs).toHaveBeenCalledWith({ keyword: "歌姬失格", limit: 20, page: 1 });
+    expect(electronMock.getQQMusicLyrics).toHaveBeenCalledWith({ mid: "QQMID123" });
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格 'test'" }]);
+  });
+
+  test("网易云候选拉不到歌词时继续尝试 QQ 音乐候选", async () => {
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: { songs: [{ id: 1, name: "歌姬失格", artists: [{ name: "ピノキオピー" }], duration: 301_000 }] },
+    });
+    electronMock.getNeteaseLyrics.mockResolvedValue({});
+    electronMock.searchQQMusicSongs.mockResolvedValue({
+      data: {
+        song: {
+          list: [{ interval: 301, mid: "QQMID456", name: "歌姬失格", singer: [{ name: "ピノキオピー" }] }],
+        },
+      },
+    });
+    electronMock.getQQMusicLyrics.mockResolvedValue({ lyric: LRC });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+      artist: "ピノキオピー",
+    });
+
+    expect(electronMock.getNeteaseLyrics).toHaveBeenCalledWith({ id: 1 });
+    expect(electronMock.getQQMusicLyrics).toHaveBeenCalledWith({ mid: "QQMID456" });
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+
+  test("网易云和 QQ 音乐无结果时回退酷狗并获取歌词", async () => {
+    electronMock.searchKugouSongs.mockResolvedValue({
+      data: {
+        lists: [
+          {
+            AlbumName: "专辑",
+            Duration: 301,
+            FileHash: "KUGOUHASH",
+            FileName: "某人 - 歌姬失格",
+            SingerName: "ピノキオピー",
+            SongName: "歌姬失格",
+          },
+        ],
+      },
+    });
+    electronMock.getKugouLyrics.mockResolvedValue({ lyric: LRC });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+      artist: "ピノキオピー",
+    });
+
+    expect(electronMock.searchKugouSongs).toHaveBeenCalledWith({ keyword: "歌姬失格", limit: 20, page: 1 });
+    expect(electronMock.getKugouLyrics).toHaveBeenCalledWith({
+      duration: 301,
+      hash: "KUGOUHASH",
+      keyword: "歌姬失格",
+    });
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+
+  test("QQ 音乐自带翻译时直接使用，不调用机器翻译", async () => {
+    electronMock.searchQQMusicSongs.mockResolvedValue({
+      data: {
+        song: {
+          list: [{ interval: 200, mid: "QQMID789", name: "Hello world", singer: [{ name: "Singer" }] }],
+        },
+      },
+    });
+    electronMock.getQQMusicLyrics.mockResolvedValue({
+      lyric: "[00:01.00]Hello world",
+      trans: "[00:01.00]官方翻译",
+    });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "Hello world",
+      bvid: "BV1",
+      cid: "1",
+      duration: 200,
+      artist: "Singer",
+    });
+
+    expect(electronMock.getQQMusicLyrics).toHaveBeenCalledWith({ mid: "QQMID789" });
+    expect(electronMock.translateLyrics).not.toHaveBeenCalled();
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "Hello world" }]);
+    expect(result?.tLyrics).toEqual([{ time: 1000, text: "官方翻译" }]);
+  });
+
+  test("decodeLyricEntities 还原十进制与十六进制实体，且不二次解码", () => {
+    expect(decodeLyricEntities("Don&apos;t &quot;test&quot; &#x27;a&#x27; &amp;lt; &lt;")).toBe(
+      "Don't \"test\" 'a' &lt; <",
+    );
+  });
+
+  test("QQ 音乐空歌名候选会被过滤，不进入歌词拉取", async () => {
+    electronMock.searchQQMusicSongs.mockResolvedValue({
+      data: {
+        song: {
+          list: [
+            { interval: 301, mid: "QQ_EMPTY", singer: [{ name: "ピノキオピー" }] },
+            { interval: 301, mid: "QQ_GOOD", name: "歌姬失格", singer: [{ name: "ピノキオピー" }], title: "歌姬失格" },
+          ],
+        },
+      },
+    });
+    electronMock.getQQMusicLyrics.mockResolvedValue({ lyric: LRC });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+      artist: "ピノキオピー",
+    });
+
+    expect(electronMock.getQQMusicLyrics).toHaveBeenCalledTimes(1);
+    expect(electronMock.getQQMusicLyrics).toHaveBeenCalledWith({ mid: "QQ_GOOD" });
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+
+  test("QQ 音乐候选使用完整 title，带 Cover 标记的版本被过滤", async () => {
+    electronMock.searchQQMusicSongs.mockResolvedValue({
+      data: {
+        song: {
+          list: [
+            {
+              interval: 301,
+              mid: "QQMID_COVER",
+              name: "歌姬失格",
+              singer: [{ name: "ピノキオピー" }],
+              title: "歌姬失格 (Cover)",
+            },
+            {
+              interval: 301,
+              mid: "QQMID_GOOD",
+              name: "歌姬失格",
+              singer: [{ name: "ピノキオピー" }],
+              title: "歌姬失格",
+            },
+          ],
+        },
+      },
+    });
+    electronMock.getQQMusicLyrics.mockResolvedValue({ lyric: LRC });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+      artist: "ピノキオピー",
+    });
+
+    expect(electronMock.getQQMusicLyrics).toHaveBeenCalledTimes(1);
+    expect(electronMock.getQQMusicLyrics).toHaveBeenCalledWith({ mid: "QQMID_GOOD" });
     expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
   });
 });
@@ -1704,6 +1961,81 @@ describe("低置信兜底", () => {
     // Alpha 相似度 1.0，Beta 只有部分重合，兜底应选 Alpha
     expect(fetchedIds).toEqual([1]);
     expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+
+  test("低置信兜底尝试更多候选，能覆盖排在后面的候选", async () => {
+    const fetchedIds: number[] = [];
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: {
+        songs: Array.from({ length: 5 }, (_, index) => ({
+          id: index + 1,
+          name: "歌姬失格",
+          artists: [{ name: "某人" }],
+          duration: (200 + (index + 1) * 10) * 1000,
+        })),
+      },
+    });
+    electronMock.getNeteaseLyrics.mockImplementation(async ({ id }: { id: number }) => {
+      fetchedIds.push(id);
+
+      return id === 5 ? { lrc: { lyric: LRC } } : {};
+    });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 200,
+    });
+
+    // 按时长差升序排，前 4 个候选拉不到歌词，第 5 个才有歌词
+    expect(fetchedIds).toEqual([1, 2, 3, 4, 5]);
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
+  });
+
+  test("歌手匹配的跨语言候选优先于部分匹配且歌手不匹配的近似候选", async () => {
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: {
+        songs: [
+          {
+            id: 1,
+            name: "0ハート (feat. 重音テト) [Full Ver.]",
+            artists: [{ name: "sasaki" }, { name: "重音テト" }],
+            duration: 135_600,
+          },
+        ],
+      },
+    });
+    electronMock.getNeteaseLyrics.mockResolvedValue({ lrc: { lyric: "[00:01.00]正しい歌詞" } });
+    electronMock.searchQQMusicSongs.mockResolvedValue({
+      data: {
+        song: {
+          list: [
+            {
+              interval: 121,
+              mid: "QQ_GOOD",
+              name: "好感度 (I need you)",
+              singer: [{ name: "别人" }],
+              title: "好感度 (I need you)",
+            },
+          ],
+        },
+      },
+    });
+    electronMock.getQQMusicLyrics.mockResolvedValue({ lyric: "[00:01.00]間違った歌詞" });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "【官方投稿】0好感度〈Full ver.〉/重音テト",
+      bvid: "BV1",
+      cid: "1",
+      duration: 136,
+      artist: "sasaki__official",
+    });
+
+    expect(electronMock.getQQMusicLyrics).not.toHaveBeenCalled();
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "正しい歌詞" }]);
   });
 
   test("低置信兜底结果不写入缓存，下次播放会重新搜索", async () => {
@@ -1838,5 +2170,106 @@ describe("机器翻译兜底", () => {
 
     expect(result?.lyrics).toEqual([{ time: 1000, text: "Hello world" }]);
     expect(result?.tLyrics).toEqual([]);
+  });
+});
+
+describe("外部歌单歌词绑定", () => {
+  test("有原平台 ID 时直接按 ID 拉取歌词，并写入带来源标记的缓存", async () => {
+    const store: Record<string, any> = {};
+    electronMock.getStore.mockImplementation(async () => store);
+    electronMock.setStore.mockImplementation(async (_name: string, value: Record<string, any>) => {
+      Object.assign(store, value);
+    });
+    electronMock.getNeteaseLyrics.mockResolvedValue({
+      lrc: { lyric: "[00:01.00]原平台歌词" },
+      tlyric: { lyric: "[00:01.00]官方翻译" },
+    });
+
+    const result = await getExternalPlaylistBoundLyrics({
+      binding: { source: "netease", sourceId: "123", title: "原曲", artist: "歌手", duration: 200 },
+      params: { cid: 1 },
+      keyword: "B 站标题",
+      bvid: "BV1",
+      cid: "1",
+    });
+
+    expect(electronMock.getNeteaseLyrics).toHaveBeenCalledWith({ id: 123 });
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "原平台歌词" }]);
+    expect(result?.tLyrics).toEqual([{ time: 1000, text: "官方翻译" }]);
+    expect(store["BV1-1"]?.externalSource).toBe("netease");
+    expect(store["BV1-1"]?.lyrics).toContain("原平台歌词");
+  });
+
+  test("没有原平台 ID 时按原歌名搜索，且不先取 B 站字幕", async () => {
+    vi.mocked(getWebPlayerInfo).mockClear();
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: { songs: [{ id: 9, name: "原曲", artists: [{ name: "歌手" }], duration: 200_000 }] },
+    });
+    electronMock.getNeteaseLyrics.mockResolvedValue({ lrc: { lyric: "[00:01.00]搜索到的歌词" } });
+
+    const result = await getExternalPlaylistBoundLyrics({
+      binding: { source: "qqmusic", title: "原曲", artist: "歌手", duration: 200 },
+      params: { cid: 2 },
+      keyword: "B 站标题",
+      bvid: "BV2",
+      cid: "2",
+    });
+
+    expect(result?.lyrics).toEqual([{ time: 1000, text: "搜索到的歌词" }]);
+    expect(getWebPlayerInfo).not.toHaveBeenCalled();
+  });
+
+  test("B 站字幕兜底同样返回机器翻译，且不继承上一份来源的翻译", async () => {
+    vi.mocked(getWebPlayerInfo).mockResolvedValue({
+      data: { subtitle: { subtitles: [{ subtitle_url: "//subtitle.test/a.json" }] } },
+    } as any);
+    const { getLyric } = await import("@/service/ai-lyrics");
+    vi.mocked(getLyric).mockResolvedValue({ body: [{ content: "Hello bili", from: 1, to: 3 }] } as any);
+    electronMock.translateLyrics.mockResolvedValue(["你好B站"]);
+    const store: Record<string, any> = {
+      "BV9-9": { lyrics: "[00:01.00]旧歌词", tLyrics: "[00:01.00]旧翻译", externalSource: "netease" },
+    };
+    electronMock.getStore.mockImplementation(async () => store);
+    electronMock.setStore.mockImplementation(async (_name: string, value: Record<string, any>) => {
+      Object.assign(store, value);
+    });
+    electronMock.searchNeteaseSongs.mockResolvedValue({ result: { songs: [] } });
+    electronMock.searchQQMusicSongs.mockResolvedValue({ data: { song: { list: [] } } });
+    electronMock.searchKugouSongs.mockResolvedValue({ data: { lists: [] } });
+
+    const result = await getExternalPlaylistBoundLyrics({
+      binding: { source: "kugou", sourceId: "HASH1", title: "Hello bili", artist: "歌手", duration: 200 },
+      params: { cid: 9 },
+      keyword: "Hello bili",
+      bvid: "BV9",
+      cid: "9",
+    });
+
+    expect(result?.tLyrics).toEqual([{ time: 1000, text: "你好B站" }]);
+    expect(store["BV9-9"].tLyrics).toBe("[00:01.000]你好B站");
+    expect(store["BV9-9"].tLyrics).not.toContain("旧翻译");
+    expect(store["BV9-9"].externalSource).toBe("bilibili");
+  });
+
+  test("自动结果不会覆盖用户手动采用的歌词", async () => {
+    const store: Record<string, any> = {
+      "BV8-8": { lyrics: LRC, tLyrics: "", externalSource: "user" },
+    };
+    electronMock.getStore.mockImplementation(async () => store);
+    electronMock.setStore.mockImplementation(async (_name: string, value: Record<string, any>) => {
+      Object.assign(store, value);
+    });
+    electronMock.getNeteaseLyrics.mockResolvedValue({ lrc: { lyric: "[00:02.00]新的原平台歌词" } });
+
+    await getExternalPlaylistBoundLyrics({
+      binding: { source: "netease", sourceId: "123", title: "原曲", artist: "歌手", duration: 200 },
+      params: { cid: 8 },
+      keyword: "原曲",
+      bvid: "BV8",
+      cid: "8",
+    });
+
+    expect(store["BV8-8"].lyrics).toBe(LRC);
+    expect(store["BV8-8"].externalSource).toBe("user");
   });
 });

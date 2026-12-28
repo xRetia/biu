@@ -17,7 +17,10 @@ import {
   RiArrowDownSLine,
   RiDeleteBinLine,
   RiEdit2Line,
+  RiErrorWarningLine,
   RiEyeOffLine,
+  RiFileList3Line,
+  RiImportLine,
   RiLink,
   RiLogoutCircleLine,
   RiPlayCircleLine,
@@ -34,13 +37,17 @@ import { getBbpPlaylistShareLink, getBiuShareLink, getFavFolderShareLink } from 
 import { isSyncplayRequestBlocked } from "@/common/utils/syncplay-controller";
 import AddFavLinkModal from "@/components/add-fav-link-modal";
 import { type ContextMenuItem } from "@/components/context-menu";
+import ExternalPlaylistModal from "@/components/external-playlist-modal";
 import MenuGroup from "@/components/menu/menu-group";
 import ShareFavModal from "@/components/share-fav-modal";
 import SortableMenuItem from "@/layout/side/collection/sortable-menu-item";
+import { resumeExternalPlaylistSearches } from "@/service/external-playlist-background";
+import { compactExternalPlaylistCaches } from "@/service/external-playlist-match";
 import { postFavFolderUnfav } from "@/service/fav-folder-unfav";
 import { getUserVideoArchivesList } from "@/service/user-video-archives-list";
 import { useBBPPlaylistStore } from "@/store/bbp-playlist";
 import { useBBPTokenStore } from "@/store/bbp-token";
+import { useExternalPlaylistImportStore } from "@/store/external-playlist-import";
 import { getItemKey, useFavoritesStore, type FavoriteItem } from "@/store/favorite";
 import { useModalStore } from "@/store/modal";
 import { usePlayList } from "@/store/play-list";
@@ -66,6 +73,9 @@ interface CollectionMenuItem {
   mid?: number;
   source: "bilibili" | "bbplayer";
   role?: "owner" | "editor" | "subscriber";
+  /** 后台匹配搜索中的黄色感叹号 */
+  endContent?: ReactNode;
+  onEndContentPress?: VoidFunction;
 }
 
 const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpenEditBBPFavorite }: Props) => {
@@ -91,6 +101,24 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
     sourceLabel?: string;
   } | null>(null);
   const [isAddLinkOpen, setIsAddLinkOpen] = useState(false);
+  const [isExternalOpen, setIsExternalOpen] = useState(false);
+
+  // 用字符串 selector 避免后台搜索每写一次进度就重渲染整个侧栏；只有任务集合/运行状态变化才重渲染
+  const externalTaskKeys = useExternalPlaylistImportStore(state => Object.keys(state.tasks).join(","));
+  const searchingTaskKeys = useExternalPlaylistImportStore(state =>
+    Object.entries(state.tasks)
+      .filter(([, task]) => task.status === "searching")
+      .map(([taskKey]) => taskKey)
+      .join(","),
+  );
+  const externalTaskKeySet = useMemo(
+    () => new Set(externalTaskKeys ? externalTaskKeys.split(",") : []),
+    [externalTaskKeys],
+  );
+  const searchingTaskKeySet = useMemo(
+    () => new Set(searchingTaskKeys ? searchingTaskKeys.split(",") : []),
+    [searchingTaskKeys],
+  );
 
   const createdFolded = collectionFolded?.created ?? false;
   const collectedFolded = collectionFolded?.collected ?? false;
@@ -230,6 +258,13 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
       fetchFavoritesIfStale("");
     }
   }, [fetchFavoritesIfStale, user?.mid, bbpToken, favoritesHydrated]);
+
+  useEffect(() => {
+    // 先瘦身旧缓存释放 localStorage 配额，再恢复未完成的后台任务
+    compactExternalPlaylistCaches();
+    // 上次退出时未完成的后台搜索补全在启动后自动续跑
+    resumeExternalPlaylistSearches();
+  }, []);
 
   const handlePlayFavorite = useCallback(async (item: FavoriteItem) => {
     try {
@@ -490,6 +525,9 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
         case "share":
           handleShareFavorite(item);
           break;
+        case "match-details":
+          navigate(`/external-playlist/${item.source === "bbplayer" && item.bbpId ? item.bbpId : item.id}`);
+          break;
         case "edit":
           if (item.source === "bbplayer") {
             onOpenEditBBPFavorite?.(item.bbpId!);
@@ -718,6 +756,8 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
 
     const items = filteredCreatedFavorites.map(item => {
       const isBBP = item.source === "bbplayer";
+      const taskKey = isBBP ? (item.bbpId ?? "") : String(item.id);
+      const isSearching = searchingTaskKeySet.has(taskKey);
       return {
         id: item.id,
         bbpId: item.bbpId,
@@ -731,27 +771,49 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
         mid: item.mid,
         source: item.source,
         role: item.role,
+        endContent: isSearching ? <RiErrorWarningLine size={15} className="text-warning" /> : undefined,
+        onEndContentPress: isSearching ? () => navigate(`/external-playlist/${taskKey}`) : undefined,
       };
     });
 
-    const titleExtra = onOpenAddFavorite ? (
-      <Tooltip
-        closeDelay={150}
-        content="新建收藏夹"
-        classNames={{ base: "pointer-events-none", content: "pointer-events-none" }}
-      >
-        <Button
-          isIconOnly
-          variant="light"
-          radius="md"
-          size="sm"
-          className="h-auto w-auto min-w-auto p-1"
-          onPress={onOpenAddFavorite}
+    const titleExtra = (
+      <div className="flex items-center gap-1">
+        {onOpenAddFavorite ? (
+          <Tooltip
+            closeDelay={150}
+            content="新建收藏夹"
+            classNames={{ base: "pointer-events-none", content: "pointer-events-none" }}
+          >
+            <Button
+              isIconOnly
+              variant="light"
+              radius="md"
+              size="sm"
+              className="h-auto w-auto min-w-auto p-1"
+              onPress={onOpenAddFavorite}
+            >
+              <RiAddLine size={16} />
+            </Button>
+          </Tooltip>
+        ) : null}
+        <Tooltip
+          closeDelay={150}
+          content="导入外部歌单"
+          classNames={{ base: "pointer-events-none", content: "pointer-events-none" }}
         >
-          <RiAddLine size={16} />
-        </Button>
-      </Tooltip>
-    ) : null;
+          <Button
+            isIconOnly
+            variant="light"
+            radius="md"
+            size="sm"
+            className="h-auto w-auto min-w-auto p-1"
+            onPress={() => setIsExternalOpen(true)}
+          >
+            <RiImportLine size={16} />
+          </Button>
+        </Tooltip>
+      </div>
+    );
 
     return renderFavoriteGroup({
       title: "我创建的",
@@ -763,7 +825,17 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
       onDragEnd: handleCreatedDragEnd,
       getContextMenus: item => {
         if (item.source === "bbplayer") {
-          return item.role === "owner" ? bbpOwnerContextMenus : bbpEditorContextMenus;
+          const menus = item.role === "owner" ? bbpOwnerContextMenus : bbpEditorContextMenus;
+          if (item.bbpId && externalTaskKeySet.has(item.bbpId)) {
+            return [...menus, { key: "match-details", label: "匹配详情", icon: <RiFileList3Line size={18} /> }];
+          }
+          return menus;
+        }
+        if (externalTaskKeySet.has(String(item.id))) {
+          return [
+            ...createdContextMenus,
+            { key: "match-details", label: "匹配详情", icon: <RiFileList3Line size={18} /> },
+          ];
         }
         return createdContextMenus;
       },
@@ -859,6 +931,7 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
         sourceLabel={shareTarget?.sourceLabel}
       />
       <AddFavLinkModal isOpen={isAddLinkOpen} onOpenChange={setIsAddLinkOpen} />
+      <ExternalPlaylistModal isOpen={isExternalOpen} onOpenChange={setIsExternalOpen} />
     </>
   );
 };

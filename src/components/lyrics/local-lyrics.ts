@@ -42,7 +42,7 @@ export interface LocalLyricsQuery {
  * 本地歌曲歌词解析链：
  * 1. LyricsCache（key `local-<id>`，三窗口共享）；
  * 2. 音频同目录的 .lrc 文件（命中后回写缓存）；
- * 3. 互联网搜索（网易云 → LrcLib，复用在线歌曲的匹配打分链）。
+ * 3. 互联网搜索（网易云 / QQ 音乐 / 酷狗，复用在线歌曲的匹配打分链）。
  * 任何一级命中都写入缓存，保证主窗口/迷你窗/桌面歌词后续直接读缓存。
  */
 export async function resolveLocalLyrics(

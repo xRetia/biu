@@ -4,6 +4,7 @@ import { shallow } from "zustand/shallow";
 import type { PlayMode } from "@/common/constants/audio";
 
 import { fileUrlToPath } from "@/components/lyrics/local-lyrics";
+import { useExternalPlaylistImportStore } from "@/store/external-playlist-import";
 import { usePlayList } from "@/store/play-list";
 import { usePlayProgress } from "@/store/play-progress";
 import { useSettings } from "@/store/settings";
@@ -26,6 +27,8 @@ export interface MiniPlayerMainStateSnapshot {
   rate: number;
   playMode?: PlayMode;
   playId?: string;
+  /** 当前歌曲的原平台歌词绑定（覆盖窗不持有一份会过期的任务 store） */
+  lyricBinding?: ExternalPlaylistLyricBinding;
 }
 
 export interface MiniPlayerMessageFromMini {
@@ -44,7 +47,7 @@ export interface MiniPlayerViewSettings {
 
 export interface MiniPlayerMessageFromMain {
   from: "main";
-  type?: "state" | "settings";
+  type?: "state" | "settings" | "lyricsOffset" | "lyricsCacheRefresh";
   state?: MiniPlayerMainStateSnapshot;
   settings?: MiniPlayerViewSettings;
   ts: number;
@@ -58,6 +61,7 @@ let bc: BroadcastChannel | null = null;
 let unsubscribePlayList: VoidFunction | null = null;
 let unsubscribePlayProgress: VoidFunction | null = null;
 let unsubscribeSettings: VoidFunction | null = null;
+let unsubscribeLyricBindings: VoidFunction | null = null;
 let isBroadcasting = false;
 
 export function createBroadcastChannel() {
@@ -68,6 +72,7 @@ export function getMainStateSnapshot(): MiniPlayerMainStateSnapshot {
   const { list, isPlaying, playMode, duration, playId, rate, getPlayItem } = usePlayList.getState();
   const currentTime = usePlayProgress.getState().currentTime;
   const playItem = getPlayItem();
+  const lyricBinding = playItem?.bvid ? useExternalPlaylistImportStore.getState().bindings[playItem.bvid] : undefined;
 
   return {
     isSingle: list.length === 1,
@@ -78,6 +83,7 @@ export function getMainStateSnapshot(): MiniPlayerMainStateSnapshot {
     cid: playItem?.cid,
     source: playItem?.source,
     localAudioPath: playItem?.source === "local" ? fileUrlToPath(playItem.audioUrl) : undefined,
+    lyricBinding,
     playId,
     isPlaying,
     currentTime: Number(currentTime ?? 0),
@@ -201,6 +207,14 @@ function startMiniPlayerMainSync() {
     }
   });
 
+  unsubscribeLyricBindings = useExternalPlaylistImportStore.subscribe((state, prevState) => {
+    const currentBvid = usePlayList.getState().getPlayItem()?.bvid;
+    if (!currentBvid) return;
+    if (!shallow(state.bindings[currentBvid], prevState.bindings[currentBvid])) {
+      postMainState(bc as BroadcastChannel);
+    }
+  });
+
   postViewSettings(bc);
 }
 
@@ -216,6 +230,8 @@ function stopMiniPlayerMainSync() {
   unsubscribePlayProgress = null;
   unsubscribeSettings?.();
   unsubscribeSettings = null;
+  unsubscribeLyricBindings?.();
+  unsubscribeLyricBindings = null;
   bc?.close();
   bc = null;
   isBroadcasting = false;

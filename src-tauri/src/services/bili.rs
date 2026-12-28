@@ -292,6 +292,32 @@ fn jar_header() -> String {
     String::new()
 }
 
+/// 只保留 buvid/b_nut 等匿名设备 Cookie，剔除登录态 Cookie（用于外部歌单匹配等匿名请求降低风控）。
+fn jar_header_anonymous() -> String {
+    const AUTH_COOKIE_NAMES: &[&str] = &[
+        "SESSDATA",
+        "bili_jct",
+        "DedeUserID",
+        "DedeUserID__ckMd5",
+        "bili_ticket",
+        "bili_ticket_expires",
+        "sid",
+        "x-bili-gaia-vtoken",
+    ];
+    let now = unix_secs() as i64;
+    if let Ok(guard) = JAR.lock() {
+        let mut parts: Vec<String> = Vec::new();
+        for entry in guard.iter() {
+            if entry.is_expired(now) || AUTH_COOKIE_NAMES.contains(&entry.name.as_str()) {
+                continue;
+            }
+            parts.push(format!("{}={}", entry.name, entry.value));
+        }
+        return parts.join("; ");
+    }
+    String::new()
+}
+
 fn merge_cookie_header(cookie: &str) {
     for pair in cookie.split(';') {
         let trimmed = pair.trim();
@@ -1186,6 +1212,9 @@ pub struct HttpRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    /// 不发送 Cookie，也不将响应 Cookie 写入共享 Cookie jar。
+    #[serde(default)]
+    pub skip_cookies: bool,
 }
 
 #[derive(Serialize)]
@@ -1220,7 +1249,10 @@ fn is_bilibili_url(url: &str) -> bool {
     .any(|domain| host_matches_domain(&host, domain))
 }
 
-fn can_use_bilibili_cookies(url: &str) -> bool {
+fn can_use_bilibili_cookies(url: &str, skip_cookies: bool) -> bool {
+    if skip_cookies {
+        return false;
+    }
     let Some(host) = request_host(url) else {
         return false;
     };
@@ -1233,6 +1265,7 @@ fn build_request_headers(
     request_headers: Vec<(String, String)>,
     is_bilibili: bool,
     allow_cookies: bool,
+    skip_cookies: bool,
     jar_cookie: &str,
 ) -> Vec<(String, String)> {
     let mut headers: Vec<(String, String)> = Vec::new();
@@ -1257,7 +1290,8 @@ fn build_request_headers(
         } else if lower == "origin" {
             has_origin = true;
         } else if lower == "cookie" {
-            if !allow_cookies {
+            // skip_cookies 模式下调用方不得通过显式 Cookie 头注入登录态，只允许匿名 jar_cookie
+            if !allow_cookies || skip_cookies {
                 continue;
             }
             has_cookie = true;
@@ -1280,17 +1314,44 @@ fn build_request_headers(
     headers
 }
 
+fn collect_response_headers(
+    headers: &ureq::http::HeaderMap,
+    allow_cookies: bool,
+) -> Vec<(String, String)> {
+    let mut response_headers = Vec::new();
+    for (name, value) in headers.iter() {
+        let text = value.to_str().unwrap_or("").to_string();
+        if allow_cookies && name.as_str().eq_ignore_ascii_case("set-cookie") {
+            absorb_set_cookie(&text);
+        }
+        response_headers.push((name.as_str().to_string(), text));
+    }
+    response_headers
+}
+
 pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
     let is_bilibili = is_bilibili_url(&request.url);
-    let allow_cookies = can_use_bilibili_cookies(&request.url);
-    if allow_cookies {
+    let domain_allows_cookies = can_use_bilibili_cookies(&request.url, false);
+    let allow_cookies = domain_allows_cookies && !request.skip_cookies;
+    let jar_cookie = if allow_cookies {
         if let Ok(session) = ensure_session() {
             merge_cookie_header(&session.cookie);
         }
-    }
-
-    let jar_cookie = if allow_cookies { jar_header() } else { String::new() };
-    let headers = build_request_headers(request.headers, is_bilibili, allow_cookies, &jar_cookie);
+        jar_header()
+    } else if domain_allows_cookies {
+        // skip_cookies：不带登录态 Cookie，但保留匿名 buvid 设备 Cookie 以降低 v_voucher 风控；
+        // 响应 Set-Cookie 仍不写入 JAR（allow_cookies=false），不污染登录会话。
+        jar_header_anonymous()
+    } else {
+        String::new()
+    };
+    let headers = build_request_headers(
+        request.headers,
+        is_bilibili,
+        allow_cookies || domain_allows_cookies,
+        request.skip_cookies,
+        &jar_cookie,
+    );
 
     let mut agent_builder = ureq::Agent::config_builder()
         .http_status_as_error(false)
@@ -1356,14 +1417,7 @@ pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
     };
 
     let status = response.status().as_u16();
-    let mut response_headers: Vec<(String, String)> = Vec::new();
-    for (name, value) in response.headers().iter() {
-        let text = value.to_str().unwrap_or("").to_string();
-        if allow_cookies && name.as_str().eq_ignore_ascii_case("set-cookie") {
-            absorb_set_cookie(&text);
-        }
-        response_headers.push((name.as_str().to_string(), text));
-    }
+    let response_headers = collect_response_headers(response.headers(), allow_cookies);
 
     let body = match response
         .body_mut()
@@ -1388,8 +1442,11 @@ pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
 mod tests {
     use super::*;
 
+    static COOKIE_JAR_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn absorb_set_cookie_updates_cookie_jar() {
+        let _guard = COOKIE_JAR_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         jar_remove("bili_jct");
         absorb_set_cookie("bili_jct=new-csrf; Path=/; Max-Age=3600");
         assert_eq!(jar_get("bili_jct").as_deref(), Some("new-csrf"));
@@ -1398,6 +1455,7 @@ mod tests {
 
     #[test]
     fn http_request_does_not_leak_or_absorb_cookies_for_third_party() {
+        let _guard = COOKIE_JAR_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
 
@@ -1430,6 +1488,7 @@ mod tests {
             url: format!("http://127.0.0.1:{}/api", port),
             headers: Vec::new(),
             body: None,
+            skip_cookies: false,
         })
         .unwrap();
         let request_head = server.join().unwrap();
@@ -1447,6 +1506,7 @@ mod tests {
             vec![(String::from("Cookie"), String::from("caller=value"))],
             false,
             false,
+            false,
             "SESSDATA=secret",
         );
         assert!(!headers
@@ -1455,11 +1515,96 @@ mod tests {
     }
 
     #[test]
+    fn anonymous_bilibili_headers_keep_device_cookie_and_drop_auth() {
+        let _guard = COOKIE_JAR_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let url = "https://api.bilibili.com/";
+        jar_set("SESSDATA", "login-secret");
+        jar_set("bili_jct", "csrf-secret");
+        jar_set("buvid3", "anon-device-uuid");
+        let device_cookie = jar_header_anonymous();
+        let headers = build_request_headers(
+            vec![
+                (String::from("cOoKiE"), String::from("SESSDATA=caller")),
+                (String::from("COOKIE"), String::from("buvid3=caller-buvid")),
+                (String::from("Accept"), String::from("application/json")),
+            ],
+            is_bilibili_url(url),
+            can_use_bilibili_cookies(url, false),
+            true,
+            &device_cookie,
+        );
+        let cookie_values: Vec<_> = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(cookie_values.len(), 1);
+        assert!(cookie_values[0].contains("buvid3=anon-device-uuid"));
+        assert!(!cookie_values[0].contains("SESSDATA"));
+        assert!(!cookie_values[0].contains("bili_jct"));
+        assert!(!cookie_values[0].contains("caller"));
+        jar_remove("SESSDATA");
+        jar_remove("bili_jct");
+        jar_remove("buvid3");
+        assert!(headers
+            .iter()
+            .any(|(name, value)| name == "Accept" && value == "application/json"));
+    }
+
+    #[test]
+    fn ordinary_bilibili_headers_preserve_explicit_cookie() {
+        let url = "https://api.bilibili.com/";
+        let explicit = (String::from("cOoKiE"), String::from("SESSDATA=caller"));
+        let headers = build_request_headers(
+            vec![explicit.clone()],
+            is_bilibili_url(url),
+            can_use_bilibili_cookies(url, false),
+            false,
+            "SESSDATA=jar",
+        );
+        let cookies: Vec<_> = headers
+            .into_iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+            .collect();
+        assert_eq!(cookies, vec![explicit]);
+    }
+
+    #[test]
+    fn anonymous_bilibili_responses_do_not_update_cookie_jar() {
+        let _guard = COOKIE_JAR_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let url = "https://api.bilibili.com/";
+        let mut headers = ureq::http::HeaderMap::new();
+        headers.append(
+            ureq::http::header::SET_COOKIE,
+            ureq::http::HeaderValue::from_static("DedeUserID=overwritten; Path=/"),
+        );
+        headers.append(
+            ureq::http::header::SET_COOKIE,
+            ureq::http::HeaderValue::from_static("sid=; Max-Age=0; Path=/"),
+        );
+        jar_set("DedeUserID", "logged-in");
+        jar_set("sid", "logged-in");
+
+        let response_headers =
+            collect_response_headers(&headers, can_use_bilibili_cookies(url, true));
+        assert_eq!(response_headers.len(), 2);
+        assert_eq!(jar_get("DedeUserID").as_deref(), Some("logged-in"));
+        assert_eq!(jar_get("sid").as_deref(), Some("logged-in"));
+
+        collect_response_headers(&headers, can_use_bilibili_cookies(url, false));
+        assert_eq!(jar_get("DedeUserID").as_deref(), Some("overwritten"));
+        assert_eq!(jar_get("sid"), None);
+        jar_remove("DedeUserID");
+    }
+
+    #[test]
     fn bilibili_headers_receive_cookie_jar_only_when_allowed() {
+        let url = "https://api.bilibili.com/x/web-interface/nav";
         let headers = build_request_headers(
             Vec::new(),
-            true,
-            true,
+            is_bilibili_url(url),
+            can_use_bilibili_cookies(url, false),
+            false,
             "SESSDATA=secret; bili_jct=csrf",
         );
         assert_eq!(
@@ -1469,12 +1614,21 @@ mod tests {
                 .map(|(_, value)| value.as_str()),
             Some("SESSDATA=secret; bili_jct=csrf")
         );
-        assert!(is_bilibili_url("https://api.bilibili.com/x/web-interface/nav"));
-        assert!(can_use_bilibili_cookies("https://aisubtitle.hdslb.com/bfs/ai_subtitle/1"));
-        assert!(!can_use_bilibili_cookies("https://be.bbplayer.roitium.com/auth/me"));
-        assert!(!can_use_bilibili_cookies("https://interface.music.163.com/api/search/get"));
+        assert!(is_bilibili_url(url));
+        assert!(can_use_bilibili_cookies(
+            "https://aisubtitle.hdslb.com/bfs/ai_subtitle/1",
+            false,
+        ));
+        assert!(!can_use_bilibili_cookies(
+            "https://be.bbplayer.roitium.com/auth/me",
+            false,
+        ));
+        assert!(!can_use_bilibili_cookies(
+            "https://interface.music.163.com/api/search/get",
+            false,
+        ));
         assert!(!is_bilibili_url("https://evilbilibili.com/"));
-        assert!(!can_use_bilibili_cookies("https://evilhdslb.com/"));
+        assert!(!can_use_bilibili_cookies("https://evilhdslb.com/", false));
     }
 
     #[test]

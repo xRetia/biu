@@ -1,4 +1,4 @@
-import { generateKeyBetween } from "fractional-indexing";
+import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
@@ -45,9 +45,15 @@ interface BBPPlaylistAction {
   /** 增量同步某歌单曲目（since=0 为全量） */
   syncPlaylist: (playlistId: string) => Promise<void>;
   /** 创建歌单 */
-  createPlaylist: (title: string, tracks?: BBPTrackInput[]) => Promise<string | undefined>;
+  createPlaylist: (
+    title: string,
+    tracks?: BBPTrackInput[],
+    meta?: { description?: string; cover_url?: string },
+  ) => Promise<string | undefined>;
   /** 添加曲目到歌单（upsert） */
   addTrack: (playlistId: string, track: BBPTrackInput) => Promise<void>;
+  /** 批量添加曲目到歌单（一次请求写入多首，按列表顺序追加到末尾） */
+  addTracks: (playlistId: string, tracks: BBPTrackInput[]) => Promise<void>;
   /** 从歌单移除曲目 */
   removeTrack: (playlistId: string, trackUniqueKey: string) => Promise<void>;
   /** 重排曲目顺序 */
@@ -75,6 +81,16 @@ interface BBPPlaylistAction {
   getPlaylistIdsByBvid: (bvid: string) => string[];
   /** 清空所有缓存 */
   clearCache: () => void;
+}
+
+/**
+ * fractional-indexing 的字符表顺序是码元序（0-9A-Za-z），不能用 localeCompare（小写排在大写前），
+ * 否则跨大小写字母的 sort_key 本地排序会与 fractional key 区间语义相反。
+ */
+function compareSortKeyDesc(a?: string | null, b?: string | null): number {
+  const left = a ?? "";
+  const right = b ?? "";
+  return left < right ? 1 : left > right ? -1 : 0;
 }
 
 export const useBBPPlaylistStore = create<BBPPlaylistState & BBPPlaylistAction>()(
@@ -152,7 +168,7 @@ export const useBBPPlaylistStore = create<BBPPlaylistState & BBPPlaylistAction>(
             }
           }
 
-          const nextTracks = [...trackMap.values()].sort((a, b) => (b.sort_key ?? "").localeCompare(a.sort_key ?? ""));
+          const nextTracks = [...trackMap.values()].sort((a, b) => compareSortKeyDesc(a.sort_key, b.sort_key));
 
           const nextEntry: BBPPlaylistCacheEntry = {
             lastSyncAt: res.server_time,
@@ -170,10 +186,12 @@ export const useBBPPlaylistStore = create<BBPPlaylistState & BBPPlaylistAction>(
         });
       },
 
-      createPlaylist: async (title, tracks) => {
+      createPlaylist: async (title, tracks, meta) => {
         let prevKey: string | null = null;
         const res = await bbpPlaylistCreate({
           title,
+          ...(meta?.description !== undefined ? { description: meta.description } : {}),
+          ...(meta?.cover_url !== undefined ? { cover_url: meta.cover_url } : {}),
           tracks: tracks?.map(track => {
             const sortKey = generateKeyBetween(prevKey, null);
             prevKey = sortKey;
@@ -231,7 +249,7 @@ export const useBBPPlaylistStore = create<BBPPlaylistState & BBPPlaylistAction>(
             sort_key: sortKey,
           };
           trackMap.set(track.unique_key, fullTrack);
-          const nextTracks = [...trackMap.values()].sort((a, b) => (b.sort_key ?? "").localeCompare(a.sort_key ?? ""));
+          const nextTracks = [...trackMap.values()].sort((a, b) => compareSortKeyDesc(a.sort_key, b.sort_key));
           return {
             playlistCache: {
               ...state.playlistCache,
@@ -247,6 +265,60 @@ export const useBBPPlaylistStore = create<BBPPlaylistState & BBPPlaylistAction>(
 
         // 后台同步，获取服务器最新状态（不阻塞调用方）
         void get().syncPlaylist(playlistId);
+      },
+
+      addTracks: async (playlistId, tracks) => {
+        if (!tracks.length) return;
+
+        const cache = get().playlistCache[playlistId];
+        const prevTracks = cache?.tracks ?? [];
+        // 本地按 sort_key DESC 展示：最小 sort_key 在列表末尾。新批次排在末尾且保持传入顺序，
+        // 需要每个新 key 都小于 minKey，且第 1 首的 key > 第 2 首 > 第 3 首……（generateNKeysBetween 返回升序，反转即可）
+        const sortedPrev = [...prevTracks].sort((a, b) => compareSortKeyDesc(a.sort_key, b.sort_key));
+        const minKey = sortedPrev.length ? (sortedPrev[sortedPrev.length - 1].sort_key ?? null) : null;
+        const sortKeys = generateNKeysBetween(null, minKey, tracks.length).reverse();
+        const prepared = tracks.map((track, index) => ({ track, sortKey: sortKeys[index] }));
+
+        const changes: BBPChange[] = prepared.map(({ track, sortKey }) => ({
+          op: "upsert",
+          track,
+          sort_key: sortKey,
+          operation_at: Date.now(),
+        }));
+
+        await bbpPlaylistChangesSubmit({ id: playlistId, changes });
+
+        // 乐观更新：将本批曲目写入本地缓存，不依赖服务器同步延迟
+        set(state => {
+          const prev = state.playlistCache[playlistId];
+          const prevTracks = prev?.tracks ?? [];
+          const trackMap = new Map(prevTracks.map(t => [t.unique_key, t]));
+          for (const { track, sortKey } of prepared) {
+            trackMap.set(track.unique_key, {
+              unique_key: track.unique_key,
+              title: track.title,
+              artist_name: track.artist_name,
+              artist_id: track.artist_id ?? null,
+              cover_url: track.cover_url ?? null,
+              duration: track.duration ?? 0,
+              bilibili_bvid: track.bilibili_bvid,
+              bilibili_cid: track.bilibili_cid,
+              sort_key: sortKey,
+            });
+          }
+          const nextTracks = [...trackMap.values()].sort((a, b) => compareSortKeyDesc(a.sort_key, b.sort_key));
+          return {
+            playlistCache: {
+              ...state.playlistCache,
+              [playlistId]: {
+                lastSyncAt: prev?.lastSyncAt ?? 0,
+                tracks: nextTracks,
+                metadata: prev?.metadata ?? null,
+                members: prev?.members ?? [],
+              },
+            },
+          };
+        });
       },
 
       removeTrack: async (playlistId, trackUniqueKey) => {

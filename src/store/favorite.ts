@@ -35,6 +35,8 @@ interface Action {
   rmCreatedFavorite: (key: string) => void;
   modifyCreatedFavorite: (favorite: Partial<FavoriteItem> & { id: number; bbpId?: string }) => void;
   reorderCreatedFavorites: (activeKey: string, overKey: string) => void;
+  /** 仅移除 BBPlayer 来源的歌单，保留 B 站收藏夹（退出 BBPlayer 账号时使用） */
+  removeBBPFavorites: () => void;
   updateCollectedFavorites: (userMid: number | string) => Promise<void>;
   addCollectedFavorite: (favorite: FavoriteItem) => void;
   rmCollectedFavorite: (key: string) => void;
@@ -148,6 +150,17 @@ export const useFavoritesStore = create<State & Action>()(
           return {
             createdFavorites: next,
             createdOrder: next.map(item => getItemKey(item)),
+          };
+        }),
+      removeBBPFavorites: () =>
+        set(state => {
+          const createdFavorites = state.createdFavorites.filter(item => item.source !== "bbplayer");
+          const collectedFavorites = state.collectedFavorites.filter(item => item.source !== "bbplayer");
+          return {
+            createdFavorites,
+            collectedFavorites,
+            createdOrder: createdFavorites.map(item => getItemKey(item)),
+            collectedOrder: collectedFavorites.map(item => getItemKey(item)),
           };
         }),
       updateCollectedFavorites: async (userMid: number | string) => {
