@@ -33,14 +33,47 @@ export interface FavFolderAddResponse {
   message: string;
   /** 固定为 1 */
   ttl: number;
+  /** 响应 data，风控时可能只带 v_voucher */
+  data?: unknown;
 }
 
 /**
  * 将视频添加到收藏夹，或从收藏夹中移除
+ * @param config.skipGeetest 后台批量任务使用，遇到风控时由调用方退避重试而不弹验证码
  */
-export function postFavFolderDeal(data: FavFolderAddRequestParams): Promise<FavFolderAddResponse> {
+export function postFavFolderDeal(
+  data: FavFolderAddRequestParams,
+  config?: { skipGeetest?: boolean },
+): Promise<FavFolderAddResponse> {
   return apiRequest.post<FavFolderAddResponse>("/x/v3/fav/resource/deal", data, {
     useCSRF: true,
     useFormData: true,
+    ...config,
+  });
+}
+
+/** B 站 Web 端批量收藏（非官方文档化接口，失败时外部歌单收藏会回退到逐个 deal） */
+export interface FavFolderBatchDealRequestParams {
+  /** 逗号分隔，格式 `avid:2` */
+  resources: string;
+  /** 要加入的收藏夹完整 id */
+  add_media_ids: string;
+  /** 要移出的收藏夹完整 id，未使用时传空串 */
+  del_media_ids: string;
+}
+
+export interface FavFolderBatchDealResponse {
+  code?: number;
+  message?: string;
+  ttl?: number;
+  /** 响应 data，风控时可能只带 v_voucher */
+  data?: unknown;
+}
+
+export function postFavFolderBatchDeal(data: FavFolderBatchDealRequestParams): Promise<FavFolderBatchDealResponse> {
+  return apiRequest.post<FavFolderBatchDealResponse>("/x/v3/fav/resource/batch-deal", data, {
+    useCSRF: true,
+    useFormData: true,
+    skipGeetest: true,
   });
 }

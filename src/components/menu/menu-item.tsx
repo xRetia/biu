@@ -30,6 +30,10 @@ export interface MenuItemProps {
   coverBadge?: boolean;
   /** 激活状态图标 */
   activeIcon?: React.ComponentType<{ size?: number | string; className?: string }>;
+  /** 标题后的附加内容（如后台搜索中的黄色感叹号） */
+  endContent?: React.ReactNode;
+  /** 点击 endContent 的回调（会阻止菜单项本身的跳转/点击） */
+  onEndContentPress?: VoidFunction;
   className?: string;
   onPress?: VoidFunction;
   collapsed?: boolean;
@@ -45,6 +49,8 @@ const MenuItem: React.FC<MenuItemProps> = ({
   coverBadge,
   icon: Icon,
   activeIcon: ActiveIcon,
+  endContent,
+  onEndContentPress,
   className,
   onPress,
   collapsed,
@@ -142,7 +148,7 @@ const MenuItem: React.FC<MenuItemProps> = ({
           color={isActive ? "primary" : "default"}
           onPress={onPress}
           className={clx(
-            "rounded-medium flex flex-none items-center justify-center px-0 py-0",
+            "rounded-medium relative flex flex-none items-center justify-center px-0 py-0",
             className,
             dndClassName,
             {
@@ -153,6 +159,28 @@ const MenuItem: React.FC<MenuItemProps> = ({
           {...(dndRest as any)}
         >
           {iconContent}
+          {endContent ? (
+            <span
+              role="button"
+              tabIndex={0}
+              className="absolute -top-0.5 -right-0.5 z-10 flex items-center"
+              onPointerDown={event => event.stopPropagation()}
+              onPointerUp={event => event.stopPropagation()}
+              onClick={event => {
+                event.preventDefault();
+                event.stopPropagation();
+                onEndContentPress?.();
+              }}
+              onKeyDown={event => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                event.stopPropagation();
+                onEndContentPress?.();
+              }}
+            >
+              {endContent}
+            </span>
+          ) : null}
         </Button>
       </Tooltip>
     );
@@ -172,7 +200,31 @@ const MenuItem: React.FC<MenuItemProps> = ({
       className={twMerge("h-9 justify-start px-2 text-inherit", className, dndClassName)}
       {...(dndRest as any)}
     >
-      <span className="pointer-events-none truncate">{title}</span>
+      <span className="pointer-events-none flex min-w-0 flex-1 items-center gap-1">
+        <span className="truncate">{title}</span>
+        {endContent ? (
+          <span
+            role="button"
+            tabIndex={0}
+            className="pointer-events-auto flex flex-none items-center"
+            onPointerDown={event => event.stopPropagation()}
+            onPointerUp={event => event.stopPropagation()}
+            onClick={event => {
+              event.preventDefault();
+              event.stopPropagation();
+              onEndContentPress?.();
+            }}
+            onKeyDown={event => {
+              if (event.key !== "Enter" && event.key !== " ") return;
+              event.preventDefault();
+              event.stopPropagation();
+              onEndContentPress?.();
+            }}
+          >
+            {endContent}
+          </span>
+        ) : null}
+      </span>
     </Button>
   );
 };

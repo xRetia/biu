@@ -5,6 +5,7 @@ import DesktopLyrics from "./pages/desktop-lyrics";
 import DownloadList from "./pages/download-list";
 import DynamicFeed from "./pages/dynamic-feed";
 import EmptyPage from "./pages/empty";
+import ExternalPlaylistSearch from "./pages/external-playlist-search";
 import FollowList from "./pages/follow-list";
 import History from "./pages/history";
 import Later from "./pages/later";
@@ -42,6 +43,10 @@ const routes: RouteObject[] = [
       {
         path: "collection/:id",
         element: <Folder />,
+      },
+      {
+        path: "external-playlist/:mediaId",
+        element: <ExternalPlaylistSearch />,
       },
       {
         path: "user/:id",
