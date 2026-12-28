@@ -30,19 +30,28 @@ export default function VirtualList<T>({
   const loadLockRef = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const [offsetTop, setOffsetTop] = useState(0);
+  /**
+   * 就绪的 scroll element。
+   * 注意：父级 OverlayScrollbars 在 passive effect 中才创建 osInstance，
+   * 子组件 useLayoutEffect 调用 getScrollElement() 时可能返回 null。
+   * 这里缓存首个非 null 结果，触发 useVirtualizer 重新绑定与 offsetTop 重算。
+   */
+  const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
   const checkFillRef = useRef<((instance?: Virtualizer<HTMLElement, Element>) => void) | null>(null);
   const updateOffsetTopRef = useRef<(() => void) | null>(null);
 
+  const resolveScrollEl = useCallback(() => scrollEl ?? getScrollElement(), [scrollEl, getScrollElement]);
+
   const updateOffsetTop = useCallback(() => {
     const el = containerRef.current;
-    const scrollEl = getScrollElement();
-    if (el && scrollEl) {
+    const scrollElement = resolveScrollEl();
+    if (el && scrollElement) {
       const rect = el.getBoundingClientRect();
-      const scrollRect = scrollEl.getBoundingClientRect();
-      const offset = rect.top - scrollRect.top + scrollEl.scrollTop;
+      const scrollRect = scrollElement.getBoundingClientRect();
+      const offset = rect.top - scrollRect.top + scrollElement.scrollTop;
       setOffsetTop(prev => (Math.abs(prev - offset) > 1 ? offset : prev));
     }
-  }, [getScrollElement]);
+  }, [resolveScrollEl]);
 
   /** 保持 updateOffsetTopRef 最新 */
   useEffect(() => {
@@ -54,14 +63,42 @@ export default function VirtualList<T>({
     updateOffsetTop();
   }, [updateOffsetTop]);
 
-  /** 只绑定一次 scroll element */
+  /**
+   * 只绑定一次 scroll element。
+   * 首帧可能拿到 null（父级 osInstance 尚未初始化），此时通过 rAF
+   * 轮询等待 getScrollElement() 返回非 null，再 setState 触发 useVirtualizer 重绑。
+   */
   useLayoutEffect(() => {
-    scrollElRef.current = getScrollElement();
+    const initial = getScrollElement();
+    if (initial) {
+      scrollElRef.current = initial;
+      setScrollEl(prev => prev ?? initial);
+      return;
+    }
+
+    let rafId = 0;
+    let cancelled = false;
+    const tick = () => {
+      if (cancelled) return;
+      const el = getScrollElement();
+      if (el) {
+        scrollElRef.current = el;
+        setScrollEl(prev => prev ?? el);
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      cancelled = true;
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, [getScrollElement]);
 
   const rowVirtualizer = useVirtualizer({
     count: hasMore ? items.length + 1 : items.length,
-    getScrollElement,
+    getScrollElement: resolveScrollEl,
     estimateSize: useCallback(() => rowHeight, [rowHeight]),
     overscan: 4,
     scrollMargin: offsetTop,
