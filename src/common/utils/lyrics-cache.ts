@@ -38,17 +38,28 @@ async function runSerialized<T>(task: () => Promise<T>): Promise<T> {
   return result;
 }
 
-/** 歌词缓存按整份 store 写盘；串行/加锁合并单条更新，避免偏移调整覆盖刚写入的歌词。 */
-export async function updateLyricsCacheEntry(
-  bvid: string,
-  cid: string,
+/** 所有窗口共用整份歌词缓存。锁内重读、合并并写入，返回原对象表示保留当前版本。 */
+export async function updateLyricsCacheByKey(
+  key: string,
   update: (previous?: MusicLyrics) => MusicLyrics | undefined,
 ): Promise<MusicLyrics | undefined> {
   return runSerialized(async () => {
     const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-    const key = `${bvid}-${cid}`;
-    const next = update(store?.[key]);
-    if (next) await window.electron.setStore(StoreNameMap.LyricsCache, { ...store, [key]: next });
+    const previous = store?.[key];
+    // 无 Web Locks 时，Promise 队列只能串行化当前窗口。覆盖窗仍显示结果，由主窗口统一落盘。
+    if (!globalThis.navigator?.locks && /^#\/(mini-player|desktop-lyrics)(?:[/?]|$)/.test(window.location.hash)) {
+      return previous;
+    }
+    const next = update(previous);
+    if (next && next !== previous) await window.electron.setStore(StoreNameMap.LyricsCache, { ...store, [key]: next });
     return next;
   });
+}
+
+export function updateLyricsCacheEntry(
+  bvid: string,
+  cid: string,
+  update: (previous?: MusicLyrics) => MusicLyrics | undefined,
+) {
+  return updateLyricsCacheByKey(`${bvid}-${cid}`, update);
 }
