@@ -2,7 +2,6 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import axios from "axios";
 
-import { createKugouMid, createKugouSignature } from "@/common/utils/kugou-sign";
 import { tauriAdapter } from "@/tauri/axios-adapter";
 
 function detectPlatform(): AppPlatForm {
@@ -112,12 +111,6 @@ const KUGOU_HEADERS = {
   Referer: "https://www.kugou.com/",
   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
 };
-
-/** 酷狗 Android 客户端 UA 与设备 mid（云歌单接口签名用） */
-const KUGOU_ANDROID_UA = "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi";
-const KUGOU_DEVICE_MID = createKugouMid(
-  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : String(Date.now()),
-);
 
 function decodeBase64Utf8(value: string) {
   try {
@@ -514,43 +507,6 @@ const tauriElectron = {
     httpText(`https://m.kugou.com/songlist/${encodeURIComponent(gcid)}/`, {
       headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)" },
     }),
-  /** 拉取酷狗云歌单（收藏列表）一页歌曲：Android 签名请求 get_other_list_file_nofilt */
-  fetchKugouCollectionPage: (globalCollectionId: string, beginIdx: number, pagesize: number) => {
-    const clienttime = Math.floor(Date.now() / 1000);
-    const params: Record<string, string | number> = {
-      dfid: "-",
-      mid: KUGOU_DEVICE_MID,
-      uuid: "-",
-      appid: 1005,
-      clientver: 20489,
-      clienttime,
-      area_code: 1,
-      begin_idx: beginIdx,
-      plat: 1,
-      type: 1,
-      mode: 1,
-      personal_switch: 1,
-      extend_fields: "abtags,hot_cmt,popularization",
-      pagesize,
-      global_collection_id: globalCollectionId,
-    };
-    params.signature = createKugouSignature(params);
-    return httpJson<KugouCollectionPageResponse>(
-      `https://gateway.kugou.com/pubsongs/v2/get_other_list_file_nofilt${buildQuery(params)}`,
-      {
-        headers: {
-          "User-Agent": KUGOU_ANDROID_UA,
-          dfid: "-",
-          clienttime: String(clienttime),
-          mid: KUGOU_DEVICE_MID,
-          "kg-rc": "1",
-          "kg-thash": "5d816a0",
-          "kg-rec": "1",
-          "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F",
-        },
-      },
-    );
-  },
   translateLyrics: (texts: string[]) => translateTextsToZh(texts),
   addFurigana: (text: string) => invoke<string>("add_furigana", { text }).catch(() => escapeHtml(text)),
   prepareFurigana: () => invoke("prepare_furigana").then(() => undefined),

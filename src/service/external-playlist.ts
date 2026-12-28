@@ -297,18 +297,11 @@ async function mapKugouPlaylist(id: string): Promise<ExternalPlaylist | null> {
 }
 
 interface KugouSongListOutput {
-  /** 分享页顶层可能直接给出列表的 global_collection_id */
-  global_collection_id?: string;
-  src_gid?: string;
-  copy_gid?: string;
   info?: {
     listinfo?: {
       name?: string;
       count?: number;
       intro?: string;
-      list_create_userid?: number;
-      /** 分享页内嵌的列表 global_collection_id（可直接用于全量拉取，无需枚举） */
-      global_collection_id?: string;
     };
     songs?: Array<{
       name?: string;
@@ -317,13 +310,6 @@ interface KugouSongListOutput {
     }>;
   };
 }
-
-/** 酷狗云歌单接口单页条数：实测 pagesize=200 可一次返回 194 首 */
-const KUGOU_COLLECTION_PAGE_SIZE = 200;
-/** 枚举用户收藏列表序号的最大次数（global_collection_id 形如 collection_3_{uid}_{n}_0） */
-const KUGOU_LIST_SCAN_LIMIT = 80;
-/** 连续多少个空序号才停止枚举：酷狗列表序号存在空档（实测用户 n=3~6 连续空，后续还有列表） */
-const KUGOU_EMPTY_STREAK_LIMIT = 20;
 
 /** 酷狗歌曲对象（name 为「歌手 - 歌名」，timelen 为毫秒）映射为外部歌单曲目 */
 function mapKugouSong(song: { name?: string; timelen?: number; hash?: string }): ExternalPlaylistItem | null {
@@ -335,101 +321,6 @@ function mapKugouSong(song: { name?: string; timelen?: number; hash?: string }):
     duration: song.timelen ? Math.round(song.timelen / 1000) : undefined,
     sourceId: song.hash || undefined,
   };
-}
-
-/**
- * 拉取酷狗收藏列表的全量歌曲：
- * gcid 不能直接当 global_collection_id 用，但同一用户的收藏列表 global_collection_id
- * 形如 collection_3_{uid}_{n}_0（n 为列表序号）。按分享页的列表名称枚举找到对应列表，再分页拉全。
- */
-async function fetchKugouCollectionSongs(
-  uid: number,
-  listName: string | undefined,
-  directCollectionId?: string,
-): Promise<{
-  items: ExternalPlaylistItem[];
-  totalRecords: number;
-  noNameCount: number;
-  duplicateCount: number;
-} | null> {
-  let target: { globalCollectionId: string; count: number } | null = null;
-  let emptyStreak = 0;
-
-  // 分享页直接给了 global_collection_id 时优先直连，避免枚举
-  if (directCollectionId) {
-    try {
-      const res = await window.electron.fetchKugouCollectionPage(directCollectionId, 0, 2);
-      if (res?.data?.list_info) {
-        target = { globalCollectionId: directCollectionId, count: res.data.count ?? 0 };
-        log.info(`[external-playlist] 酷狗收藏列表直连成功：${directCollectionId}`);
-      }
-    } catch (error) {
-      log.warn(`[external-playlist] 酷狗直连 collection 失败（${directCollectionId}），尝试枚举`, error);
-    }
-  }
-
-  for (let n = 1; !target && uid > 0 && n <= KUGOU_LIST_SCAN_LIMIT; n += 1) {
-    const globalCollectionId = `collection_3_${uid}_${n}_0`;
-    try {
-      const res = await window.electron.fetchKugouCollectionPage(globalCollectionId, 0, 2);
-      const listInfo = res?.data?.list_info;
-      if (!listInfo) {
-        emptyStreak += 1;
-        if (emptyStreak >= KUGOU_EMPTY_STREAK_LIMIT) break;
-        continue;
-      }
-      emptyStreak = 0;
-      if (listName && listInfo.name === listName) {
-        target = { globalCollectionId, count: res?.data?.count ?? 0 };
-        log.info(`[external-playlist] 酷狗收藏列表枚举命中：${globalCollectionId}（${listName}）`);
-        break;
-      }
-    } catch (error) {
-      log.warn(`[external-playlist] 酷狗收藏列表探测失败（${globalCollectionId}）`, error);
-      break;
-    }
-  }
-
-  if (!target) return null;
-
-  const items: ExternalPlaylistItem[] = [];
-  const seenKeys = new Set<string>();
-  let fetchedCount = 0;
-  let noNameCount = 0;
-  let duplicateCount = 0;
-
-  for (let page = 0; page < 50; page += 1) {
-    const res = await window.electron.fetchKugouCollectionPage(
-      target.globalCollectionId,
-      page * KUGOU_COLLECTION_PAGE_SIZE,
-      KUGOU_COLLECTION_PAGE_SIZE,
-    );
-    const songs = res?.data?.songs ?? [];
-    if (!songs.length) break;
-    fetchedCount += songs.length;
-
-    for (const song of songs) {
-      if (!song?.name) {
-        // 酷狗屏蔽（下架）曲目只返回 { fileid, shield: 1 }，没有歌名与 hash，无法导入
-        noNameCount += 1;
-        continue;
-      }
-      // 接口返回的列表里同一首歌（同 hash）可能重复出现多次，按 hash 去重；无 hash 时用歌名+时长兜底
-      const key = song.hash ? `hash:${song.hash}` : `name:${song.name}:${song.timelen ?? ""}`;
-      if (seenKeys.has(key)) {
-        duplicateCount += 1;
-        continue;
-      }
-      seenKeys.add(key);
-      const item = mapKugouSong(song);
-      if (item) items.push(item);
-    }
-
-    // 不以「本页不足 pagesize」判断结束（接口偶发短页但后面还有数据），按接口总数与空页判断
-    if (target.count && fetchedCount >= target.count) break;
-  }
-
-  return items.length ? { items, totalRecords: fetchedCount, noNameCount, duplicateCount } : null;
 }
 
 /**
@@ -480,8 +371,7 @@ function extractKugouSongListOutput(html: string): KugouSongListOutput | null {
 
 /**
  * 酷狗收藏列表分享页（m.kugou.com/songlist/gcid_xxx/）：
- * 分享页只内嵌前 10 首预览；全量通过同用户同名的 collection_3_{uid}_{n}_0 拉取，
- * 枚举或拉取失败时回退到分享页预览（previewOnly 标记）。
+ * 分享页只内嵌前 10 首预览，按页面数据生成歌单并标记 previewOnly。
  */
 async function fetchKugouSongList(gcid: string): Promise<ExternalPlaylist | null> {
   const html = await window.electron.fetchKugouSongListPage(gcid);
@@ -489,47 +379,6 @@ async function fetchKugouSongList(gcid: string): Promise<ExternalPlaylist | null
   const listinfo = output?.info?.listinfo;
   const previewSongs = output?.info?.songs ?? [];
   if (!listinfo && !previewSongs.length) return null;
-
-  const title = listinfo?.name ?? "未命名歌单";
-  const uid = listinfo?.list_create_userid;
-  const directCollectionId =
-    listinfo?.global_collection_id || output?.global_collection_id || output?.src_gid || output?.copy_gid || "";
-
-  log.info(
-    `[external-playlist] 酷狗收藏页 gcid=${gcid}：name=${listinfo?.name ?? "-"} count=${listinfo?.count ?? "-"} uid=${uid ?? "-"} directCollectionId=${directCollectionId || "-"}`,
-  );
-
-  if (uid || directCollectionId) {
-    try {
-      const full = await fetchKugouCollectionSongs(uid ?? 0, listinfo?.name, directCollectionId || undefined);
-      if (full?.items.length) {
-        const skippedParts: string[] = [];
-        if (full.noNameCount > 0) {
-          skippedParts.push(`${full.noNameCount} 首被酷狗屏蔽（接口不返回歌名，无法导入）`);
-        }
-        if (full.duplicateCount > 0) {
-          skippedParts.push(`${full.duplicateCount} 首重复收藏已去重`);
-        }
-        return {
-          source: "kugou",
-          id: gcid,
-          title,
-          intro: listinfo?.intro || undefined,
-          coverUrl: undefined,
-          itemCount: full.items.length,
-          totalCount: full.items.length,
-          previewOnly: false,
-          notice: skippedParts.length
-            ? `歌单共 ${full.totalRecords} 条记录：${skippedParts.join("，")}，实际可导入 ${full.items.length} 首`
-            : undefined,
-          items: full.items,
-        };
-      }
-    } catch (error) {
-      log.warn("[external-playlist] 酷狗收藏列表全量拉取失败，回退到分享页预览", error);
-    }
-    log.warn("[external-playlist] 酷狗收藏列表未找到全量数据，回退到分享页预览");
-  }
 
   const items = previewSongs
     .map(song => mapKugouSong(song))
@@ -539,7 +388,7 @@ async function fetchKugouSongList(gcid: string): Promise<ExternalPlaylist | null
   return {
     source: "kugou",
     id: gcid,
-    title,
+    title: listinfo?.name ?? "未命名歌单",
     intro: listinfo?.intro || undefined,
     coverUrl: undefined,
     itemCount: items.length,
@@ -551,7 +400,7 @@ async function fetchKugouSongList(gcid: string): Promise<ExternalPlaylist | null
 
 /**
  * 拉取外部歌单。各平台按自身接口特性拉取：网易云先取 trackIds 再用批量歌曲详情补齐全部曲目，
- * QQ 音乐一次返回歌单元信息与全部曲目，酷狗按页循环直至拿满总数。
+ * QQ 音乐一次返回歌单元信息与全部曲目，酷狗普通歌单按页循环直至拿满总数，收藏列表分享页仅取内嵌预览。
  */
 export async function fetchExternalPlaylist(params: FetchExternalPlaylistParams): Promise<ExternalPlaylist> {
   switch (params.source) {

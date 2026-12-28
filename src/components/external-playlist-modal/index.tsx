@@ -624,7 +624,8 @@ const ExternalPlaylistModal = ({ isOpen, onOpenChange }: Props) => {
                   />
                   <p className="text-foreground-400 mt-2 text-xs">
                     网易云（music.163.com/#/playlist?id=…）、QQ
-                    音乐（y.qq.com/n/ryqq/playlist/…）；酷狗支持网页版歌单地址（…/yy/special/single/…）与收藏列表分享链接（m.kugou.com/songlist/gcid_…，会尽量拉取全量，失败时回退分享页预览）
+                    音乐（y.qq.com/n/ryqq/playlist/…）；酷狗支持网页版歌单地址（…/yy/special/single/…）与收藏列表分享链接（m.kugou.com/songlist/gcid_…，仅展示分享页前
+                    10 首预览）
                   </p>
                 </Tab>
                 <Tab key="manual" title="手动输入">

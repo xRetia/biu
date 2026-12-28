@@ -93,12 +93,6 @@ declare global {
     fetchKugouPlaylistPage: (id: string, page: number) => Promise<KugouPlaylistResponse>;
     /** 拉取酷狗收藏列表分享页 HTML（内嵌 window.$output 数据，仅含前 10 首预览） */
     fetchKugouSongListPage: (gcid: string) => Promise<string>;
-    /** 拉取酷狗云歌单（收藏列表）一页歌曲（global_collection_id 形如 collection_3_{uid}_{n}_0） */
-    fetchKugouCollectionPage: (
-      globalCollectionId: string,
-      beginIdx: number,
-      pagesize: number,
-    ) => Promise<KugouCollectionPageResponse>;
     /** 为日文歌词添加假名注音（返回带 ruby 标记的 HTML 片段） */
     addFurigana: (text: string) => Promise<string>;
     /** 准备假名注音词典模块（缺失时后台下载） */

@@ -194,26 +194,3 @@ interface KugouPlaylistResponse {
     page?: number;
   };
 }
-
-/** 酷狗云歌单（收藏列表）分页接口响应（gateway.kugou.com/pubsongs/v2/get_other_list_file_nofilt） */
-interface KugouCollectionPageResponse {
-  status?: number;
-  error_code?: number;
-  errmsg?: string;
-  data?: {
-    count?: number;
-    begin_idx?: number;
-    pagesize?: number;
-    list_info?: {
-      name?: string;
-      listid?: number;
-      list_create_userid?: number;
-      global_collection_id?: string;
-    };
-    songs?: Array<{
-      name?: string;
-      timelen?: number;
-      hash?: string;
-    }>;
-  };
-}
