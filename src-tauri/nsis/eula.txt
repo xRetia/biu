@@ -1,0 +1,110 @@
+Biu 音乐播放器（BiuMusic）最终用户许可协议与开源声明
+
+请在使用本软件前仔细阅读以下全部内容。安装或使用本软件，即表示您已阅读、理解并同意本协议的全部条款；如不同意，请取消安装并删除本软件。
+
+一、开源第三方声明
+
+1. BiuMusic（以下简称“本软件”）是一款开源第三方音乐播放器，基于开源项目 https://github.com/wood3n/biu 延续开发。本软件的源代码、许可证与更新信息以项目仓库 https://github.com/biumuisc/biumusic 为准。
+2. 本软件与哔哩哔哩（bilibili，以下简称“B 站”）官方没有任何关联、合作、授权或背书关系，不是 B 站官方客户端，也不代表 B 站立场。本软件中出现的第三方名称与商标归其各自权利人所有。
+3. 本软件仅通过公开接口与用户本人账户授权获取数据，音频、视频、歌词、封面等所有内容的版权归原作者与平台所有，本软件不主张任何权利。
+
+二、免责声明与使用限制
+
+1. 本软件仅供学习、研究与个人非商业用途使用。软件内任何与 B 站相关的内容与功能，均禁止用于任何形式的商业用途（包括但不限于销售、收费服务、广告变现、商业集成等），仅供个人小规模试用。
+2. 我们倡导您在试用后 24 小时内卸载并删除本软件及其相关数据，不建议将其作为长期使用或替代官方客户端的工具。
+3. 使用本软件可能存在账号被冻结、被风控限制、功能受限或其他不利后果的风险，请您自行衡量并自行承担由此产生的一切后果，开发者不承担任何责任。
+4. 请合理使用本软件：控制请求频率，避免高频轮询与异常流量；遵守 B 站的《用户协议》《社区规则》及相关法律法规；尊重创作者权益与平台规则，以保障本软件与相关接口的长期可用。
+5. 严禁将本软件用于绕过登录、会员权限、DRM 或任何加密保护措施，严禁批量爬取、恶意抓取、干扰或破坏平台服务，严禁任何违反平台规则与法律法规的行为。
+6. 本软件按“现状”提供，不附带任何明示或默示的担保。在法律允许的最大范围内，开发者不对因使用或无法使用本软件而造成的任何直接或间接损失承担责任。
+
+三、开源许可证信息
+
+本软件以 PolyForm Noncommercial License 1.0.0（非商业许可）发布。
+许可证官方链接：https://polyformproject.org/licenses/noncommercial/1.0.0
+Required Notice: Copyright (c) 2022–2025 wood3n
+
+以下为许可证全文（与项目根目录 LICENSE 文件一致）：
+
+# PolyForm Noncommercial License 1.0.0
+
+<https://polyformproject.org/licenses/noncommercial/1.0.0>
+
+Required Notice: Copyright (c) 2022–2025 wood3n
+
+## Acceptance
+
+In order to get any license under these terms, you must agree to them as both strict obligations and conditions to all your licenses.
+
+## Copyright License
+
+The licensor grants you a copyright license for the software to do everything you might do with the software that would otherwise infringe the licensor's copyright in it for any permitted purpose. However, you may only distribute the software according to Distribution License and make changes or new works based on the software according to Changes and New Works License.
+
+## Distribution License
+
+The licensor grants you an additional copyright license to distribute copies of the software. Your license to distribute covers distributing the software with changes and new works permitted by Changes and New Works License.
+
+## Notices
+
+You must ensure that anyone who gets a copy of any part of the software from you also gets a copy of these terms or the URL for them above, as well as copies of any plain-text lines beginning with `Required Notice:` that the licensor provided with the software. For example:
+
+> Required Notice: Copyright Yoyodyne, Inc. (http://example.com)
+
+## Changes and New Works License
+
+The licensor grants you an additional copyright license to make changes and new works based on the software for any permitted purpose.
+
+## Patent License
+
+The licensor grants you a patent license for the software that covers patent claims the licensor can license, or becomes able to license, that you would infringe by using the software.
+
+## Noncommercial Purposes
+
+Any noncommercial purpose is a permitted purpose.
+
+## Personal Uses
+
+Personal use for research, experiment, and testing for the benefit of public knowledge, personal study, private entertainment, hobby projects, amateur pursuits, or religious observance, without any anticipated commercial application, is use for a permitted purpose.
+
+## Noncommercial Organizations
+
+Use by any charitable organization, educational institution, public research organization, public safety or health organization, environmental protection organization, or government institution is use for a permitted purpose regardless of the source of funding or obligations resulting from the funding.
+
+## Fair Use
+
+You may have "fair use" rights for the software under the law. These terms do not limit them.
+
+## No Other Rights
+
+These terms do not allow you to sublicense or transfer any of your licenses to anyone else, or prevent the licensor from granting licenses to anyone else. These terms do not imply any other licenses.
+
+## Patent Defense
+
+If you make any written claim that the software infringes or contributes to infringement of any patent, your patent license for the software granted under these terms ends immediately. If your company makes such a claim, your patent license ends immediately for work on behalf of your company.
+
+## Violations
+
+The first time you are notified in writing that you have violated any of these terms, or done anything with the software not covered by your licenses, your licenses can nonetheless continue if you come into full compliance with these terms, and take practical steps to correct past violations, within 32 days of receiving notice. Otherwise, all your licenses end immediately.
+
+## No Liability
+
+As far as the law allows, the software comes as is, without any warranty or condition, and the licensor will not be liable to you for any damages arising out of these terms or the use or nature of the software, under any kind of legal claim.
+
+## Definitions
+
+The licensor is the individual or entity offering these terms, and the software is the software the licensor makes available under these terms.
+
+You refers to the individual or entity agreeing to these terms.
+
+Your company is any legal entity, sole proprietorship, or other kind of organization that you work for, plus all organizations that have control over, are under the control of, or are under common control with that organization. Control means ownership of substantially all the assets of an entity, or the power to direct its management and policies by vote, contract, or otherwise. Control can be direct or indirect.
+
+Your licenses are all the licenses granted to you for the software under these terms.
+
+Use means anything you do with the software requiring one of your licenses.
+
+四、其他组件与致谢
+
+1. biuroom（一起听服务端组件）采用 GNU Affero General Public License v3.0（AGPL-3.0）许可，详见项目内 biuroom/LICENSE 文件。
+2. FFmpeg 组件遵循其自带许可（以所用构建附带的许可证为准），详见项目内 src-tauri/resources/ffmpeg-libs 目录下的 LICENSE 文件及各平台子目录中的许可说明。
+3. 本项目的接口资料引用并鸣谢 SocialSisterYi/bilibili-API-collect（https://github.com/SocialSisterYi/bilibili-API-collect），相关资料遵循 CC-BY-NC 4.0 许可，仅用于学习与研究，不涉及任何商业用途。
+
+完整条款以项目仓库中的 LICENSE 文件为准。如涉及权利或合规问题，请通过项目仓库 Issues 反馈。

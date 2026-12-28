@@ -1177,7 +1177,7 @@
             </svg>
             <span id="dlLabel">下载最新版本</span>
           </a>
-          <p class="ver" id="ver" aria-label="当前版本 v3.3.0，最新版">
+          <p class="ver" id="ver" aria-label="当前版本 v4.0.0，最新版">
             <span class="ver-label" aria-hidden="true">当前版本</span>
             <span class="ver-num" id="verNum" aria-hidden="true"></span>
             <span class="ver-latest" aria-hidden="true">最新版</span>
@@ -1471,7 +1471,7 @@
 git clone https://github.com/biumuisc/biumusic
 cd biu
 pnpm install
-pnpm dev        # 起开发服务器并拉起 Electron
+pnpm dev        # 起开发服务器并拉起 Tauri 桌面端
 pnpm build      # 产出各平台安装包
 pnpm test       # Vitest</pre
           >
@@ -1546,7 +1546,7 @@ pnpm test       # Vitest</pre
           <a href="https://github.com/SocialSisterYi/bilibili-API-collect">bilibili-API-collect</a> 的接口整理（CC-BY-NC
           4.0），以及 <a href="https://github.com/cjlworld">@cjlworld</a> 维护的 AUR 软件包。
         </p>
-        <p>Electron + React + TypeScript · PolyForm-Noncommercial-1.0.0</p>
+        <p>Tauri 2 + React + TypeScript · PolyForm-Noncommercial-1.0.0</p>
       </div>
     </footer>
 
@@ -1593,8 +1593,9 @@ pnpm test       # Vitest</pre
 
       // 下载按钮：按当前系统和架构直接指向对应安装包，点一下就开始下载
       (() => {
-        const VERSION = "3.3.0-xretia";
-        const BASE = `https://github.com/biumuisc/biumusic/releases/download/v${VERSION}`;
+        // 对外展示版本号为 4.0.0；下载指向的实际 release tag 可能带预发布后缀，两者分开维护
+        const RELEASE_TAG = "4.0.0-xretia";
+        const BASE = `https://github.com/biumuisc/biumusic/releases/download/v${RELEASE_TAG}`;
         const btn = document.getElementById("dlBtn");
         const label = document.getElementById("dlLabel");
         const ua = navigator.userAgent;
@@ -1611,11 +1612,12 @@ pnpm test       # Vitest</pre
                 : "";
 
         const pick = arch => {
-          if (os === "windows") return { file: `Biu-${VERSION}-win-setup-${arch}.exe`, text: "Windows" };
-          if (os === "mac") return { file: `Biu-${VERSION}-mac-${arch}.dmg`, text: "macOS" };
+          // Release 产物名带 v 前缀（Biu-v4.0.0-xretia-win-setup-x64.exe），RELEASE_TAG 本身不带 v
+          if (os === "windows") return { file: `Biu-v${RELEASE_TAG}-win-setup-${arch}.exe`, text: "Windows" };
+          if (os === "mac") return { file: `Biu-v${RELEASE_TAG}-mac-${arch}.dmg`, text: "macOS" };
           // AppImage 的架构名是 x86_64 / arm64，和 Windows / macOS 的 x64 不一致
           if (os === "linux") {
-            return { file: `Biu-${VERSION}-linux-${arch === "x64" ? "x86_64" : arch}.AppImage`, text: "Linux" };
+            return { file: `Biu-v${RELEASE_TAG}-linux-${arch === "x64" ? "x86_64" : arch}.AppImage`, text: "Linux" };
           }
           return null;
         };
@@ -1645,11 +1647,11 @@ pnpm test       # Vitest</pre
           .catch(() => {});
       })();
 
-      // 版本号：滚动到 3.3.0
+      // 版本号：滚动到 4.0.0
       (() => {
         const box = document.getElementById("verNum");
         if (!box) return;
-        const target = "3.3.0";
+        const target = "4.0.0";
         const rows = "0123456789"
           .repeat(3)
           .split("")

@@ -2,9 +2,15 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "targets": ["nsis"],
+    "licenseFile": "./nsis/eula.txt",
     "windows": {
       "nsis": {
-        "installerHooks": "./nsis/hooks.nsh"
+        "installerIcon": "./icons/icon.ico",
+        "uninstallerIcon": "./icons/icon.ico",
+        "installerHooks": "./nsis/hooks.nsh",
+        "template": "./nsis/installer.nsi",
+        "languages": ["SimpChinese"],
+        "displayLanguageSelector": false
       }
     }
   }
