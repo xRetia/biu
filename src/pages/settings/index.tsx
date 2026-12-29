@@ -4,7 +4,6 @@ import { useForm } from "react-hook-form";
 import { Tab, Tabs } from "@heroui/react";
 import { useShallow } from "zustand/react/shallow";
 
-import { normalizeAnimationFps } from "@/common/audio/frame-rate";
 import ScrollContainer from "@/components/scroll-container";
 import { useAppUpdateStore } from "@/store/app-update";
 import { useSettings } from "@/store/settings";
@@ -37,7 +36,6 @@ const useSystemSettingsForm = () => {
     reportPlayHistory,
     sideMenuCollapsedCenter,
     marqueeEnabled,
-    animationFps,
     desktopLyricsEnabled,
     desktopLyricsLocked,
     desktopLyricsFontSize,
@@ -66,7 +64,6 @@ const useSystemSettingsForm = () => {
       reportPlayHistory: s.reportPlayHistory,
       sideMenuCollapsedCenter: s.sideMenuCollapsedCenter,
       marqueeEnabled: s.marqueeEnabled,
-      animationFps: s.animationFps,
       desktopLyricsEnabled: s.desktopLyricsEnabled,
       desktopLyricsLocked: s.desktopLyricsLocked,
       desktopLyricsFontSize: s.desktopLyricsFontSize,
@@ -111,7 +108,6 @@ const useSystemSettingsForm = () => {
       reportPlayHistory,
       sideMenuCollapsedCenter,
       marqueeEnabled,
-      animationFps: normalizeAnimationFps(animationFps),
       desktopLyricsEnabled,
       desktopLyricsLocked,
       desktopLyricsFontSize,
@@ -168,7 +164,7 @@ const SettingsPage = () => {
             <Tab key="system" title="常规设置">
               <SystemSettingsTab {...system} />
             </Tab>
-            <Tab key="playback" title="播放">
+            <Tab key="playback" title="播放设置">
               <PlaybackSettingsTab audioQuality={system.audioQuality} control={system.control} />
             </Tab>
             <Tab key="desktopLyrics" title="桌面歌词">

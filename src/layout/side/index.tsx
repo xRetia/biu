@@ -4,6 +4,7 @@ import { Button, useDisclosure } from "@heroui/react";
 import { RiArrowLeftDoubleLine, RiArrowRightDoubleLine } from "@remixicon/react";
 import clx from "classnames";
 
+import ExternalImportStatusModal from "@/components/external-import-status-modal";
 import FavoritesEditModal from "@/components/favorites-edit-modal";
 import ScrollContainer from "@/components/scroll-container";
 import { useSettings } from "@/store/settings";
@@ -198,6 +199,7 @@ const SideNav = () => {
         isOpen={isFavoritesEditModalOpen}
         onOpenChange={handleFavoritesEditModalChange}
       />
+      <ExternalImportStatusModal />
     </>
   );
 };

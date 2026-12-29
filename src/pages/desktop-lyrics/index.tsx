@@ -16,7 +16,6 @@ import type { DesktopLyricsViewSettings } from "@/common/utils/desktop-lyrics";
 import type { MiniPlayerMainStateSnapshot } from "@/common/utils/mini-player";
 import type { WebPlayerParams } from "@/service/web-player";
 
-import { normalizeAnimationFps } from "@/common/audio/frame-rate";
 import {
   createDesktopLyricsChannel,
   DESKTOP_LYRICS_FONT_SIZE_MAX,
@@ -249,7 +248,6 @@ const DesktopLyrics = () => {
       color: s.desktopLyricsColor,
       activeColor: s.desktopLyricsActiveColor,
       lineMode: s.desktopLyricsLineMode,
-      animationFps: normalizeAnimationFps(s.animationFps),
       furigana: s.showLyricsFurigana,
     })),
   );
@@ -258,7 +256,7 @@ const DesktopLyrics = () => {
   // 两个窗口各持一份内存 settings，歌词条直接写盘会把主窗口的旧值覆盖回去
   const [local, setLocal] = useState<DesktopLyricsViewSettings | null>(null);
   const view = local ?? persisted;
-  const { fontFamily, fontSize, locked, color, activeColor, lineMode, animationFps, furigana } = view;
+  const { fontFamily, fontSize, locked, color, activeColor, lineMode, furigana } = view;
 
   const [snapshot, setSnapshot] = useState<MiniPlayerMainStateSnapshot | null>(null);
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
@@ -281,11 +279,7 @@ const DesktopLyrics = () => {
   const lyricsRef = useRef<LyricLine[]>([]);
   const offsetRef = useRef(0);
   const activeIndexRef = useRef(-1);
-  const frameIntervalRef = useRef(1000 / 60);
-
-  useEffect(() => {
-    frameIntervalRef.current = 1000 / animationFps;
-  }, [animationFps]);
+  const frameIntervalRef = useRef(1000 / 90);
 
   /** 本窗口估算的「此刻」歌词时间（已含偏移） */
   const estimateLyricsMs = (now: number) => {
@@ -334,7 +328,7 @@ const DesktopLyrics = () => {
     writeProgress(end <= start ? 1 : Math.min(1, Math.max(0, (currentMs - start) / (end - start))));
   };
 
-  // 逐帧推进上色边界（帧率取共享的「动画帧率」设置，歌词条那份由主窗口镜像推过来）
+  // 逐帧推进上色边界（固定 90 FPS 门控）
   useEffect(() => {
     let rafId = 0;
     let lastAt = 0;

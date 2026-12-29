@@ -73,8 +73,10 @@ const Theme = ({ children }: Props) => {
       : (Themes[themeName].colors?.background as string);
 
     if (_primaryColor) {
-      rootStyle.setProperty("--heroui-primary", hexToHsl(_primaryColor));
+      const primaryHsl = hexToHsl(_primaryColor);
+      rootStyle.setProperty("--heroui-primary", primaryHsl);
       rootStyle.setProperty("--heroui-primary-foreground", hexToHsl("#ffffff"));
+      rootStyle.setProperty("--heroui-focus", primaryHsl);
     }
     if (_backgroundColor) {
       rootStyle.setProperty("--heroui-background", hexToHsl(_backgroundColor));

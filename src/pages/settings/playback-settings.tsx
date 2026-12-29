@@ -18,7 +18,7 @@ export const PlaybackSettingsTab = ({ audioQuality, control }: PlaybackSettingsT
 
   return (
     <Form className="space-y-6">
-      <h2>播放</h2>
+      <h2>播放设置</h2>
       {supportsVolumeMixer && (
         <div className="flex w-full items-center justify-between">
           <div className="mr-6 space-y-1">

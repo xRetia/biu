@@ -48,6 +48,10 @@ export interface ExternalPlaylistImportTask {
   progress: { done: number; total: number };
   /** 当前后台写入收藏夹的进度 */
   favProgress?: { done: number; total: number };
+  /** 用户主动停止导入 */
+  cancelled?: boolean;
+  /** 导入结果弹窗是否已查看（自动弹出只弹一次） */
+  resultSeen?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -87,10 +91,18 @@ interface Action {
     unmatched: MatchResultItem[],
     final?: boolean,
   ) => void;
-  /** 一批收藏夹/歌单写入结束：清除 favPending，并标记失败项 */
-  applyFavWriteResults: (mediaId: number | string, failedSongs: ExternalPlaylistItem[]) => void;
+  /** 一批收藏夹/歌单写入结束：清除 favPending，并标记失败项（传 attemptedSongs 时只处理尝试过的歌曲） */
+  applyFavWriteResults: (
+    mediaId: number | string,
+    failedSongs: ExternalPlaylistItem[],
+    attemptedSongs?: ExternalPlaylistItem[],
+  ) => void;
   /** 结束任务（无待搜索歌曲或搜索异常退出） */
   finishTask: (mediaId: number | string) => void;
+  /** 标记任务已被用户主动停止 */
+  markCancelled: (mediaId: number | string) => void;
+  /** 标记导入结果弹窗已查看 */
+  markResultSeen: (mediaId: number | string) => void;
   /** 记录某首歌加入收藏夹/歌单失败，后续可重试 */
   markFavFailed: (mediaId: number | string, song: ExternalPlaylistItem) => void;
   /** 清除收藏失败标记 */
@@ -370,19 +382,38 @@ export const useExternalPlaylistImportStore = create<State & Action>()(
         get().setBindingsFromMatches(matched, source);
       },
 
-      applyFavWriteResults: (taskKey, failedSongs) => {
+      applyFavWriteResults: (taskKey, failedSongs, attemptedSongs) => {
         set(state => {
           const task = state.tasks[String(taskKey)];
           if (!task) return;
           const failedKeys = new Set(failedSongs.map(songKey));
+          const attemptedKeys = attemptedSongs ? new Set(attemptedSongs.map(songKey)) : null;
           for (const record of task.records) {
             if (record.status !== "matched" || !record.favPending) continue;
+            if (attemptedKeys && !attemptedKeys.has(songKey(record.song))) continue;
             record.favPending = false;
             record.favFailed = failedKeys.has(songKey(record.song));
           }
           const total = task.favProgress?.total ?? 0;
           task.favProgress = { done: total, total };
           task.updatedAt = Date.now();
+        });
+      },
+
+      markCancelled: taskKey => {
+        set(state => {
+          const task = state.tasks[String(taskKey)];
+          if (!task) return;
+          task.cancelled = true;
+          task.updatedAt = Date.now();
+        });
+      },
+
+      markResultSeen: taskKey => {
+        set(state => {
+          const task = state.tasks[String(taskKey)];
+          if (!task) return;
+          task.resultSeen = true;
         });
       },
 

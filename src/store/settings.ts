@@ -89,7 +89,6 @@ export const useSettings = create<AppSettings & SettingsActions>()(
           playbarCollapsed: state.playbarCollapsed,
           sideMenuCollapsedCenter: state.sideMenuCollapsedCenter,
           marqueeEnabled: state.marqueeEnabled,
-          animationFps: state.animationFps,
           desktopLyricsEnabled: state.desktopLyricsEnabled,
           desktopLyricsLocked: state.desktopLyricsLocked,
           desktopLyricsFontSize: state.desktopLyricsFontSize,

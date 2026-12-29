@@ -1,0 +1,29 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Window size="480,430" sizebox="0,0,0,0" caption="0,0,0,430" showshadow="true" shadowimage="bk_shadow.png" shadowsize="14" shadowcorner="14,14,14,14">
+  <Font id="0" name="Microsoft YaHei UI" size="13" bold="false" default="true" />
+  <Font id="1" name="Microsoft YaHei UI" size="12" bold="true" />
+  <Font id="2" name="Microsoft YaHei UI" size="24" bold="false" />
+  <Font id="3" name="Microsoft YaHei UI" size="16" bold="false" />
+  <Font id="4" name="宋体" size="32" bold="false" />
+  <Font id="5" name="Microsoft YaHei UI" size="14" bold="false" />
+  <Font id="6" name="Microsoft YaHei UI" size="15" bold="true" />
+  <Font id="7" name="Microsoft YaHei UI" size="13" bold="false" />
+  <Font id="8" name="Microsoft YaHei UI" size="20" bold="true" />
+  <Font id="9" name="Microsoft YaHei UI" size="12" bold="false" />
+  <Include source="default.xml" />
+  <VerticalLayout>
+    <TabLayout name="wizardTab">
+      <Include source="configpage.xml" />
+      <Include source="installingpage.xml" />
+      <Include source="finishpage.xml" />
+      <Include source="uninstallpage.xml" />
+      <Include source="uninstallingpage.xml" />
+      <Include source="uninstallfinishpage.xml" />
+    </TabLayout>
+    <HorizontalLayout float="true" inset="0,4,12,0" pos="0,0,480,30">
+      <Container />
+      <Button name="btnClose" width="22" height="22" normalimage="public\button\btn_wnd_white_close.png" hotimage="public\button\btn_wnd_close_hovered.png" pushedimage="public\button\btn_wnd_close_pushed.png" />
+    </HorizontalLayout>
+    <Include source="opensourcepage.xml" />
+  </VerticalLayout>
+</Window>

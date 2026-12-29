@@ -11,16 +11,14 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { Button, Tooltip, addToast } from "@heroui/react";
+import { Button, Spinner, Tooltip, addToast } from "@heroui/react";
 import {
   RiAddLine,
   RiArrowDownSLine,
   RiDeleteBinLine,
   RiEdit2Line,
-  RiErrorWarningLine,
   RiEyeOffLine,
   RiFileList3Line,
-  RiImportLine,
   RiLink,
   RiLogoutCircleLine,
   RiPlayCircleLine,
@@ -37,7 +35,6 @@ import { getBbpPlaylistShareLink, getBiuShareLink, getFavFolderShareLink } from 
 import { isSyncplayRequestBlocked } from "@/common/utils/syncplay-controller";
 import AddFavLinkModal from "@/components/add-fav-link-modal";
 import { type ContextMenuItem } from "@/components/context-menu";
-import ExternalPlaylistModal from "@/components/external-playlist-modal";
 import MenuGroup from "@/components/menu/menu-group";
 import ShareFavModal from "@/components/share-fav-modal";
 import SortableMenuItem from "@/layout/side/collection/sortable-menu-item";
@@ -47,6 +44,7 @@ import { postFavFolderUnfav } from "@/service/fav-folder-unfav";
 import { getUserVideoArchivesList } from "@/service/user-video-archives-list";
 import { useBBPPlaylistStore } from "@/store/bbp-playlist";
 import { useBBPTokenStore } from "@/store/bbp-token";
+import { useExternalImportStatusStore } from "@/store/external-import-status";
 import { useExternalPlaylistImportStore } from "@/store/external-playlist-import";
 import { getItemKey, useFavoritesStore, type FavoriteItem } from "@/store/favorite";
 import { useModalStore } from "@/store/modal";
@@ -101,7 +99,6 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
     sourceLabel?: string;
   } | null>(null);
   const [isAddLinkOpen, setIsAddLinkOpen] = useState(false);
-  const [isExternalOpen, setIsExternalOpen] = useState(false);
 
   // 用字符串 selector 避免后台搜索每写一次进度就重渲染整个侧栏；只有任务集合/运行状态变化才重渲染
   const externalTaskKeys = useExternalPlaylistImportStore(state => Object.keys(state.tasks).join(","));
@@ -411,17 +408,15 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
       const isBilibili = favorite.source === "bilibili";
       onOpenConfirmModal({
         title: favorite.title ? `从侧边栏移除「${favorite.title}」？` : "从侧边栏移除该收藏夹？",
-        description: isBilibili
-          ? "只会从 Biu 侧边栏隐藏，不会删除你在 B 站的收藏夹。"
-          : "只会从 Biu 侧边栏隐藏，不会删除该歌单。",
-        confirmText: "移除",
-        type: "warning",
+        description: "收藏夹将从本地删除，但仍然保留在服务器上",
+        confirmText: "删除",
+        type: "danger",
         onConfirm: async () => {
           const key = getItemKey(favorite);
           updateSettings({ hiddenMenuKeys: Array.from(new Set([...hiddenMenuKeys, key])) });
           rmCreatedFavorite(key);
           addToast({
-            title: isBilibili ? "已从侧边栏移除，未删除 B 站收藏夹" : "已从侧边栏移除，未删除歌单",
+            title: isBilibili ? "已从本地删除，B 站收藏夹仍然保留" : "已从本地删除，歌单仍然保留在服务器上",
             color: "success",
           });
           return true;
@@ -429,6 +424,50 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
       });
     },
     [hiddenMenuKeys, onOpenConfirmModal, rmCreatedFavorite, updateSettings],
+  );
+
+  const handleDeleteBBPPlaylist = useCallback(
+    (favorite: FavoriteItem) => {
+      const bbpId = favorite.bbpId;
+      if (!bbpId) {
+        handleDeleteFavorite(favorite);
+        return;
+      }
+      onOpenConfirmModal({
+        title: favorite.title ? `删除歌单「${favorite.title}」？` : "删除该歌单？",
+        description: "将删除 BBPlayer 服务器上的歌单并清除本地记录，成员将无法再访问该歌单",
+        confirmText: "删除",
+        type: "danger",
+        onConfirm: async () => {
+          const key = getItemKey(favorite);
+          let remoteDeleted = false;
+          try {
+            // 远程已删除时 store 会同步清理 playlists/playlistCache
+            await useBBPPlaylistStore.getState().deletePlaylist(bbpId);
+            remoteDeleted = true;
+          } catch {
+            // 远程删除失败也要清理本地，避免只隐藏不删除
+          }
+          if (!remoteDeleted) {
+            useBBPPlaylistStore.setState(state => ({
+              playlists: state.playlists.filter(item => item.id !== bbpId),
+              playlistCache: Object.fromEntries(Object.entries(state.playlistCache).filter(([id]) => id !== bbpId)),
+            }));
+          }
+          rmCreatedFavorite(key);
+          rmCollectedFavorite(key);
+          if (hiddenMenuKeys.includes(key)) {
+            updateSettings({ hiddenMenuKeys: hiddenMenuKeys.filter(item => item !== key) });
+          }
+          addToast({
+            title: remoteDeleted ? "歌单已删除" : "远程删除失败，已从本地删除",
+            color: remoteDeleted ? "success" : "warning",
+          });
+          return true;
+        },
+      });
+    },
+    [handleDeleteFavorite, hiddenMenuKeys, onOpenConfirmModal, rmCollectedFavorite, rmCreatedFavorite, updateSettings],
   );
 
   const handleUnfavoriteFavorite = useCallback(
@@ -545,7 +584,11 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
           handleHideMenu(getItemKey(item));
           break;
         case "delete":
-          handleDeleteFavorite(item);
+          if (item.source === "bbplayer" && item.bbpId) {
+            handleDeleteBBPPlaylist(item);
+          } else {
+            handleDeleteFavorite(item);
+          }
           break;
         case "leave":
           handleLeaveBBPPlaylist(item);
@@ -556,6 +599,7 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
     },
     [
       handleAddFavoriteToPlaylist,
+      handleDeleteBBPPlaylist,
       handleDeleteFavorite,
       handleHideMenu,
       handleLeaveBBPPlaylist,
@@ -771,8 +815,8 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
         mid: item.mid,
         source: item.source,
         role: item.role,
-        endContent: isSearching ? <RiErrorWarningLine size={15} className="text-warning" /> : undefined,
-        onEndContentPress: isSearching ? () => navigate(`/external-playlist/${taskKey}`) : undefined,
+        endContent: isSearching ? <Spinner size="sm" color="primary" className="scale-75" /> : undefined,
+        onEndContentPress: isSearching ? () => useExternalImportStatusStore.getState().open(taskKey) : undefined,
       };
     });
 
@@ -796,22 +840,6 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
             </Button>
           </Tooltip>
         ) : null}
-        <Tooltip
-          closeDelay={150}
-          content="导入外部歌单"
-          classNames={{ base: "pointer-events-none", content: "pointer-events-none" }}
-        >
-          <Button
-            isIconOnly
-            variant="light"
-            radius="md"
-            size="sm"
-            className="h-auto w-auto min-w-auto p-1"
-            onPress={() => setIsExternalOpen(true)}
-          >
-            <RiImportLine size={16} />
-          </Button>
-        </Tooltip>
       </div>
     );
 
@@ -827,15 +855,18 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
         if (item.source === "bbplayer") {
           const menus = item.role === "owner" ? bbpOwnerContextMenus : bbpEditorContextMenus;
           if (item.bbpId && externalTaskKeySet.has(item.bbpId)) {
-            return [...menus, { key: "match-details", label: "匹配详情", icon: <RiFileList3Line size={18} /> }];
+            const insertAt = menus.findIndex(menu => menu.key === "delete" || menu.key === "leave");
+            const importDetails = { key: "match-details", label: "导入详情", icon: <RiFileList3Line size={18} /> };
+            if (insertAt === -1) return [...menus, importDetails];
+            return [...menus.slice(0, insertAt), importDetails, ...menus.slice(insertAt)];
           }
           return menus;
         }
         if (externalTaskKeySet.has(String(item.id))) {
-          return [
-            ...createdContextMenus,
-            { key: "match-details", label: "匹配详情", icon: <RiFileList3Line size={18} /> },
-          ];
+          const importDetails = { key: "match-details", label: "导入详情", icon: <RiFileList3Line size={18} /> };
+          const insertAt = createdContextMenus.findIndex(menu => menu.key === "delete" || menu.key === "leave");
+          if (insertAt === -1) return [...createdContextMenus, importDetails];
+          return [...createdContextMenus.slice(0, insertAt), importDetails, ...createdContextMenus.slice(insertAt)];
         }
         return createdContextMenus;
       },
@@ -931,7 +962,6 @@ const Collection = ({ isCollapsed, onOpenAddFavorite, onOpenEditFavorite, onOpen
         sourceLabel={shareTarget?.sourceLabel}
       />
       <AddFavLinkModal isOpen={isAddLinkOpen} onOpenChange={setIsAddLinkOpen} />
-      <ExternalPlaylistModal isOpen={isExternalOpen} onOpenChange={setIsExternalOpen} />
     </>
   );
 };

@@ -20,6 +20,7 @@ import { RiErrorWarningLine } from "@remixicon/react";
 import { z } from "zod";
 
 import { isPrivateFav } from "@/common/utils/fav";
+import { ExternalPlaylistImportFlow } from "@/components/external-playlist-modal";
 import ImageUpload from "@/components/image-upload";
 import { postFavFolderAdd } from "@/service/fav-folder-add";
 import { postFavFolderEdit } from "@/service/fav-folder-edit";
@@ -60,8 +61,10 @@ const FavoritesEditModal = ({ mid, bbpId, source = "bilibili", isOpen, onOpenCha
   const isEditMode = Boolean(mid || bbpId);
 
   // 新建模式下当前选中的来源
-  const [activeSource, setActiveSource] = useState<"bilibili" | "bbplayer">(source);
+  const [activeSource, setActiveSource] = useState<"bilibili" | "bbplayer" | "external">(source);
   const effectiveSource = isEditMode ? (bbpId ? "bbplayer" : "bilibili") : activeSource;
+  // 导入外部歌单流程是否正在匹配/创建
+  const [importBusy, setImportBusy] = useState(false);
 
   // 检查 BBPlayer 是否已登录
   const bbpToken = useBBPTokenStore(state => state.token);
@@ -256,11 +259,11 @@ const FavoritesEditModal = ({ mid, bbpId, source = "bilibili", isOpen, onOpenCha
   return (
     <Modal
       radius="md"
-      size="md"
+      size={effectiveSource === "external" ? "lg" : "md"}
       scrollBehavior="inside"
       isOpen={isOpen}
       onOpenChange={onOpenChange}
-      isDismissable={!isSubmitting}
+      isDismissable={!isSubmitting && !importBusy}
       disableAnimation
     >
       <ModalContent>
@@ -273,7 +276,7 @@ const FavoritesEditModal = ({ mid, bbpId, source = "bilibili", isOpen, onOpenCha
                 <Tabs
                   aria-label="选择类型"
                   selectedKey={effectiveSource}
-                  onSelectionChange={key => setActiveSource(key as "bilibili" | "bbplayer")}
+                  onSelectionChange={key => setActiveSource(key as "bilibili" | "bbplayer" | "external")}
                   classNames={{
                     cursor: "rounded-medium",
                     tabList: "bg-default-200/80 dark:bg-default-100/10",
@@ -285,6 +288,7 @@ const FavoritesEditModal = ({ mid, bbpId, source = "bilibili", isOpen, onOpenCha
                 >
                   <Tab key="bilibili" title="B站收藏夹" />
                   <Tab key="bbplayer" title="BBPlayer 共享歌单" isDisabled={!bbpToken} />
+                  <Tab key="external" title="导入外部歌单" />
                 </Tabs>
                 {effectiveSource === "bbplayer" && !bbpToken && (
                   <p className="text-foreground-400 mt-1 text-xs">请先登录 BBPlayer 账号</p>
@@ -299,75 +303,62 @@ const FavoritesEditModal = ({ mid, bbpId, source = "bilibili", isOpen, onOpenCha
                 )}
               </div>
             )}
-            <ScrollContainer className="px-4">
-              <div className="flex flex-col space-y-4">
-                <Controller
-                  name="cover"
-                  control={control}
-                  render={({ field }) => (
-                    <ImageUpload
-                      value={field.value}
-                      onChange={field.onChange}
-                      disabled={isFetching || isSubmitting}
-                      width={120}
-                      height={effectiveSource === "bbplayer" ? 120 : 75}
-                      aspect={effectiveSource === "bbplayer" ? 1 : 16 / 9}
-                      hint={
-                        effectiveSource === "bbplayer"
-                          ? "建议上传正方形封面≥400×400，jpeg或png格式，图片≤5MB"
-                          : "建议上传高清封面≥960×600，jpeg或png格式，图片≤5MB"
-                      }
-                    />
-                  )}
-                />
-
-                <Controller
-                  name="title"
-                  control={control}
-                  render={({ field, fieldState }) => (
-                    <Input
-                      label="名称"
-                      labelPlacement="outside"
-                      value={field.value}
-                      onValueChange={field.onChange}
-                      onBlur={field.onBlur}
-                      placeholder={effectiveSource === "bbplayer" ? "请输入歌单名称" : "请输入收藏夹名称"}
-                      isRequired
-                      isDisabled={isFetching || isSubmitting}
-                      isInvalid={(touchedFields.title || isSubmitted) && !!fieldState.error}
-                      errorMessage={fieldState.error?.message}
-                    />
-                  )}
-                />
-
-                {effectiveSource === "bbplayer" ? (
+            {effectiveSource === "external" ? (
+              <ScrollContainer className="px-4 py-3 pb-4">
+                <ExternalPlaylistImportFlow onFinished={() => onOpenChange(false)} onBusyChange={setImportBusy} />
+              </ScrollContainer>
+            ) : (
+              <ScrollContainer className="px-4 pb-4">
+                <div className="flex flex-col space-y-4">
                   <Controller
-                    name="description"
+                    name="cover"
                     control={control}
                     render={({ field }) => (
-                      <Textarea
-                        label="简介"
-                        labelPlacement="outside"
-                        placeholder="可选，简单介绍此歌单"
-                        value={field.value ?? ""}
-                        onValueChange={field.onChange}
-                        onBlur={field.onBlur}
-                        minRows={4}
-                        isDisabled={isFetching || isSubmitting}
+                      <ImageUpload
+                        value={field.value}
+                        onChange={field.onChange}
+                        disabled={isFetching || isSubmitting}
+                        width={120}
+                        height={effectiveSource === "bbplayer" ? 120 : 75}
+                        aspect={effectiveSource === "bbplayer" ? 1 : 16 / 9}
+                        hint={
+                          effectiveSource === "bbplayer"
+                            ? "建议上传正方形封面≥400×400，jpeg或png格式，图片≤5MB"
+                            : "建议上传高清封面≥960×600，jpeg或png格式，图片≤5MB"
+                        }
                       />
                     )}
                   />
-                ) : (
-                  <>
+
+                  <Controller
+                    name="title"
+                    control={control}
+                    render={({ field, fieldState }) => (
+                      <Input
+                        label="名称"
+                        labelPlacement="outside"
+                        value={field.value}
+                        onValueChange={field.onChange}
+                        onBlur={field.onBlur}
+                        placeholder={effectiveSource === "bbplayer" ? "请输入歌单名称" : "请输入收藏夹名称"}
+                        isRequired
+                        isDisabled={isFetching || isSubmitting}
+                        isInvalid={(touchedFields.title || isSubmitted) && !!fieldState.error}
+                        errorMessage={fieldState.error?.message}
+                      />
+                    )}
+                  />
+
+                  {effectiveSource === "bbplayer" ? (
                     <Controller
-                      name="intro"
+                      name="description"
                       control={control}
                       render={({ field }) => (
                         <Textarea
                           label="简介"
                           labelPlacement="outside"
-                          placeholder="可选，简单介绍此收藏夹"
-                          value={field.value}
+                          placeholder="可选，简单介绍此歌单"
+                          value={field.value ?? ""}
                           onValueChange={field.onChange}
                           onBlur={field.onBlur}
                           minRows={4}
@@ -375,40 +366,62 @@ const FavoritesEditModal = ({ mid, bbpId, source = "bilibili", isOpen, onOpenCha
                         />
                       )}
                     />
+                  ) : (
+                    <>
+                      <Controller
+                        name="intro"
+                        control={control}
+                        render={({ field }) => (
+                          <Textarea
+                            label="简介"
+                            labelPlacement="outside"
+                            placeholder="可选，简单介绍此收藏夹"
+                            value={field.value}
+                            onValueChange={field.onChange}
+                            onBlur={field.onBlur}
+                            minRows={4}
+                            isDisabled={isFetching || isSubmitting}
+                          />
+                        )}
+                      />
 
-                    <Controller
-                      name="isPublic"
-                      control={control}
-                      render={({ field }) => (
-                        <Switch
-                          isSelected={Boolean(field.value)}
-                          onValueChange={field.onChange}
-                          isDisabled={isFetching || isSubmitting}
-                        >
-                          {field.value ? "公开" : "私密"}
-                        </Switch>
-                      )}
-                    />
-                  </>
-                )}
-              </div>
-            </ScrollContainer>
+                      <Controller
+                        name="isPublic"
+                        control={control}
+                        render={({ field }) => (
+                          <Switch
+                            isSelected={Boolean(field.value)}
+                            onValueChange={field.onChange}
+                            isDisabled={isFetching || isSubmitting}
+                          >
+                            {field.value ? "公开" : "私密"}
+                          </Switch>
+                        )}
+                      />
+                    </>
+                  )}
+                </div>
+              </ScrollContainer>
+            )}
           </ModalBody>
-          <ModalFooter>
-            <Button
-              variant="light"
-              onPress={() => {
-                reset();
-                onOpenChange(false);
-              }}
-              isDisabled={isSubmitting || isFetching}
-            >
-              取消
-            </Button>
-            <Button type="submit" color="primary" isLoading={isSubmitting} isDisabled={!isValid || isFetching}>
-              提交
-            </Button>
-          </ModalFooter>
+          {effectiveSource === "external" ? null : (
+            <ModalFooter className="justify-end">
+              <Button type="submit" color="primary" isLoading={isSubmitting} isDisabled={!isValid || isFetching}>
+                {isEditMode ? "提交" : "创建收藏夹"}
+              </Button>
+              <Button
+                variant="flat"
+                color="default"
+                onPress={() => {
+                  reset();
+                  onOpenChange(false);
+                }}
+                isDisabled={isSubmitting || isFetching}
+              >
+                取消
+              </Button>
+            </ModalFooter>
+          )}
         </form>
       </ModalContent>
     </Modal>

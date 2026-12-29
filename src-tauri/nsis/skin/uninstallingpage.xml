@@ -1,0 +1,19 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Windows>
+<!-- 卸载进度 -->
+  <VerticalLayout>
+    <VerticalLayout width="480" height="250" bkimage="file='form\pic.png'" />
+    <VerticalLayout bkcolor="#FFFFFFFF">
+      <Control height="66" />
+      <Label font="5" align="center" textcolor="#FF2C3343" text="正在卸载 BiuMusic，请稍候..." />
+      <Control height="16" />
+      <Slider name="slrUnInstProgress" padding="40,0,40,0" height="4" mouse="false" foreimage="form\fg.png" bkimage="form\bg.png" thumbsize="0,0" bkcolor="#FFECEEF5" />
+      <HorizontalLayout height="24" padding="40,8,40,0">
+        <Label font="0" name="un_progress_tip" width="100" textcolor="#FF8A9792" text="正在卸载" />
+        <Control />
+        <Label font="0" name="un_progress_pos" width="60" textalign="right" textcolor="#FF8A9792" />
+      </HorizontalLayout>
+      <Control />
+    </VerticalLayout>
+  </VerticalLayout>
+</Windows>

@@ -102,4 +102,23 @@ describe("外部歌单后台收藏写入安全边界", () => {
     expect(result).toEqual({ successCount: 0, failedCount: 2, blocked: true });
     expect(mocks.postFavFolderDeal).not.toHaveBeenCalled();
   });
+
+  test("shouldStop 命中时中途停止，不把未尝试项标记失败", async () => {
+    let stop = false;
+    mocks.postFavFolderBatchDeal.mockImplementation(async () => {
+      stop = true;
+      return { code: 0, message: "0" };
+    });
+    const items = Array.from({ length: 60 }, (_, i) => makeMatch(i + 1));
+    const failed: number[] = [];
+
+    const result = await addExternalFavItems(123, items, undefined, {
+      shouldStop: () => stop,
+      onFailed: item => failed.push(item.aid),
+    });
+
+    expect(result).toEqual({ successCount: 50, failedCount: 0, stopped: true });
+    expect(failed).toEqual([]);
+    expect(mocks.postFavFolderBatchDeal).toHaveBeenCalledTimes(1);
+  });
 });

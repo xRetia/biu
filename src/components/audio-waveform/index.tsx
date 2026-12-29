@@ -215,10 +215,10 @@ const AudioWaveform = ({ width = 56, height = 56, barCount = 40, barColor = "cur
     let lastResumeTryAt = 0;
 
     /**
-     * 帧率完全跟随设置里的「动画帧率」，与上游一致。
+     * 统一按 90 FPS 门控，与上游频谱/灯带一致。
      *
      * 曾经在这里额外限到 30fps（60→30 可省一半 GPU），但用户对比后认为
-     * 频谱的流畅度与原版有差别，已撤回；要降帧请直接改设置项。
+     * 频谱的流畅度与原版有差别，已撤回；要调帧请改共享的 getFrameIntervalMs()。
      */
     const spectrumInterval = getFrameIntervalMs();
 

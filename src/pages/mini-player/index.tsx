@@ -450,7 +450,7 @@ const MiniPlayer = () => {
           <CoverView />
           {/* 右栏：上行歌词、下行控件；行高填满面板，标题贴顶、控件贴底，
             两块之间的空隙由 justify-between 分配，不在上下留一圈无用的空白 */}
-          <div className="flex h-full min-w-0 flex-1 flex-col justify-between py-2">
+          <div className="flex h-full min-w-0 flex-1 flex-col justify-between py-1.5">
             <div className="flex h-4 items-center justify-center overflow-hidden">
               <InfoView
                 title={title}

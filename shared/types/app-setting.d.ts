@@ -48,8 +48,6 @@ interface AppSettings {
   sideMenuCollapsedCenter: boolean;
   /** 窗口七彩跑马灯开关（BPM 联动） */
   marqueeEnabled: boolean;
-  /** 频谱与节拍检测每秒最多重绘多少次（rAF 按刷新率发帧，此处做上限门控） */
-  animationFps: number;
   /** 桌面歌词开关 */
   desktopLyricsEnabled: boolean;
   /** 桌面歌词锁定：锁定后整条鼠标穿透，不可拖动 */

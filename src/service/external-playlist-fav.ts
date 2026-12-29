@@ -167,6 +167,8 @@ export interface AddExternalFavItemsParams {
   onFailed?: (item: MatchResultItem) => void;
   /** 单条收藏成功时回调，用于清除待写入标记 */
   onSuccess?: (item: MatchResultItem) => void;
+  /** 用户请求停止：为 true 时立即停止剩余写入，不把未尝试项标记失败 */
+  shouldStop?: () => boolean;
 }
 
 /**
@@ -178,7 +180,7 @@ export async function addExternalFavItems(
   matched: MatchResultItem[],
   onProgress?: (done: number, total: number) => void,
   options?: AddExternalFavItemsParams,
-): Promise<{ successCount: number; failedCount: number; blocked?: boolean }> {
+): Promise<{ successCount: number; failedCount: number; blocked?: boolean; stopped?: boolean }> {
   const targets = matched.filter(item => item.aid);
   const total = targets.length;
   let successCount = 0;
@@ -197,6 +199,7 @@ export async function addExternalFavItems(
   };
 
   for (let start = 0; start < targets.length; start += FAV_BATCH_SIZE) {
+    if (options?.shouldStop?.()) return { successCount, failedCount, stopped: true };
     const batch = targets.slice(start, start + FAV_BATCH_SIZE);
     if (batchSupported) {
       const outcome = await dealFavBatch(mediaId, batch);
@@ -227,6 +230,7 @@ export async function addExternalFavItems(
     }
 
     for (let index = start; index < start + batch.length; index += 1) {
+      if (options?.shouldStop?.()) return { successCount, failedCount, stopped: true };
       const item = targets[index];
       const result = await dealFavItem(mediaId, item);
       if (result === "success") {
@@ -258,7 +262,7 @@ export async function createExternalFavFolder(
   params: CreateExternalFavFolderParams,
 ): Promise<CreateExternalFavFolderResult> {
   const res = await postFavFolderAdd({
-    title: `${params.playlistTitle}（外部歌单导入）`,
+    title: params.playlistTitle,
     intro: `由${params.sourceLabel}歌单导入，匹配 ${params.matchedCount} 首`,
     privacy: 0,
   });

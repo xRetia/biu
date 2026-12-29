@@ -137,8 +137,8 @@ const MenuItem: React.FC<MenuItemProps> = ({
         closeDelay={150}
         content={title}
         placement="right"
-        offset={-3}
-        // 弹层贴近按钮并与按钮重叠 3px；不穿透鼠标时会在光标处反复触发 hover 进出导致闪烁
+        offset={6}
+        // 非负偏移避免弹层与按钮重叠；不穿透鼠标时会在光标处反复触发 hover 进出导致闪烁
         classNames={{ base: "pointer-events-none", content: "pointer-events-none" }}
       >
         <Button

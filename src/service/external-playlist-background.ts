@@ -7,6 +7,19 @@ import { useExternalPlaylistImportStore } from "@/store/external-playlist-import
 
 /** 同一收藏夹/歌单只允许一个后台任务，避免恢复/手动触发时重复请求 */
 const runningTasks = new Map<string, Promise<void>>();
+/** 用户主动停止的任务 key：后台循环检测到后尽快退出，并跳过收尾的 favPending→favFailed 标记 */
+const cancelledTasks = new Set<string>();
+
+/** 停止某个导入任务的后台写入/搜索 */
+export function stopExternalPlaylistBackgroundSearch(taskKey: string | number): void {
+  const key = String(taskKey);
+  cancelledTasks.add(key);
+  useExternalPlaylistImportStore.getState().markCancelled(key);
+  if (!runningTasks.get(key)) {
+    useExternalPlaylistImportStore.getState().finishTask(key);
+    cancelledTasks.delete(key);
+  }
+}
 
 /** 后台搜索进度写入 store 的最小间隔：避免上千首歌每首写一次 localStorage */
 const PROGRESS_WRITE_INTERVAL_MS = 3000;
@@ -16,7 +29,7 @@ const FAV_PROGRESS_WRITE_INTERVAL_MS = 1000;
 const RESULT_BATCH_SIZE = 10;
 
 /** 后台把匹配结果写入目标（B 站收藏夹或 BBPlayer 歌单），并把进度/失败状态回写任务 */
-async function writeFavoriteMatches(taskKey: string | number, matches: MatchResultItem[]) {
+async function writeFavoriteMatches(taskKey: string | number, matches: MatchResultItem[], shouldStop?: () => boolean) {
   const key = String(taskKey);
   const task = useExternalPlaylistImportStore.getState().tasks[key];
   const isBbp = task?.target === "bbplayer" && Boolean(task.bbpId);
@@ -27,6 +40,8 @@ async function writeFavoriteMatches(taskKey: string | number, matches: MatchResu
   const store = useExternalPlaylistImportStore.getState();
   store.updateFavProgress(key, 0, validMatches.length);
   const failedSongs = [...invalidSongs];
+  /** 本次实际尝试写入的歌曲（含无有效 aid/bvid 的失败项），停止时未尝试项保持 favPending */
+  const attemptedSongs: ExternalPlaylistItem[] = [...invalidSongs];
   let lastProgressAt = Date.now();
 
   const onProgress = (done: number, total: number) => {
@@ -38,13 +53,22 @@ async function writeFavoriteMatches(taskKey: string | number, matches: MatchResu
 
   if (isBbp && task?.bbpId) {
     const added = await addExternalBbpTracks(task.bbpId, validMatches, onProgress, {
-      onFailed: item => failedSongs.push(item.song),
+      onFailed: item => {
+        attemptedSongs.push(item.song);
+        failedSongs.push(item.song);
+      },
+      onSuccess: item => {
+        attemptedSongs.push(item.song);
+      },
+      shouldStop,
     });
-    useExternalPlaylistImportStore.getState().applyFavWriteResults(key, failedSongs);
+    useExternalPlaylistImportStore.getState().applyFavWriteResults(key, failedSongs, attemptedSongs);
     log.info(
       `[external-playlist] 后台写入 BBPlayer 歌单 ${task.bbpId}：${validMatches.length} 首，新增 ${added.successCount} 首${
         added.skippedCount ? `，已存在跳过 ${added.skippedCount} 首` : ""
-      }${added.failedCount ? `，失败 ${added.failedCount} 首` : ""}${added.blocked ? "（遇到服务端拒绝，已停止写入）" : ""}`,
+      }${added.failedCount ? `，失败 ${added.failedCount} 首` : ""}${added.blocked ? "（遇到服务端拒绝，已停止写入）" : ""}${
+        added.stopped ? "（用户已停止）" : ""
+      }`,
     );
     return {
       successCount: added.successCount + added.skippedCount,
@@ -55,14 +79,21 @@ async function writeFavoriteMatches(taskKey: string | number, matches: MatchResu
 
   const mediaId = task?.mediaId ?? Number(taskKey);
   const added = await addExternalFavItems(mediaId, validMatches, onProgress, {
-    onFailed: item => failedSongs.push(item.song),
+    onFailed: item => {
+      attemptedSongs.push(item.song);
+      failedSongs.push(item.song);
+    },
+    onSuccess: item => {
+      attemptedSongs.push(item.song);
+    },
+    shouldStop,
   });
 
-  useExternalPlaylistImportStore.getState().applyFavWriteResults(key, failedSongs);
+  useExternalPlaylistImportStore.getState().applyFavWriteResults(key, failedSongs, attemptedSongs);
   log.info(
     `[external-playlist] 后台写入收藏夹 ${mediaId}：${validMatches.length} 首，成功 ${added.successCount} 首${
       added.failedCount ? `，失败 ${added.failedCount} 首` : ""
-    }${added.blocked ? "（遇到服务端验证，已停止写入）" : ""}`,
+    }${added.blocked ? "（遇到服务端验证，已停止写入）" : ""}${added.stopped ? "（用户已停止）" : ""}`,
   );
 
   return {
@@ -104,6 +135,8 @@ export function startExternalPlaylistBackgroundSearch(taskKey: string | number):
   store.markSearchStarted(key, pendingRecords.length);
   if (favMatches.length) store.updateFavProgress(key, 0, favMatches.length);
 
+  const shouldStop = () => cancelledTasks.has(key);
+
   let lastProgressAt = 0;
   /** 逐首结果先攒一小批再写 store，搜索页能边搜边看到新匹配，同时避免每首写一次 localStorage */
   const pendingResults = new Map<number, MatchResultItem>();
@@ -123,11 +156,11 @@ export function startExternalPlaylistBackgroundSearch(taskKey: string | number):
     try {
       let favBlocked = false;
       if (favMatches.length) {
-        const initialWrite = await writeFavoriteMatches(key, favMatches);
+        const initialWrite = await writeFavoriteMatches(key, favMatches, shouldStop);
         favBlocked = initialWrite.blocked;
       }
 
-      if (pendingRecords.length) {
+      if (pendingRecords.length && !shouldStop()) {
         // 收藏接口被风控不影响全站搜索补全：照常搜索匹配，但暂停自动写入收藏夹，
         // 新匹配项在 finally 中转为 favFailed，供用户稍后通过「补全收藏夹」一次性写入。
         const result = await matchExternalPlaylist(
@@ -140,6 +173,7 @@ export function startExternalPlaylistBackgroundSearch(taskKey: string | number):
           },
           {
             directSearch: true,
+            shouldStop,
             onResult: (item, index) => {
               pendingResults.set(index, item);
               if (pendingResults.size >= RESULT_BATCH_SIZE) flushPendingResults();
@@ -150,15 +184,16 @@ export function startExternalPlaylistBackgroundSearch(taskKey: string | number):
         flushPendingResults();
         useExternalPlaylistImportStore.getState().applySearchResults(key, result.matched, result.unmatched);
 
-        if (result.matched.length && !favBlocked) {
-          await writeFavoriteMatches(key, result.matched);
+        if (result.matched.length && !favBlocked && !shouldStop()) {
+          await writeFavoriteMatches(key, result.matched, shouldStop);
         }
       }
     } catch (error) {
       log.warn(`[external-playlist] 后台处理失败：taskKey=${key}`, error);
     } finally {
+      const cancelled = cancelledTasks.has(key);
       const current = useExternalPlaylistImportStore.getState().tasks[key];
-      if (current) {
+      if (current && !cancelled) {
         for (const record of current.records) {
           if (record.status === "matched" && record.favPending) {
             useExternalPlaylistImportStore.getState().markFavFailed(key, record.song);
@@ -167,6 +202,7 @@ export function startExternalPlaylistBackgroundSearch(taskKey: string | number):
       }
       useExternalPlaylistImportStore.getState().finishTask(key);
       runningTasks.delete(key);
+      cancelledTasks.delete(key);
     }
   })();
 

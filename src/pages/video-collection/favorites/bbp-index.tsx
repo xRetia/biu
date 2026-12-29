@@ -13,6 +13,7 @@ import {
   ModalContent,
   ModalHeader,
   Skeleton,
+  User,
   useDisclosure,
   addToast,
 } from "@heroui/react";
@@ -42,6 +43,7 @@ import { isSyncplayRequestBlocked } from "@/common/utils/syncplay-controller";
 import { openBiliVideoLink } from "@/common/utils/url";
 import { type ContextMenuItem } from "@/components/context-menu";
 import Empty from "@/components/empty";
+import ExternalImportStatusButton from "@/components/external-import-status-modal/button";
 import FavoritesEditModal from "@/components/favorites-edit-modal";
 import IconButton from "@/components/icon-button";
 import Image from "@/components/image";
@@ -127,6 +129,7 @@ const BBPFavorites = () => {
   const cache = playlistId ? playlistCache[playlistId] : undefined;
   const tracks = useMemo(() => cache?.tracks ?? [], [cache?.tracks]);
   const metadata = cache?.metadata;
+  const ownerMember = useMemo(() => cache?.members.find(member => member.role === "owner"), [cache?.members]);
 
   /** 带最短旋转时长的歌单同步，保证刷新图标至少转 1s */
   const runSync = useCallback((id: string) => syncWithMinSpin(() => syncPlaylist(id)), [syncPlaylist]);
@@ -491,8 +494,6 @@ const BBPFavorites = () => {
     );
   }
 
-  const roleLabel = role === "owner" ? "创建者" : role === "editor" ? "编辑者" : "订阅者";
-
   return (
     <ScrollContainer enableBackToTop ref={scrollRef} resetOnChange={playlistId} className="h-full w-full px-4 pb-6">
       {/* 页面头部 */}
@@ -541,32 +542,49 @@ const BBPFavorites = () => {
                 <p className="text-foreground-400 line-clamp-1 text-sm">{metadata?.description}</p>
               )}
               <div className="flex flex-col space-y-1">
-                <div className="text-foreground-400 flex items-center space-x-1 text-sm">
-                  <span>BBPlayer 共享歌单</span>
-                  <span>•</span>
-                  <span>{roleLabel}</span>
-                  <span>•</span>
-                  <span>{tracks.length} 首</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <User
+                    avatarProps={{
+                      size: "sm",
+                      src: ownerMember?.avatar_url ?? undefined,
+                    }}
+                    name={
+                      <span className="text-foreground text-sm">
+                        {ownerMember?.name || bbpAccount?.name || "未知创建者"}
+                      </span>
+                    }
+                    className="justify-start"
+                  />
+                  <Chip size="sm" variant="flat" color="success">
+                    BBPlayer
+                  </Chip>
+                  {role === "owner" && (
+                    <Chip size="sm" variant="flat" color="warning">
+                      创建者
+                    </Chip>
+                  )}
+                  <span className="bg-default-100 dark:bg-default-50 rounded-small text-foreground-400 px-2 py-0.5 text-xs">
+                    {tracks.length} 首
+                  </span>
                 </div>
-                {bbpAccount && <div className="text-foreground-400 text-sm">创建者：{bbpAccount.name}</div>}
                 {playlistId && (
-                  <div className="-ml-2 flex items-center gap-2">
-                    <span className="bg-default-100 dark:bg-default-50 rounded-small text-foreground-400 px-2 py-0.5 text-xs">
+                  <div className="-ml-2 flex items-center gap-2 pt-2">
+                    <span className="bg-default-100 dark:bg-default-50 rounded-small text-foreground px-2 py-0.5 text-xs">
                       ID: {playlistId}
                     </span>
-                    <Button
+                    <IconButton
                       size="sm"
                       variant="flat"
-                      className="h-6 min-h-6 px-2"
-                      startContent={<RiFileCopyLine size={14} />}
+                      tooltip="复制 ID"
+                      aria-label="复制 ID"
+                      className="h-6 min-h-6 w-6 min-w-6"
                       onPress={() => {
-                        const shareUrl = getBiuShareLink({ type: "bbp", id: playlistId, title: metadata?.title });
-                        navigator.clipboard.writeText(shareUrl);
-                        addToast({ title: "分享链接已复制，对方打开后可自动订阅", color: "success" });
+                        navigator.clipboard.writeText(playlistId);
+                        addToast({ title: "歌单 ID 已复制", color: "success" });
                       }}
                     >
-                      复制分享链接
-                    </Button>
+                      <RiFileCopyLine size={14} />
+                    </IconButton>
                   </div>
                 )}
               </div>
@@ -631,6 +649,7 @@ const BBPFavorites = () => {
               </DropdownItem>
             </DropdownMenu>
           </Dropdown>
+          {playlistId ? <ExternalImportStatusButton taskKey={playlistId} /> : null}
         </div>
         <SearchWithSort
           onKeywordSearch={setKeyword}

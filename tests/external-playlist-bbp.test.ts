@@ -134,13 +134,40 @@ describe("外部歌单写入 BBPlayer 歌单", () => {
 
     expect(result).toEqual({
       bbpId: "bbp-123",
-      title: "测试歌单（外部歌单导入）",
+      title: "测试歌单",
       description: "由网易云歌单导入，匹配 12 首",
       cover: "https://cover/list.jpg",
     });
-    expect(mocks.createPlaylist).toHaveBeenCalledWith("测试歌单（外部歌单导入）", undefined, {
+    expect(mocks.createPlaylist).toHaveBeenCalledWith("测试歌单", undefined, {
       description: "由网易云歌单导入，匹配 12 首",
       cover_url: "https://cover/list.jpg",
     });
+  });
+
+  test("shouldStop 命中时中途停止，不把未尝试曲目回调为失败", async () => {
+    const items = Array.from({ length: 30 }, (_, index) => makeMatch(`BV${index + 100}`));
+    mocks.getCachedTracks.mockReturnValue(
+      items
+        .slice(0, 25)
+        .map(item => ({ unique_key: `bilibili::${item.bvid}::1`, bilibili_bvid: item.bvid, sort_key: "a0" })),
+    );
+    const success: string[] = [];
+    const failed: string[] = [];
+    let stop = false;
+
+    const result = await addExternalBbpTracks("pl-stop", items, undefined, {
+      shouldStop: () => stop,
+      onSuccess: item => {
+        success.push(item.bvid);
+        if (success.length >= 25) stop = true;
+      },
+      onFailed: item => failed.push(item.bvid),
+    });
+
+    expect(result).toEqual({ successCount: 0, failedCount: 0, skippedCount: 25, stopped: true });
+    expect(success).toHaveLength(25);
+    expect(failed).toEqual([]);
+    expect(mocks.getWebInterfaceView).not.toHaveBeenCalled();
+    expect(mocks.addTracks).not.toHaveBeenCalled();
   });
 });

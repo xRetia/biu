@@ -1,0 +1,15 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Windows>
+  <VerticalLayout bkcolor="#FFFFFFFF">
+    <ImageShow images="slides/slide1.png slides/slide2.png slides/slide3.png slides/slide4.png" imagecount="4" elapse="3000" loop="true" width="570" height="380" />
+    <VerticalLayout height="60" padding="28,14,28,14">
+      <Slider name="slrProgress" height="4" mouse="false" foreimage="form\fg.png" bkimage="form\bg.png" thumbsize="0,0" bkcolor="#FFE9EFEC" />
+      <Control height="8" />
+      <HorizontalLayout height="20">
+        <Label font="0" name="progress_tip" width="300" text="正在安装 BiuMusic..." textcolor="#FF4C5653" />
+        <Control />
+        <Label font="0" name="progress_pos" width="60" textalign="right" text="0%" textcolor="#FF4C5653" />
+      </HorizontalLayout>
+    </VerticalLayout>
+  </VerticalLayout>
+</Windows>

@@ -2,20 +2,7 @@ import React from "react";
 import { Controller } from "react-hook-form";
 import type { Control, UseFormSetValue } from "react-hook-form";
 
-import {
-  Button,
-  Divider,
-  Form,
-  Input,
-  Radio,
-  RadioGroup,
-  Select,
-  SelectItem,
-  Slider,
-  Switch,
-  Tab,
-  Tabs,
-} from "@heroui/react";
+import { Button, Divider, Form, Input, Radio, RadioGroup, Slider, Switch, Tab, Tabs } from "@heroui/react";
 import {
   RiArrowRightLongLine,
   RiComputerLine,
@@ -26,7 +13,6 @@ import {
   RiSunLine,
 } from "@remixicon/react";
 
-import { ANIMATION_FPS_OPTIONS } from "@/common/audio/frame-rate";
 import { PRIVACY_POLICY_URL, THIRD_PARTY_NOTICES_URL } from "@/common/constants/legal";
 import FontSelect from "@/components/font-select";
 import UpdateCheckButton from "@/components/update-check-button";
@@ -241,34 +227,6 @@ export const SystemSettingsTab = ({
           name="sideMenuCollapsedCenter"
           render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
         />
-      </div>
-      {/* 动画帧率上限 */}
-      <div className="flex w-full items-center justify-between">
-        <div className="mr-6 space-y-1">
-          <div className="text-medium font-medium">动画帧率上限</div>
-          <div className="text-sm text-zinc-500">限制视觉特效帧率，降低 GPU 使用率</div>
-        </div>
-        <div className="w-[180px]">
-          <Controller
-            control={control}
-            name="animationFps"
-            render={({ field }) => (
-              <Select
-                disallowEmptySelection
-                aria-label="动画帧率上限"
-                selectedKeys={new Set([String(field.value)])}
-                onSelectionChange={keys => {
-                  const value = Array.from(keys)[0];
-                  if (value !== undefined) field.onChange(Number(value));
-                }}
-              >
-                {ANIMATION_FPS_OPTIONS.map(fps => (
-                  <SelectItem key={String(fps)}>{`${fps} FPS`}</SelectItem>
-                ))}
-              </Select>
-            )}
-          />
-        </div>
       </div>
       <Divider />
       <h2>下载</h2>
