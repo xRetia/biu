@@ -11,10 +11,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::services::bili::{self, HttpRequest, USER_AGENT};
+use crate::services::bili::{self, HttpRequest};
 use crate::services::storage;
+
+mod transfer;
+#[cfg(test)]
+mod transfer_tests;
 
 const STORE_NAME: &str = "media-downloads";
 const EVENT_NAME: &str = "download-sync";
@@ -48,8 +53,9 @@ pub struct DownloadTask {
     pub merge_progress: Option<i64>,
     pub convert_progress: Option<i64>,
     pub error: Option<String>,
-    pub audio_url: Option<String>,
-    pub video_url: Option<String>,
+    // 不持久化带签名的 CDN 地址。仅记录可验证断点归属的资源标识。
+    audio_resource: Option<String>,
+    video_resource: Option<String>,
     pub file_name: Option<String>,
     pub temp_dir: Option<String>,
     pub audio_temp_path: Option<String>,
@@ -167,10 +173,10 @@ impl DownloadTask {
         self.control.paused.store(false, Ordering::SeqCst);
         self.status = String::from("downloading");
         self.error = None;
-        self.download_progress = Some(0);
+        self.download_progress.get_or_insert(0);
         self.merge_progress = Some(0);
         self.convert_progress = Some(0);
-        self.downloaded_bytes = Some(0);
+        self.downloaded_bytes.get_or_insert(0);
         true
     }
 }
@@ -274,13 +280,6 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|value| value.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 fn value_to_i64(value: &Value) -> Option<i64> {
     if let Some(number) = value.as_i64() {
         return Some(number);
@@ -289,7 +288,7 @@ fn value_to_i64(value: &Value) -> Option<i64> {
 }
 
 fn stream_is_complete(offset: u64, stream_total: i64) -> bool {
-    stream_total > 0 && offset >= stream_total as u64
+    stream_total > 0 && offset == stream_total as u64
 }
 
 fn copy_download_stream(
@@ -297,13 +296,13 @@ fn copy_download_stream(
     file: &mut impl Write,
     control: &Control,
     mut on_write: impl FnMut(usize),
-) -> Result<(), String> {
+) -> Result<(), transfer::Error> {
     let mut buffer = vec![0u8; READ_CHUNK];
     loop {
         control.check()?;
         let read = reader
             .read(&mut buffer)
-            .map_err(|error| format!("读取数据失败: {:?}", error))?;
+            .map_err(|_| transfer::Error::Remote("媒体流读取中断".into()))?;
         control.check()?;
         if read == 0 {
             break;
@@ -313,7 +312,7 @@ fn copy_download_stream(
         on_write(read);
     }
     file.flush()
-        .map_err(|error| format!("写入临时文件失败: {:?}", error))
+        .map_err(|error| transfer::Error::Local(format!("写入临时文件失败: {error}")))
 }
 
 fn value_to_string(value: &Value) -> Option<String> {
@@ -327,23 +326,6 @@ fn value_to_string(value: &Value) -> Option<String> {
         return Some(number.to_string());
     }
     None
-}
-
-fn url_valid(url: &Option<String>) -> bool {
-    let Some(url) = url else {
-        return false;
-    };
-    if url.trim().is_empty() {
-        return false;
-    }
-    if let Some(index) = url.find("deadline=") {
-        let rest = &url[index + "deadline=".len()..];
-        let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
-        if let Ok(deadline) = digits.parse::<i64>() {
-            return deadline > now_secs() + 30;
-        }
-    }
-    true
 }
 
 fn sanitize_filename(input: &str) -> String {
@@ -387,35 +369,64 @@ fn available_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+struct Streams {
+    audio: DashAudio,
+    video: Option<DashVideo>,
+    duration: Option<i64>,
+}
+
+// 每组地址必须来自同一条 DASH 表示，不能把其他音质或清晰度当成备用地址。
+fn media_urls<'a>(values: impl Iterator<Item = &'a Value>) -> Vec<String> {
+    let mut urls = Vec::new();
+    for raw in values.filter_map(Value::as_str).map(str::trim) {
+        let Ok(url) = tauri::Url::parse(raw) else {
+            continue;
+        };
+        if matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && !urls.iter().any(|s| s == raw)
+        {
+            urls.push(raw.to_owned());
+            if urls.len() == 5 {
+                break;
+            }
+        }
+    }
+    urls
+}
+
+fn dash_urls(value: &Value) -> Option<Vec<String>> {
+    let primary = ["baseUrl", "base_url"]
+        .into_iter()
+        .filter_map(|k| value.get(k));
+    let backups = ["backupUrl", "backup_url"]
+        .into_iter()
+        .filter_map(|k| value.get(k)?.as_array())
+        .flatten();
+    let urls = media_urls(primary.chain(backups));
+    (!urls.is_empty()).then_some(urls)
+}
+
 struct DashAudio {
-    url: String,
+    urls: Vec<String>,
     codecs: String,
     bandwidth: i64,
 }
 
 fn parse_dash_audio(value: &Value) -> Option<DashAudio> {
-    let url = value
-        .get("baseUrl")
-        .or_else(|| value.get("base_url"))
-        .and_then(|item| item.as_str())
-        .map(String::from)
-        .or_else(|| {
-            value
-                .get("backupUrl")
-                .or_else(|| value.get("backup_url"))
-                .and_then(|item| item.as_array())
-                .and_then(|list| list.first())
-                .and_then(|item| item.as_str())
-                .map(String::from)
-        })?;
     Some(DashAudio {
-        url,
+        urls: dash_urls(value)?,
         codecs: value
             .get("codecs")
             .and_then(|item| item.as_str())
             .unwrap_or("")
             .to_string(),
-        bandwidth: value.get("bandwidth").and_then(|item| item.as_i64()).unwrap_or(0),
+        bandwidth: value
+            .get("bandwidth")
+            .and_then(|item| item.as_i64())
+            .unwrap_or(0),
     })
 }
 
@@ -436,7 +447,8 @@ fn audio_stream_from_dash(dash: &Value) -> Option<DashAudio> {
 }
 
 struct DashVideo {
-    url: String,
+    urls: Vec<String>,
+    codecs: String,
     resolution: String,
     frame_rate: String,
     codec_priority: u8,
@@ -458,20 +470,6 @@ fn video_codec_priority(codecs: &str) -> u8 {
 }
 
 fn parse_dash_video(value: &Value) -> Option<DashVideo> {
-    let url = value
-        .get("baseUrl")
-        .or_else(|| value.get("base_url"))
-        .and_then(|item| item.as_str())
-        .map(String::from)
-        .or_else(|| {
-            value
-                .get("backupUrl")
-                .or_else(|| value.get("backup_url"))
-                .and_then(|item| item.as_array())
-                .and_then(|list| list.first())
-                .and_then(|item| item.as_str())
-                .map(String::from)
-        })?;
     let width = value.get("width").and_then(|item| item.as_i64()).unwrap_or(0);
     let height = value.get("height").and_then(|item| item.as_i64()).unwrap_or(0);
     let codecs = value.get("codecs").and_then(|item| item.as_str()).unwrap_or("");
@@ -489,7 +487,8 @@ fn parse_dash_video(value: &Value) -> Option<DashVideo> {
         })
         .unwrap_or_default();
     Some(DashVideo {
-        url,
+        urls: dash_urls(value)?,
+        codecs: codecs.to_owned(),
         resolution: if width > 0 && height > 0 {
             format!("{}*{}", width, height)
         } else {
@@ -532,55 +531,30 @@ fn video_ext(codecs: &Option<String>) -> &'static str {
     }
 }
 
-fn probe_size(url: &str) -> Result<u64, String> {
-    let range_result = crate::services::proxy::agent().get(url)
-        .header("User-Agent", USER_AGENT)
-        .header("Referer", "https://www.bilibili.com/")
-        .header("Origin", "https://www.bilibili.com")
-        .header("Range", "bytes=0-0")
-        .call();
+// 同一任务的 URL 会换签、换域名。只有资源路径、编码与长度都相同时才接着写旧文件。
+fn resource_key(url: &str, codecs: &str, size: u64) -> String {
+    let path = tauri::Url::parse(url)
+        .map(|url| url.path().to_owned())
+        .unwrap_or_default();
+    format!("{:x}", Sha256::digest(format!("{path}\0{codecs}\0{size}")))
+}
 
-    match range_result {
-        Ok(response) => {
-            if let Some(value) = response.headers().get("content-range") {
-                if let Ok(text) = value.to_str() {
-                    if let Some(total) = text.rsplit('/').next() {
-                        if let Ok(size) = total.trim().parse::<u64>() {
-                            return Ok(size);
-                        }
-                    }
-                }
-            }
-            if let Some(value) = response.headers().get("content-length") {
-                if let Ok(text) = value.to_str() {
-                    if let Ok(size) = text.trim().parse::<u64>() {
-                        return Ok(size);
-                    }
-                }
-            }
-            Err(String::from("无法获取文件大小"))
-        }
-        Err(error) => {
-            let head_result = crate::services::proxy::agent().head(url)
-                .header("User-Agent", USER_AGENT)
-                .header("Referer", "https://www.bilibili.com/")
-                .header("Origin", "https://www.bilibili.com")
-                .call();
-            match head_result {
-                Ok(response) => {
-                    if let Some(value) = response.headers().get("content-length") {
-                        if let Ok(text) = value.to_str() {
-                            if let Ok(size) = text.trim().parse::<u64>() {
-                                return Ok(size);
-                            }
-                        }
-                    }
-                    Err(String::from("无法获取文件大小"))
-                }
-                Err(_) => Err(format!("探测文件大小失败: {:?}", error)),
-            }
-        }
+fn prepare_file(
+    path: &Path,
+    previous: Option<&str>,
+    key: &str,
+    total: u64,
+) -> Result<u64, transfer::Error> {
+    let bytes = transfer::length(path)?;
+    if bytes > 0 && (previous != Some(key) || bytes > total) {
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(path)
+            .map_err(|e| transfer::Error::Local(format!("重置临时文件失败: {e}")))?;
+        return Ok(0);
     }
+    Ok(bytes)
 }
 
 #[cfg(not(biu_ffmpeg_remux))]
@@ -878,16 +852,20 @@ impl DownloadManager {
     }
 
     fn save_all(&self) {
+        let _ = self.try_save_all();
+    }
+
+    fn try_save_all(&self) -> Result<(), String> {
         let _guard = lock(&self.persist_lock);
         let tasks = lock(&self.tasks);
         let mut object = serde_json::Map::new();
         for (id, task) in tasks.iter() {
             let snapshot = task_lock(task).clone();
-            if let Ok(value) = serde_json::to_value(&snapshot) {
-                object.insert(format!("downloads.{}", id), value);
-            }
+            let value = serde_json::to_value(&snapshot).map_err(|_| "下载记录序列化失败")?;
+            object.insert(format!("downloads.{}", id), value);
         }
-        let _ = storage::set(&self.app, STORE_NAME, &Value::Object(object));
+        drop(tasks);
+        storage::set(&self.app, STORE_NAME, &Value::Object(object))
     }
 
     pub fn save_now(&self) {
@@ -1093,11 +1071,17 @@ impl DownloadManager {
 
         self.resolve_video_pages(task)?;
         control.check()?;
-        self.ensure_urls(task)?;
-        control.check()?;
-        self.measure_sizes(task)?;
-        control.check()?;
-        self.download_streams(task, control)?;
+        // 所有候选都失效后只重新解析一次。暂停、取消及本地写入失败不能触发网络重试。
+        for attempt in 0..2 {
+            control.check()?;
+            let streams = self.resolve_streams(task)?;
+            control.check()?;
+            match self.download_streams(task, control, streams) {
+                Ok(()) => break,
+                Err(transfer::Error::Remote(_)) if attempt == 0 => continue,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
         control.check()?;
         self.convert(task, control)?;
 
@@ -1175,39 +1159,28 @@ impl DownloadManager {
         Err(String::from(ERR_EXPANDED))
     }
 
-    fn ensure_urls(&self, task: &Arc<Mutex<DownloadTask>>) -> Result<(), String> {
-        let (output_type, bvid, cid, sid, audio_url, video_url) = {
+    fn resolve_streams(&self, task: &Arc<Mutex<DownloadTask>>) -> Result<Streams, String> {
+        let (want_video, bvid, cid, sid) = {
             let current = task_lock(task);
             (
-                current.output_file_type.clone(),
+                current.output_file_type == "video",
                 current.bvid.clone(),
-                current.cid.clone(),
-                current.sid.clone(),
-                current.audio_url.clone(),
-                current.video_url.clone(),
+                current.cid.as_ref().and_then(value_to_i64),
+                current.sid.as_ref().and_then(value_to_string),
             )
         };
 
-        let need_audio = !url_valid(&audio_url);
-        let need_video = output_type == "video" && !url_valid(&video_url);
-        if !need_audio && !need_video {
-            return Ok(());
-        }
-
-        if let Some(sid) = sid.and_then(|value| value_to_string(&value)) {
-            if !sid.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+        if let Some(sid) = sid {
+            if want_video || sid.is_empty() || !sid.chars().all(|ch| ch.is_ascii_alphanumeric()) {
                 return Err(String::from("音频 sid 无效"));
             }
             let value = self.audio_stream_url(&sid)?;
-            let data = value.get("data").cloned().unwrap_or(Value::Null);
-            let url = data
-                .get("cdns")
-                .and_then(|item| item.as_array())
-                .and_then(|list| list.first())
-                .and_then(|item| item.as_str())
-                .map(String::from)
-                .ok_or_else(|| String::from("无法获取音频下载链接"))?;
-            let kind = data.get("type").and_then(|item| item.as_i64()).unwrap_or(0);
+            let data = &value["data"];
+            let urls = media_urls(data["cdns"].as_array().into_iter().flatten());
+            if urls.is_empty() {
+                return Err(String::from("无法获取音频下载链接"));
+            }
+            let kind = data["type"].as_i64().unwrap_or(0);
             let codecs = if kind == 3 { "flac" } else { "aac" };
             let bandwidth = match kind {
                 0 => 128000,
@@ -1215,56 +1188,40 @@ impl DownloadManager {
                 2 => 320000,
                 _ => 0,
             };
-            let mut current = task_lock(task);
-            current.audio_url = Some(url);
-            current.audio_codecs = Some(String::from(codecs));
-            current.audio_bandwidth = Some(bandwidth);
-            return Ok(());
+            return Ok(Streams {
+                audio: DashAudio {
+                    urls,
+                    codecs: codecs.into(),
+                    bandwidth,
+                },
+                video: None,
+                duration: None,
+            });
         }
 
-        let (Some(bvid), Some(cid)) = (bvid, cid.and_then(|value| value_to_i64(&value))) else {
+        let (Some(bvid), Some(cid)) = (bvid, cid) else {
             return Err(String::from("缺少下载链接参数"));
         };
-
         let value = bili::playurl_raw(&bvid, cid)?;
         let dash = value
             .pointer("/data/dash")
-            .cloned()
             .ok_or_else(|| String::from("无法获取视频播放信息"))?;
-
-        let audio = audio_stream_from_dash(&dash);
-        let video = if output_type == "video" {
-            pick_video_from_dash(&dash)
+        let audio =
+            audio_stream_from_dash(dash).ok_or_else(|| String::from("该视频没有可用的音频流"))?;
+        let video = if want_video {
+            Some(pick_video_from_dash(dash).ok_or_else(|| String::from("无法获取视频下载链接"))?)
         } else {
             None
         };
         let duration = dash
             .get("duration")
-            .and_then(|item| item.as_i64())
-            .filter(|value| *value > 0);
-
-        if need_audio && audio.is_none() {
-            return Err(String::from("该视频没有可用的音频流"));
-        }
-        if output_type == "video" && need_video && video.is_none() {
-            return Err(String::from("无法获取视频下载链接"));
-        }
-
-        let mut current = task_lock(task);
-        if let Some(audio) = audio {
-            current.audio_url = Some(audio.url);
-            current.audio_codecs = Some(audio.codecs);
-            current.audio_bandwidth = Some(audio.bandwidth);
-        }
-        if let Some(video) = video {
-            current.video_url = Some(video.url);
-            current.video_resolution = Some(video.resolution);
-            current.video_frame_rate = Some(video.frame_rate);
-        }
-        if let Some(duration) = duration {
-            current.duration_secs = Some(duration);
-        }
-        Ok(())
+            .and_then(Value::as_i64)
+            .filter(|&v| v > 0);
+        Ok(Streams {
+            audio,
+            video,
+            duration,
+        })
     }
 
     fn audio_stream_url(&self, sid: &str) -> Result<Value, String> {
@@ -1281,163 +1238,105 @@ impl DownloadManager {
         serde_json::from_str(&response.body).map_err(|error| format!("解析音频链接失败: {:?}", error))
     }
 
-    fn measure_sizes(&self, task: &Arc<Mutex<DownloadTask>>) -> Result<(), String> {
-        let (audio_url, video_url, output_type) = {
-            let current = task_lock(task);
-            (
-                current.audio_url.clone(),
-                current.video_url.clone(),
-                current.output_file_type.clone(),
-            )
-        };
-
-        let mut total: i64 = 0;
-        let audio_size = match audio_url {
-            Some(url) => {
-                let size = probe_size(&url)?;
-                if size == 0 {
-                    return Err(String::from("无法获取音频文件大小"));
-                }
-                size as i64
-            }
-            None => 0,
-        };
-        total += audio_size;
-
-        let video_size = if output_type == "video" {
-            match video_url {
-                Some(url) => {
-                    let size = probe_size(&url)?;
-                    if size == 0 {
-                        return Err(String::from("无法获取视频文件大小"));
-                    }
-                    size as i64
-                }
-                None => 0,
-            }
-        } else {
-            0
-        };
-        total += video_size;
-
-        {
-            let mut current = task_lock(task);
-            current.audio_total_bytes = Some(audio_size);
-            current.video_total_bytes = Some(video_size);
-            current.total_bytes = Some(total);
-        }
-        Ok(())
-    }
-
     fn download_streams(
         &self,
         task: &Arc<Mutex<DownloadTask>>,
         control: &Arc<Control>,
-    ) -> Result<(), String> {
-        let (audio_url, video_url, output_type, total, audio_total, video_total) = {
+        streams: Streams,
+    ) -> Result<(), transfer::Error> {
+        let Streams {
+            audio,
+            video,
+            duration,
+        } = streams;
+        let audio_size =
+            transfer::measure(&audio.urls, control).map_err(|e| e.context("探测音频大小"))?;
+        let video_size = match &video {
+            Some(v) => {
+                transfer::measure(&v.urls, control).map_err(|e| e.context("探测视频大小"))?
+            }
+            None => 0,
+        };
+        let total = audio_size
+            .checked_add(video_size)
+            .and_then(|bytes| i64::try_from(bytes).ok())
+            .ok_or_else(|| transfer::Error::Local("媒体文件过大".into()))?;
+
+        let (id, prior_audio, prior_video) = {
             let current = task_lock(task);
             (
-                current.audio_url.clone(),
-                current.video_url.clone(),
-                current.output_file_type.clone(),
-                current.total_bytes.unwrap_or(0),
-                current.audio_total_bytes.unwrap_or(0),
-                current.video_total_bytes.unwrap_or(0),
+                current.id.clone(),
+                current.audio_resource.clone(),
+                current.video_resource.clone(),
             )
         };
-
         let temp_dir = self
             .app
             .path()
             .temp_dir()
             .unwrap_or_else(|_| std::env::temp_dir())
             .join("biu-temp-downloader")
-            .join(task_lock(task).id.clone());
-        fs::create_dir_all(&temp_dir).map_err(|error| format!("创建临时目录失败: {:?}", error))?;
-
+            .join(id);
+        fs::create_dir_all(&temp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
         let audio_path = temp_dir.join("audio.m4s");
         let video_path = temp_dir.join("video.m4s");
+        let audio_key = resource_key(&audio.urls[0], &audio.codecs, audio_size);
+        let video_key = video
+            .as_ref()
+            .map(|v| resource_key(&v.urls[0], &v.codecs, video_size));
+        control.check()?;
+        let audio_done = prepare_file(&audio_path, prior_audio.as_deref(), &audio_key, audio_size)?;
+        let video_done = match &video_key {
+            Some(key) => prepare_file(&video_path, prior_video.as_deref(), key, video_size)?,
+            None => 0,
+        };
         {
             let mut current = task_lock(task);
-            current.temp_dir = Some(temp_dir.to_string_lossy().to_string());
-            current.audio_temp_path = Some(audio_path.to_string_lossy().to_string());
-            if output_type == "video" {
-                current.video_temp_path = Some(video_path.to_string_lossy().to_string());
+            control.check()?;
+            current.temp_dir = Some(temp_dir.to_string_lossy().into_owned());
+            current.audio_temp_path = Some(audio_path.to_string_lossy().into_owned());
+            current.video_temp_path = video
+                .as_ref()
+                .map(|_| video_path.to_string_lossy().into_owned());
+            current.audio_total_bytes = Some(audio_size as i64);
+            current.video_total_bytes = Some(video_size as i64);
+            current.total_bytes = Some(total);
+            current.audio_resource = Some(audio_key);
+            current.video_resource = video_key;
+            current.audio_codecs = Some(audio.codecs);
+            current.audio_bandwidth = Some(audio.bandwidth);
+            current.video_resolution = video.as_ref().map(|v| v.resolution.clone());
+            current.video_frame_rate = video.as_ref().map(|v| v.frame_rate.clone());
+            current.duration_secs = duration;
+        }
+        // 先保存断点归属，再写文件；换签、暂停和进程重启均按磁盘实际长度续传。
+        self.try_save_all()?;
+        control.check()?;
+        let report = |written: u64| {
+            {
+                let mut current = task_lock(task);
+                current.downloaded_bytes = Some(written as i64);
+                current.download_progress =
+                    Some(((written as f64 / total as f64) * 100.0).min(99.0) as i64);
             }
+            self.emit_snapshot(task, false);
+        };
+        report(audio_done + video_done);
+        if !stream_is_complete(audio_done, audio_size as i64) {
+            transfer::fetch(&audio.urls, &audio_path, audio_size, control, |n| {
+                report(video_done + n)
+            })
+            .map_err(|e| e.context("音频下载"))?;
         }
-
-        if let Some(url) = audio_url {
-            self.download_file(task, control, &url, &audio_path, audio_total, total, "audio")?;
-        }
-        if output_type == "video" {
-            if let Some(url) = video_url {
-                self.download_file(task, control, &url, &video_path, video_total, total, "video")?;
+        if let Some(v) = video {
+            if !stream_is_complete(video_done, video_size as i64) {
+                transfer::fetch(&v.urls, &video_path, video_size, control, |n| {
+                    report(audio_size + n)
+                })
+                .map_err(|e| e.context("视频下载"))?;
             }
         }
         Ok(())
-    }
-
-    fn download_file(
-        &self,
-        task: &Arc<Mutex<DownloadTask>>,
-        control: &Arc<Control>,
-        url: &str,
-        dest: &Path,
-        stream_total: i64,
-        task_total: i64,
-        kind: &str,
-    ) -> Result<(), String> {
-        control.check()?;
-        let audio_total = task_lock(task).audio_total_bytes.unwrap_or(0);
-        let base = if kind == "video" { audio_total } else { 0 };
-
-        let mut offset = fs::metadata(dest).map(|meta| meta.len()).unwrap_or(0);
-        if stream_is_complete(offset, stream_total) {
-            return Ok(());
-        }
-
-        let mut request = crate::services::proxy::agent().get(url)
-            .header("User-Agent", USER_AGENT)
-            .header("Referer", "https://www.bilibili.com/")
-            .header("Origin", "https://www.bilibili.com");
-        if offset > 0 {
-            request = request.header("Range", &format!("bytes={}-", offset));
-        }
-
-        let mut response = request
-            .call()
-            .map_err(|error| format!("下载请求失败: {:?}", error))?;
-        control.check()?;
-
-        if offset > 0 && response.status().as_u16() != 206 {
-            offset = 0;
-        }
-
-        let mut file = if offset > 0 {
-            fs::OpenOptions::new()
-                .append(true)
-                .open(dest)
-                .map_err(|error| format!("打开临时文件失败: {:?}", error))?
-        } else {
-            fs::File::create(dest).map_err(|error| format!("创建临时文件失败: {:?}", error))?
-        };
-
-        let mut reader = response.body_mut().as_reader();
-        copy_download_stream(&mut reader, &mut file, control, |read| {
-            offset += read as u64;
-
-            let downloaded = base + offset as i64;
-            {
-                let mut current = task_lock(task);
-                current.downloaded_bytes = Some(downloaded);
-                current.download_progress = Some(if task_total > 0 {
-                    ((downloaded as f64 / task_total as f64) * 100.0).min(99.0) as i64
-                } else {
-                    0
-                });
-            }
-            self.emit_snapshot(task, false);
-        })
     }
 
     #[cfg(biu_ffmpeg_remux)]
@@ -1905,7 +1804,7 @@ mod tests {
                 with_download_writer(task, gate, |control| {
                     let mut tail = Vec::new();
                     let result = copy_download_stream(&mut reader, &mut tail, control, |_| {});
-                    assert_eq!(result, Err(String::from(ERR_PAUSED)));
+                    assert_eq!(result, Err(transfer::Error::Local(String::from(ERR_PAUSED))));
                     lock(bytes).extend(tail);
                 });
             });
