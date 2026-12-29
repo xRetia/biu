@@ -2,11 +2,17 @@
 <Windows>
 <!-- 安装完成 -->
  <VerticalLayout>
-    <VerticalLayout width="480" height="250" roundcorner="5,5" bkimage="file='form\pic.png'" />
+    <VerticalLayout width="480" height="250" bkimage="file='form\pic.png'" />
     <VerticalLayout bkcolor="#FFFFFFFF">
-      <Label padding="0,22,0,0" font="3" align="center" textcolor="#FF333333" text="BiuMusic 已安装完成" />
-      <Label padding="0,6,0,0" font="7" align="center" textcolor="#FF999999" text="现在就可以开始听歌了" />
-      <Button name="btnRun" padding="160,18,0,0" text="开始使用" font="3" bkcolor="0xFF3BD02C" textcolor="0xFFFFFFFF" borderround="4,4" height="50" width="160" />
+      <Control height="28" />
+      <Label font="8" align="center" textcolor="#FF151A24" text="BiuMusic 已安装完成" />
+      <Control height="4" />
+      <Label font="7" align="center" textcolor="#FF7C8595" text="现在就可以开始听歌了" />
+      <Control height="18" />
+      <HorizontalLayout height="48" padding="40,0,40,0">
+        <Button name="btnRun" width="400" height="48" normalimage="form\btn_installation_normal.png" hotimage="form\btn_installation_hovered.png" pushedimage="form\btn_installation_pressed.png" disabledimage="form\btn_installation_disable.png" font="6" textcolor="#FFFFFFFF" disabledtextcolor="#FF96A6A0" text="开始使用" />
+      </HorizontalLayout>
+      <Control />
     </VerticalLayout>
  </VerticalLayout>
 </Windows>

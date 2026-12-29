@@ -2,11 +2,17 @@
 <Windows>
 <!-- 卸载完成 -->
   <VerticalLayout>
-    <VerticalLayout width="480" height="250" roundcorner="5,5" bkimage="file='form\pic.png'" />
+    <VerticalLayout width="480" height="250" bkimage="file='form\pic.png'" />
     <VerticalLayout bkcolor="#FFFFFFFF">
-      <Label padding="0,30,0,0" font="8" align="center" textcolor="#FF333333" text="BiuMusic 已卸载" />
-      <Label padding="0,6,0,0" font="7" align="center" textcolor="#FF999999" text="感谢曾经使用" />
-      <Button name="btnUninstalled" padding="200,28,0,0" font="6" text="完 成" textcolor="#FFFFFFFF" bkcolor="0xFF3BD02C" borderround="4,4" width="80" height="30" />
+      <Control height="30" />
+      <Label font="8" align="center" textcolor="#FF151A24" text="BiuMusic 已卸载" />
+      <Control height="4" />
+      <Label font="7" align="center" textcolor="#FF7C8595" text="感谢曾经使用" />
+      <Control height="16" />
+      <HorizontalLayout height="48" padding="40,0,40,0">
+        <Button name="btnUninstalled" width="400" height="48" normalimage="form\btn_installation_normal.png" hotimage="form\btn_installation_hovered.png" pushedimage="form\btn_installation_pressed.png" disabledimage="form\btn_installation_disable.png" font="6" textcolor="#FFFFFFFF" disabledtextcolor="#FF96A6A0" text="完 成" />
+      </HorizontalLayout>
+      <Control />
     </VerticalLayout>
   </VerticalLayout>
 </Windows>

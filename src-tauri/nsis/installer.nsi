@@ -1,11 +1,11 @@
-﻿Target {{installer_target}}
+Target {{installer_target}}
 Unicode {{unicode}}
-ManifestDPIAware true
-; Add in `dpiAwareness` `PerMonitorV2` to manifest for Windows 10 1607+ (note this should not affect lower versions since they should be able to ignore this and pick up `dpiAware` `true` set by `ManifestDPIAware true`)
-; Currently undocumented on NSIS's website but is in the Docs folder of source tree, see
-; https://github.com/kichik/nsis/blob/5fc0b87b819a9eec006df4967d08e522ddd651c9/Docs/src/attributes.but#L286-L300
-; https://github.com/tauri-apps/tauri/pull/10106
-ManifestDPIAwareness PerMonitorV2
+; Off: the DuiLib skin (nsNiuniuSkin) uses fixed pixel coordinates and has no
+; runtime DPI scaling, so declare the installer DPI-unaware and let Windows
+; virtualize/scale the whole window on high-DPI displays. An explicit `false`
+; also stops the skin plugin's SetProcessDPIAware call from switching the
+; process to system-DPI aware, which would leave the UI tiny on such displays.
+ManifestDPIAware false
 
 !if "{{compression}}" == "none"
   SetCompress off
@@ -121,6 +121,12 @@ Var ExistingVersion
 ; How ${VERSION} compares to the version of a previous installation,
 ; 0 if equal, 1 if we are upgrading and -1 if we are downgrading
 Var VersionCompareResult
+
+; Shortcut choices made on the DuiLib home page ("0" = unchecked). Declared
+; here because BiuInstallProceed reads them before the skin glue at the end
+; of this file.
+Var BiuDesktopShortcut
+Var BiuStartMenuShortcut
 
 ; Macros and variables only, with no instructions and no dependency on installer
 ; state, so that they stay safe to include from anywhere in a template
@@ -433,14 +439,13 @@ Function BiuInstallProceed
     WriteRegStr SHCTX "${UNINSTKEY}" "HelpLink" "${HOMEPAGE}"
   !endif
 
-  ; Create start menu shortcut
-  ; Duilib home page controls the shortcuts directly
-  Call CreateOrUpdateStartMenuShortcut
+  ; Skin page picks which shortcuts to create; passive/silent installs leave
+  ; the variables empty and keep the default of creating both.
+  ${If} $BiuStartMenuShortcut != "0"
+    Call CreateOrUpdateStartMenuShortcut
+  ${EndIf}
 
-  ; Create desktop shortcut for silent and passive installers
-  ; because finish page will be skipped
-  ${If} $PassiveMode = 1
-  ${OrIf} ${Silent}
+  ${If} $BiuDesktopShortcut != "0"
     Call CreateOrUpdateDesktopShortcut
   ${EndIf}
 
@@ -693,8 +698,6 @@ UninstPage custom un.DUIPage
 
 Var hDlg
 Var BiuDuiState
-Var BiuDesktopShortcut
-Var BiuStartMenuShortcut
 Var BiuOpenSourceText
 
 Function BiuResetInstallButton
@@ -764,7 +767,7 @@ Function OnBtnAgreeDui
 FunctionEnd
 
 Function OnBtnOpenSourceDui
-  StrCpy $BiuOpenSourceText "BiuMusic 是基于哔哩哔哩公开接口的开源第三方音乐播放器，与哔哩哔哩官方无关联，仅供学习与个人非商业使用。$\r$\n$\r$\n项目来源：https://github.com/wood3n/biu$\r$\n（本软件基于该项目延续开发）$\r$\n项目仓库：https://github.com/biumuisc/biumusic$\r$\n$\r$\n主许可：PolyForm Noncommercial License 1.0.0$\r$\n许可证链接：https://polyformproject.org/licenses/noncommercial/1.0.0$\r$\nRequired Notice: Copyright (c) 2022-2025 wood3n$\r$\n$\r$\n其他组件：$\r$\n- biuroom（一起听服务端）：GNU AGPL v3.0，详见项目内 biuroom/LICENSE$\r$\n- FFmpeg：遵循其自带许可，详见 src-tauri/resources/ffmpeg-libs 内 LICENSE$\r$\n- 鸣谢 SocialSisterYi/bilibili-API-collect（CC-BY-NC 4.0）$\r$\n$\r$\n完整条款请查看《BiuMusic 用户协议与开源声明》与项目仓库 LICENSE 文件。"
+  StrCpy $BiuOpenSourceText "BiuMusic 是基于哔哩哔哩公开接口的开源第三方音乐播放器，与哔哩哔哩官方无关联，仅供学习与个人非商业使用。$\r$\n来源：https://github.com/wood3n/biu（基于该项目延续开发）$\r$\n仓库：https://github.com/biumuisc/biumusic$\r$\n主许可：PolyForm Noncommercial License 1.0.0$\r$\n许可链接：https://polyformproject.org/licenses/noncommercial/1.0.0$\r$\nRequired Notice: Copyright (c) 2022-2025 wood3n$\r$\n其他组件：biuroom（一起听服务端）GNU AGPL v3.0，见 biuroom/LICENSE；FFmpeg 遵循自带许可，见 src-tauri/resources/ffmpeg-libs/LICENSE；鸣谢 SocialSisterYi/bilibili-API-collect（CC-BY-NC 4.0）。$\r$\n完整条款见《BiuMusic 用户协议与开源声明》与项目仓库 LICENSE。"
   nsNiuniuSkin::SetControlAttribute $hDlg "editOpenSource" "text" "$BiuOpenSourceText"
   nsNiuniuSkin::SetControlAttribute $hDlg "opensourceshow" "visible" "true"
 FunctionEnd
@@ -774,11 +777,24 @@ Function OnBtnOpenSourceCloseDui
 FunctionEnd
 
 Function OnChkAgreeDui
-  Call BiuResetInstallButton
+  ; The skin plugin fires this callback before it flips the checkbox, so the
+  ; value read here is the state before the click: "0" means the box is about
+  ; to become checked and the install button should become enabled.
+  nsNiuniuSkin::GetControlAttribute $hDlg "chkAgree" "selected"
+  Pop $0
+  ${If} $0 = "1"
+    nsNiuniuSkin::SetControlAttribute $hDlg "btnInstall" "enabled" "false"
+  ${Else}
+    nsNiuniuSkin::SetControlAttribute $hDlg "btnInstall" "enabled" "true"
+  ${EndIf}
 FunctionEnd
 
 Function BiuInstallWorker
   Call BiuInstallProceed
+  ; Even when copying finishes instantly, keep the installing page up for one
+  ; full carousel round (4 slides x 3000ms in installingpage.xml). Running the
+  ; sleep on the worker thread keeps the UI thread pumping so the slides animate.
+  Sleep 12000
 FunctionEnd
 
 Function OnBtnInstallDui
@@ -803,7 +819,7 @@ Function OnBtnInstallDui
   nsNiuniuSkin::GetControlAttribute $hDlg "chkStartMenu" "selected"
   Pop $BiuStartMenuShortcut
 
-  nsNiuniuSkin::SetWindowSize $hDlg 570 380
+  nsNiuniuSkin::SetWindowSize $hDlg 570 440
   nsNiuniuSkin::SetControlAttribute $hDlg "btnClose" "enabled" "false"
   nsNiuniuSkin::ShowPageItem $hDlg "wizardTab" 1
   nsNiuniuSkin::SetControlAttribute $hDlg "slrProgress" "min" "0"
@@ -819,10 +835,14 @@ Function OnBtnInstallDui
   nsNiuniuSkin::SetControlAttribute $hDlg "progress_pos" "text" "100%"
   nsNiuniuSkin::SetControlAttribute $hDlg "btnClose" "enabled" "true"
   StrCpy $BiuDuiState 1
+  ; The installing page is 570x440 (570x380 3:2 carousel + 60px progress
+  ; footer); the finish page goes back to the 480x430 layout.
+  nsNiuniuSkin::SetWindowSize $hDlg 480 430
   nsNiuniuSkin::ShowPageItem $hDlg "wizardTab" 2
 FunctionEnd
 
 Function OnBtnRunDui
+  Call RunMainBinary
   Call BiuDuiFinishExit
 FunctionEnd
 
@@ -846,13 +866,14 @@ Function un.DUIPage
   Pop $hDlg
   nsNiuniuSkin::SetWindowTile $hDlg "${PRODUCTNAME} 卸载程序"
   nsNiuniuSkin::ShowPageItem $hDlg "wizardTab" 3
-  nsNiuniuSkin::SetWindowSize $hDlg 480 390
+  nsNiuniuSkin::SetWindowSize $hDlg 480 430
   ${If} $DeleteAppDataCheckboxState = 1
     nsNiuniuSkin::SetControlAttribute $hDlg "chkbox_userdata" "selected" "true"
   ${EndIf}
   GetFunctionAddress $0 un.ExitDui
   nsNiuniuSkin::BindCallBack $hDlg "btnClose" $0
   nsNiuniuSkin::BindCallBack $hDlg "syscommandclose" $0
+  nsNiuniuSkin::BindCallBack $hDlg "btnUninstCancel" $0
   nsNiuniuSkin::BindCallBack $hDlg "btnUninstalled" $0
   GetFunctionAddress $0 un.OnBtnUninstallDui
   nsNiuniuSkin::BindCallBack $hDlg "btnUnInstall" $0
