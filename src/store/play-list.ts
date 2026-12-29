@@ -717,7 +717,7 @@ export const usePlayList = create<State & Action>()(
 
               const playItem = get().getPlayItem?.();
               if (shouldReportPlayRecord(playItem)) {
-                void reportHeartbeat(playItem, audio.duration, audio.duration, 4);
+                void reportHeartbeat(playItem, audio.currentTime, audio.duration, 4);
                 endPlayReport();
               }
 

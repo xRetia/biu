@@ -21,3 +21,5 @@
 *.wav binary
 *.flac binary
 *.ogg binary
+
+src-tauri/resources/ffmpeg-libs/** linguist-vendored
