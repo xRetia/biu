@@ -71,13 +71,13 @@ biuroom/
    ```
 
 3. 编辑 `wrangler.toml`（或创建本地私有配置 `wrangler.deploy.local.toml` 避免把个人配置提交到公开仓库）：
-   - 默认未配置 `routes` 时，部署后会得到 `https://biuroom.<你的子域>.workers.dev`，客户端可填 `wss://biuroom.<你的子域>.workers.dev`。
+   - 默认未配置 `routes` 时，部署后会得到 `https://biu-room-sync.<你的子域>.workers.dev`，客户端可填 `wss://biu-room-sync.<你的子域>.workers.dev`。
    - 推荐绑定自己的自定义域名（例如 `sync.example.com`），取消 `wrangler.toml` 中 `routes` 的注释并改成你的域名，`wrangler deploy` 会自动创建 DNS 记录和 HTTPS 证书。
 
 4. 部署：
 
    ```bash
-   pnpm deploy
+   pnpm run deploy
    # 若使用本地私有配置：
    npx wrangler deploy --config wrangler.deploy.local.toml
    ```

@@ -188,6 +188,9 @@
 ## 📄 许可证
 本项目以 PolyForm Noncommercial License 1.0.0（非商业许可）发布，禁止任何商业用途。详情参见 [`LICENSE`](LICENSE)（SPDX：`PolyForm-Noncommercial-1.0.0`）。
 
+## 🔐 隐私政策
+本软件不主动上传你的设置、播放记录与登录凭证，相关数据仅保存在本机；登录、歌词搜索、机器翻译、一起听等在线功能会向对应第三方平台发送实现功能所必需的请求。完整说明见 [隐私政策](https://biumuisc.github.io/biumusic/privacy.html)。
+
 ---
 
 如果你喜欢这个项目，欢迎 ⭐️ Star 支持！也欢迎提出 Issue 交流与反馈 🙌
@@ -196,11 +199,18 @@
 - 特别感谢 [SocialSisterYi/bilibili-API-collect](https://github.com/SocialSisterYi/bilibili-API-collect) 对哔哩哔哩 API 的长期收集与整理，为本项目相关接口的使用提供了重要参考。
 - 在引用与使用相关资料时，我们遵循其许可条款（`CC-BY-NC 4.0`），仅用于学习与研究，不涉及任何商业用途。
 
+## 📦 第三方组件与许可
+- [biuroom](./biuroom)：一起听服务端组件，采用 GNU Affero General Public License v3.0（AGPL-3.0），详见 [`biuroom/LICENSE`](./biuroom/LICENSE)。
+- [FFmpeg](https://ffmpeg.org/)：LGPL 2.1+（未启用 GPL 组件），以静态库形式链接进应用；构建方式与许可证见 [`src-tauri/resources/ffmpeg-libs/README.md`](./src-tauri/resources/ffmpeg-libs/README.md)。
+- [SocialSisterYi/bilibili-API-collect](https://github.com/SocialSisterYi/bilibili-API-collect)：接口资料采用 CC-BY-NC 4.0 许可，仅用于学习与研究。
+- 本项目自身代码采用 [PolyForm Noncommercial License 1.0.0](./LICENSE)。
+
 ## ⚖️ 法律声明与使用限制
 - 本项目仅供学习与研究使用，禁止任何形式的商业用途（包括但不限于销售、收费服务、广告变现、商业集成等）。
 - 本项目与 Bilibili 无任何官方关联或背书，不使用其商标与标识；涉及的名称与商标归其权利人所有。
 - 数据来源于用户调用的公开接口与个人账户授权；使用时需遵守 Bilibili 的《用户协议》《社区规则》及相关法律法规。
 - 禁止绕过登录/会员权限、DRM/加密措施，或进行批量爬取、恶意抓取等违反平台规则的行为。
+- 本地数据与第三方请求的处理方式详见 [隐私政策](https://biumuisc.github.io/biumusic/privacy.html)。
 - 如需商业授权或调整许可，请联系作者；如涉及权利或合规问题，请通过 Issues 反馈以便及时处理。
 ---
 

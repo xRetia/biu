@@ -13,6 +13,7 @@ import {
   RiSunLine,
 } from "@remixicon/react";
 
+import { PRIVACY_POLICY_URL, THIRD_PARTY_NOTICES_URL } from "@/common/constants/legal";
 import FontSelect from "@/components/font-select";
 import UpdateCheckButton from "@/components/update-check-button";
 
@@ -345,7 +346,15 @@ export const SystemSettingsTab = ({
             </>
           )}
         </div>
-        <UpdateCheckButton />
+        <div className="flex items-center gap-1">
+          <Button size="sm" variant="light" onPress={() => void window.electron.openExternal(PRIVACY_POLICY_URL)}>
+            隐私政策
+          </Button>
+          <Button size="sm" variant="light" onPress={() => void window.electron.openExternal(THIRD_PARTY_NOTICES_URL)}>
+            开源许可
+          </Button>
+          <UpdateCheckButton />
+        </div>
       </div>
       <ImportExport />
     </Form>

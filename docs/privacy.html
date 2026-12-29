@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Biu 隐私政策</title>
+    <meta name="description" content="Biu 音乐播放器隐私政策：本地数据存储、第三方请求与用户权利说明。" />
+    <meta name="theme-color" content="#0a0c14" />
+    <link rel="icon" href="./screenshots/logo.svg" />
+    <style>
+      :root {
+        --ink: #101423;
+        --ink-2: #4c566e;
+        --ink-3: #7d879c;
+        --paper: #f6f7fb;
+        --line: rgb(16 20 35 / 10%);
+        --pink: #f56ee2;
+        --blue: #2c95ff;
+        --violet: #7b5cff;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background:
+          radial-gradient(circle at 12% 0%, rgb(245 110 226 / 12%), transparent 32rem),
+          radial-gradient(circle at 88% 8%, rgb(44 149 255 / 10%), transparent 30rem),
+          var(--paper);
+        color: var(--ink);
+        font-family:
+          "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+        line-height: 1.8;
+      }
+
+      main {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 48px 24px 80px;
+      }
+
+      .back {
+        display: inline-block;
+        margin-bottom: 28px;
+        color: var(--ink-3);
+        font-size: 14px;
+        text-decoration: none;
+      }
+
+      .back:hover {
+        color: var(--blue);
+      }
+
+      h1 {
+        margin: 0 0 8px;
+        font-size: 32px;
+        letter-spacing: -0.02em;
+      }
+
+      .meta {
+        margin: 0 0 28px;
+        color: var(--ink-3);
+        font-size: 13px;
+      }
+
+      .intro {
+        margin: 0 0 36px;
+        padding: 18px 20px;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        background: rgb(255 255 255 / 72%);
+        color: var(--ink-2);
+        font-size: 14px;
+      }
+
+      section {
+        margin-bottom: 30px;
+      }
+
+      h2 {
+        margin: 0 0 10px;
+        font-size: 19px;
+      }
+
+      p,
+      li {
+        color: var(--ink-2);
+        font-size: 14px;
+      }
+
+      ul,
+      ol {
+        margin: 8px 0 0;
+        padding-left: 22px;
+      }
+
+      li + li {
+        margin-top: 6px;
+      }
+
+      strong {
+        color: var(--ink);
+      }
+
+      code {
+        padding: 1px 5px;
+        border-radius: 5px;
+        background: rgb(16 20 35 / 6%);
+        color: var(--ink);
+        font-size: 13px;
+      }
+
+      a {
+        color: var(--blue);
+        text-decoration: none;
+      }
+
+      a:hover {
+        text-decoration: underline;
+      }
+
+      footer {
+        margin-top: 44px;
+        padding-top: 18px;
+        border-top: 1px solid var(--line);
+        color: var(--ink-3);
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <a class="back" href="./index.html">← 返回 Biu 官网</a>
+      <h1>Biu 隐私政策</h1>
+      <p class="meta">生效日期：2026-12-29 · 版本：v1</p>
+
+      <p class="intro">
+        本政策适用于 Biu 桌面音乐播放器（Windows / macOS / Linux，以下简称“本软件”）。本软件是开源的本地桌面客户端，开发者不运营账号系统、不建立云端用户数据库，也不主动上传你的设置、播放记录或登录凭证。
+      </p>
+
+      <section>
+        <h2>1. 保存在本机的数据</h2>
+        <p>以下数据仅保存在你的设备上，用于实现对应功能：</p>
+        <ul>
+          <li><strong>应用设置</strong>：主题、播放偏好、快捷键、桌面歌词、下载目录等配置。</li>
+          <li><strong>播放与搜索记录</strong>：播放历史、播放进度、搜索历史与歌词缓存。</li>
+          <li><strong>登录凭证与 Cookie</strong>：登录 B 站后保存的 <code>SESSDATA</code>、<code>bili_jct</code>、<code>DedeUserID</code> 等 Cookie，以及 <code>buvid</code> 等匿名设备 Cookie，用于维持登录状态和请求接口。Cookie 以明文 JSON 保存在本机应用数据目录。</li>
+          <li><strong>外部歌单导入任务</strong>：导入的网易云 / QQ 音乐 / 酷狗歌单信息、匹配结果与歌词绑定。</li>
+          <li><strong>运行日志</strong>：<code>biu.log</code> 记录运行状态与接口错误，保存在本机应用日志目录，便于排查问题；日志为明文。</li>
+          <li><strong>下载文件</strong>：你主动下载的音频文件保存在设置中指定的本地目录。</li>
+        </ul>
+        <p>本软件不包含广告、统计或遥测 SDK，不会将上述本地数据上传到开发者服务器；一起听功能的房间数据按第 2 节说明同步到你连接的服务器。</p>
+      </section>
+
+      <section>
+        <h2>2. 会向第三方发起的网络请求</h2>
+        <p>使用在线功能时，本软件会直接向对应平台发送实现功能所必需的请求参数：</p>
+        <ul>
+          <li><strong>哔哩哔哩</strong>：登录、搜索、播放地址、字幕、收藏、评论、历史记录等接口，请求会携带本机保存的登录 Cookie 与匿名设备标识。开启「上报播放历史」（默认开启，可在设置中关闭）时，会向 B 站上报播放的视频与进度，用于同步 B 站观看记录。</li>
+          <li><strong>网易云音乐、QQ 音乐、酷狗音乐</strong>：导入外部歌单、搜索与获取歌词时，会发送歌单链接 ID、歌曲标识、歌名 / 歌手等搜索关键词。</li>
+          <li><strong>微软翻译</strong>：开启歌词翻译时，会将歌词文本发送至 <code>edge.microsoft.com</code> 进行机器翻译。</li>
+          <li><strong>一起听（BiuRoom）</strong>：连接你选择的房间服务器（默认为 <code>wss://biumusic.xyz</code>，也可自建）后，房间内的昵称、聊天消息、播放队列与播放状态会在房间成员之间同步。</li>
+          <li><strong>GitHub</strong>：检查应用更新时，会请求 <code>api.github.com</code> 上的 Releases 列表。</li>
+          <li><strong>图片与媒体 CDN</strong>：加载封面、头像与音频流时，会访问对应平台的 CDN。</li>
+        </ul>
+        <p>上述平台对你数据的处理适用其各自的隐私政策与用户协议。</p>
+      </section>
+
+      <section>
+        <h2>3. 数据存储位置与保留期限</h2>
+        <p>
+          应用设置、Cookie 与导入任务保存在系统应用数据目录（Windows 通常为
+          <code>%APPDATA%\com.biu.music</code>，macOS 为
+          <code>~/Library/Application Support/com.biu.music</code>，Linux 为
+          <code>~/.local/share/com.biu.music</code>）；日志保存在系统应用日志目录。数据保留至你主动删除、退出登录或卸载本软件，Cookie 到期后自动失效。
+        </p>
+      </section>
+
+      <section>
+        <h2>4. 如何删除你的数据</h2>
+        <ul>
+          <li>在设置中退出登录，可清除保存在本机的 B 站登录 Cookie。</li>
+          <li>在历史记录、搜索历史等页面使用清理功能，可删除对应的本地记录。</li>
+          <li>在设置中打开日志目录，可删除 <code>biu.log</code>。</li>
+          <li>卸载本软件并删除应用数据目录，可清除全部本地数据。</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>5. 未成年人保护</h2>
+        <p>本软件仅供个人学习、研究与交流使用。未成年人应在监护人指导下使用，并遵守平台规则与相关法律法规。</p>
+      </section>
+
+      <section>
+        <h2>6. 安全提示</h2>
+        <p>
+          Cookie 与运行日志以明文形式保存在本机，请勿在公共或共享设备上长期保存登录状态；建议使用系统账户密码、磁盘加密等措施保护设备安全。因设备丢失、账号共享或凭证泄露造成的损失由你自行承担。
+        </p>
+      </section>
+
+      <section>
+        <h2>7. 政策更新</h2>
+        <p>
+          本政策可能随功能调整而更新。涉及数据处理方式的实质变更时，会在应用内重新提示确认，并更新本页面的生效日期与版本号。
+        </p>
+      </section>
+
+      <section>
+        <h2>8. 联系方式</h2>
+        <p>
+          如对本政策或数据处理有疑问，请通过
+          <a href="https://github.com/biumuisc/biumusic/issues" target="_blank" rel="noreferrer">项目 Issues</a>
+          反馈。
+        </p>
+      </section>
+
+      <footer>
+        <p>Biu 基于 <a href="https://github.com/wood3n/biu" target="_blank" rel="noreferrer">wood3n/biu</a> 延续开发，以 PolyForm Noncommercial License 1.0.0 发布。完整免责声明与使用条款见应用首次启动页面及项目仓库 LICENSE。</p>
+      </footer>
+    </main>
+  </body>
+</html>

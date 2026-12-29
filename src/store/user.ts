@@ -34,6 +34,10 @@ export const useUser = create<UserState & Action>()(
     {
       name: "user",
       partialize: state => state.user,
+      merge: (persistedState, currentState) => ({
+        ...currentState,
+        user: (persistedState as UserInfo | null) ?? null,
+      }),
       storage: {
         getItem: async () => {
           const store = await window.electron.getStore(StoreNameMap.UserLoginInfo);
@@ -46,6 +50,8 @@ export const useUser = create<UserState & Action>()(
         setItem: async (_, value) => {
           if (value.state) {
             await window.electron.setStore(StoreNameMap.UserLoginInfo, value.state);
+          } else {
+            await window.electron.clearStore(StoreNameMap.UserLoginInfo);
           }
         },
 

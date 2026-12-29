@@ -152,6 +152,9 @@ export default {
     }
 
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      if (url.hostname === "biumusic.xyz") {
+        return Response.redirect(`https://www.biumusic.xyz${url.pathname}${url.search}`, 301);
+      }
       return new Response("biu-room-sync websocket endpoint\n", {
         status: 200,
         headers: { "content-type": "text/plain; charset=utf-8" },

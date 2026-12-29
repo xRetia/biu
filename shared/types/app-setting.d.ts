@@ -64,4 +64,8 @@ interface AppSettings {
   desktopLyricsLineMode: "single" | "double";
   /** 桌面歌词一行最多占多少屏幕宽度（百分比）。超出即起跑马灯，不写死成整屏宽 */
   desktopLyricsWidth: number;
+  /** 已同意的免责声明与使用条款版本（0 表示尚未同意，版本递增后需重新确认） */
+  termsAcceptedVersion: number;
+  /** 首次启动登录引导是否已完成（登录任一账号或选择跳过） */
+  loginGuideCompleted: boolean;
 }

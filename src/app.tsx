@@ -1,8 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useHref, useNavigate, useRoutes } from "react-router";
 
 import { HeroUIProvider, ToastProvider } from "@heroui/react";
 import moment from "moment";
+
+import { TERMS_VERSION } from "@shared/settings/app-settings";
 
 import { getCookitFromBSite } from "./common/utils/cookie";
 import { handleDeepLink, retryPendingDeepLink } from "./common/utils/deep-link";
@@ -10,13 +12,16 @@ import { startDesktopLyricsController } from "./common/utils/desktop-lyrics";
 import { toggleMiniMode } from "./common/utils/mini-player";
 import { mapKeyToElectronAccelerator } from "./common/utils/shortcut";
 import ImportFavLinkModal from "./components/import-fav-link-modal";
+import LoginGuide from "./components/login-guide";
 import SyncplayInviteModal from "./components/syncplay-invite-modal";
+import TermsGate from "./components/terms-gate";
 import Theme from "./components/theme";
 import routes from "./routes";
 import { useAppUpdateStore } from "./store/app-update";
 import { useBBPTokenStore } from "./store/bbp-token";
 import { usePlayList } from "./store/play-list";
 import { usePlayProgress } from "./store/play-progress";
+import { useSettings } from "./store/settings";
 import { useShortcutSettings } from "./store/shortcuts";
 import { useUser } from "./store/user";
 
@@ -27,7 +32,13 @@ import "./app.css";
 
 moment.locale("zh-cn");
 
-export function App() {
+/** 覆盖窗（迷你播放器 / 桌面歌词）没有独立入口，条款确认统一在主窗口完成 */
+const isOverlayWindow = () => {
+  const { hash } = window.location;
+  return hash.startsWith("#/mini-player") || hash.startsWith("#/desktop-lyrics");
+};
+
+function AppContent() {
   const routeElement = useRoutes(routes);
   const navigate = useNavigate();
   const setUpdate = useAppUpdateStore(s => s.setUpdate);
@@ -225,6 +236,31 @@ export function App() {
   }, []);
 
   return (
+    <>
+      <Theme>{routeElement}</Theme>
+      <ImportFavLinkModal />
+      <SyncplayInviteModal />
+    </>
+  );
+}
+
+export function App() {
+  const navigate = useNavigate();
+  const overlayWindow = isOverlayWindow();
+  const [settingsHydrated, setSettingsHydrated] = useState(() => overlayWindow || useSettings.persist.hasHydrated());
+  const termsAcceptedVersion = useSettings(s => s.termsAcceptedVersion);
+  const loginGuideCompleted = useSettings(s => s.loginGuideCompleted);
+
+  // 主窗口设置异步从本地存储水合：完成后才能判断是否展示首次启动条款页，避免已同意用户看到闪屏
+  useEffect(() => {
+    if (overlayWindow || useSettings.persist.hasHydrated()) {
+      setSettingsHydrated(true);
+      return;
+    }
+    return useSettings.persist.onFinishHydration(() => setSettingsHydrated(true));
+  }, [overlayWindow]);
+
+  return (
     <HeroUIProvider navigate={navigate} useHref={useHref} locale="zh-CN">
       <ToastProvider
         placement="top-right"
@@ -243,9 +279,19 @@ export function App() {
           },
         }}
       />
-      <Theme>{routeElement}</Theme>
-      <ImportFavLinkModal />
-      <SyncplayInviteModal />
+      {overlayWindow || settingsHydrated ? (
+        !overlayWindow && (termsAcceptedVersion ?? 0) < TERMS_VERSION ? (
+          <Theme>
+            <TermsGate />
+          </Theme>
+        ) : !overlayWindow && !loginGuideCompleted ? (
+          <Theme>
+            <LoginGuide />
+          </Theme>
+        ) : (
+          <AppContent />
+        )
+      ) : null}
     </HeroUIProvider>
   );
 }
