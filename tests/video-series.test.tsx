@@ -10,13 +10,16 @@ import Series from "@/pages/video-collection/series";
 const mocks = vi.hoisted(() => ({
   params: { id: "42" },
   displayMode: "list",
+  queueRevision: 0,
+  room: undefined as object | undefined,
   archives: vi.fn(),
   player: {
     play: vi.fn(),
     playList: vi.fn(),
     addList: vi.fn(),
-    list: [{ id: "current", title: "原曲" }],
+    list: [] as { id: string; title: string; type?: "mv"; bvid?: string }[],
     playId: "current",
+    nextId: undefined as string | undefined,
   },
   toast: vi.fn(),
 }));
@@ -29,7 +32,9 @@ vi.mock("@/service/series-info", () => ({
   }),
 }));
 vi.mock("@/service/series-archives", () => ({ getSeriesArchives: mocks.archives }));
+vi.mock("@/common/utils/syncplay-hooks", () => ({ getSyncplayHooks: () => mocks.room }));
 vi.mock("@/store/play-list", () => ({
+  getQueueRevision: () => mocks.queueRevision,
   usePlayList: Object.assign((select: (state: typeof mocks.player) => unknown) => select(mocks.player), {
     getState: () => mocks.player,
   }),
@@ -75,6 +80,7 @@ vi.mock("@/pages/video-collection/operation", () => ({
       <button type="button" id="play" onClick={onPlayAll} />
       <button type="button" id="add" onClick={onAddToPlayList} />
       <button type="button" id="search" onClick={() => onKeywordSearch("LIVE")} />
+      <button type="button" id="reset" onClick={() => onKeywordSearch("")} />
       <button type="button" id="empty" onClick={() => onKeywordSearch("missing")} />
       <button type="button" id="popular" onClick={() => onOrderChange("play")} />
     </>
@@ -101,6 +107,9 @@ beforeEach(() => {
   mocks.params.id = "42";
   mocks.displayMode = "list";
   mocks.player.playId = "current";
+  mocks.player.nextId = undefined;
+  mocks.queueRevision = 0;
+  mocks.room = undefined;
   mocks.player.list = [{ id: "current", title: "原曲" }];
   mocks.archives.mockImplementation(async ({ pn }) => page(pn));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -179,8 +188,76 @@ test("后页出错不播放残缺列表，再次操作可重试", async () => {
   mocks.archives.mockResolvedValueOnce({ code: -1 });
   await click("play");
   expect(mocks.player.playList).not.toHaveBeenCalled();
+  expect(mocks.toast).toHaveBeenCalledTimes(1);
   await click("play");
   expect(mocks.player.playList.mock.calls[0][0]).toHaveLength(32);
+});
+
+test("同系列存在重复和空项时只将有效条目入队，已全部在队列中只提示一次", async () => {
+  const first = page(1, 4);
+  first.data.archives[1] = first.data.archives[0];
+  first.data.archives[2].bvid = "";
+  mocks.archives.mockResolvedValueOnce(first);
+  await render();
+  expect(container.textContent).toBe("song1song4");
+  await click("play");
+  expect(mocks.player.playList.mock.calls[0][0].map((item: Media) => item.bvid)).toEqual(["BV1", "BV4"]);
+  mocks.player.list = [
+    { id: "1", type: "mv", bvid: "BV1", title: "song1" },
+    { id: "4", type: "mv", bvid: "BV4", title: "song4" },
+  ];
+  await click("add");
+  expect(mocks.player.addList).not.toHaveBeenCalled();
+  expect(mocks.toast).toHaveBeenCalledOnce();
+  expect(mocks.archives).toHaveBeenCalledOnce();
+});
+
+test("等待系列期间清空搜索，后页失败只提示一次且不覆盖原队列", async () => {
+  const secondPage = Promise.withResolvers<ReturnType<typeof page>>();
+  mocks.archives
+    .mockResolvedValueOnce(page(1, 62))
+    .mockReturnValueOnce(secondPage.promise)
+    .mockResolvedValueOnce({ code: -1 });
+  await render();
+  await click("search");
+  await click("play");
+  await click("reset");
+  await act(async () => secondPage.resolve(page(2, 62)));
+  expect(mocks.player.playList).not.toHaveBeenCalled();
+  expect(mocks.toast).toHaveBeenCalledOnce();
+  expect(container.textContent).toContain("点击重试");
+  expect(container.textContent).toContain("song30");
+});
+
+test.each(["play", "add"])("%s 加载期间自动推进、消耗下一首和分 P 展开都不取消操作", async button => {
+  const pending = Promise.withResolvers<ReturnType<typeof page>>();
+  mocks.player.nextId = "next";
+  mocks.player.list.push({ id: "next", title: "自动下一首" });
+  await render();
+  mocks.archives.mockReturnValueOnce(pending.promise);
+  await click(button);
+  mocks.player.playId = "next";
+  mocks.player.nextId = undefined;
+  mocks.player.list = [...mocks.player.list, { id: "part-2", title: "P2" }];
+  await act(async () => pending.resolve(page(2)));
+  const submitted = button === "play" ? mocks.player.playList : mocks.player.addList;
+  expect(submitted).toHaveBeenCalledOnce();
+  expect(submitted.mock.calls[0][0]).toHaveLength(32);
+  expect(mocks.toast).not.toHaveBeenCalled();
+});
+
+test("后续手动选曲即使回到相同曲目也不应被覆盖，合并的请求只提示一次", async () => {
+  const pending = Promise.withResolvers<ReturnType<typeof page>>();
+  await render();
+  mocks.archives.mockReturnValueOnce(pending.promise);
+  await click("add");
+  await click("play");
+  mocks.queueRevision += 2;
+  await act(async () => pending.resolve(page(2)));
+  expect(mocks.player.playList).not.toHaveBeenCalled();
+  expect(mocks.player.addList).not.toHaveBeenCalled();
+  expect(mocks.toast).toHaveBeenCalledOnce();
+  expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringContaining("播放全部") }));
 });
 
 test.each(["list", "card"])("%s 点单曲等待详情时，先前的播放全部不能抢先覆盖队列", async mode => {
@@ -195,10 +272,11 @@ test.each(["list", "card"])("%s 点单曲等待详情时，先前的播放全部
   expect(mocks.player.play).toHaveBeenCalledWith(expect.objectContaining({ bvid: "BV1" }));
   await act(async () => secondPage.resolve(page(2)));
   expect(mocks.player.playList).not.toHaveBeenCalled();
+  expect(mocks.toast).toHaveBeenCalledOnce();
   await act(async () => pendingTrack.resolve());
 });
 
-test.each(["route", "keyword", "track"])("后页返回前切换 %s，旧操作不能覆盖新选择", async change => {
+test.each(["route", "keyword", "order", "room", "track"])("后页返回前切换 %s，旧操作不能覆盖新选择", async change => {
   const pending = Promise.withResolvers<ReturnType<typeof page>>();
   await render();
   mocks.archives.mockReturnValueOnce(pending.promise);
@@ -208,10 +286,16 @@ test.each(["route", "keyword", "track"])("后页返回前切换 %s，旧操作�
     await render();
   } else if (change === "keyword") {
     await click("search");
+  } else if (change === "order") {
+    await click("popular");
+  } else if (change === "room") {
+    mocks.room = {};
   } else {
     mocks.player.playId = "new";
+    mocks.queueRevision++;
   }
   await act(async () => pending.resolve(page(2)));
   expect(mocks.player.playList).not.toHaveBeenCalled();
+  expect(mocks.toast).toHaveBeenCalledTimes(change === "route" ? 0 : 1);
   if (change === "route") expect(container.textContent).not.toContain("live31");
 });

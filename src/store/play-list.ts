@@ -122,8 +122,8 @@ interface Action {
   setUseShuffleBagRandom: (enabled: boolean) => void;
 
   init: VoidFunction;
-  play: (params: PlayItem) => Promise<void>;
-  playListItem: (id: string) => Promise<void>;
+  play: (params: PlayItem, origin?: "room-sync") => Promise<void>;
+  playListItem: (id: string, origin?: "room-sync") => Promise<void>;
   /** 切到列表中已存在的曲目并记录随机已听/历史（房间同步切歌用） */
   switchToExistingTrack: (id: string) => void;
   playList: (items: PlayItem[]) => Promise<void>;
@@ -133,6 +133,8 @@ interface Action {
   del: (id: string) => void;
   clear: () => void;
   next: () => Promise<void>;
+  /** 内部自动推进，沿用下一首算法，不覆盖正在加载的用户选曲。 */
+  advanceQueue: () => Promise<void>;
   prev: () => Promise<void>;
 
   getAudio: () => HTMLAudioElement;
@@ -220,6 +222,13 @@ let starting = false;
 let restoringQueue = false;
 // 列表外的手动点歌需先异步补齐信息，此时还没有新的 playId。
 let selectionId = 0;
+// selectionId 在每次换曲时变化；队列请求只应被更新的主动选曲或编辑取代。
+// 不写进持久化状态，避免每次操作都额外保存一遍播放列表。
+let queueRevision = 0;
+export const getQueueRevision = () => queueRevision;
+export function markQueueEdit() {
+  queueRevision++;
+}
 const START_TIMEOUT_MS = 8000;
 
 const resetPlaybackFailureState = () => {
@@ -272,9 +281,9 @@ const skipUnplayable = (playItem: PlayData, signal: AbortSignal) => {
   toastError(`《${title}》无法播放，已跳到下一首`);
   const timer = setTimeout(() => {
     const current = usePlayList.getState();
-    if (signal.aborted || current.playId !== playItem.id || current.list.length <= 1) return;
+    if (signal.aborted || isSyncplayActive() || current.playId !== playItem.id || current.list.length <= 1) return;
     if (current.playMode === PlayMode.Sequence && current.list.at(-1)?.id === current.playId) return;
-    void current.next();
+    void current.advanceQueue();
   }, SKIP_UNPLAYABLE_DELAY_MS);
   signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
 };
@@ -722,7 +731,7 @@ export const usePlayList = create<State & Action>()(
               }
 
               // 其他情况：自动切下一首
-              get().next();
+              void get().advanceQueue();
             };
 
             audio.ontimeupdate = () => {
@@ -940,8 +949,9 @@ export const usePlayList = create<State & Action>()(
           resetRandomPlaybackState();
           set({ useShuffleBagRandom: enabled });
         },
-        play: async (item: PlayItem) => {
+        play: async (item: PlayItem, origin?: "room-sync") => {
           if (getSyncplayControlHooks()?.play(item)) return;
+          if (origin !== "room-sync") markQueueEdit();
           const { type, bvid, sid, title, cover, ownerName, ownerMid, id, source, audioUrl, pageIndex, cid, duration } =
             item;
           const selection = ++selectionId;
@@ -1042,8 +1052,9 @@ export const usePlayList = create<State & Action>()(
             state.playId = nextPlayItem.id;
           });
         },
-        playListItem: async (id: string) => {
+        playListItem: async (id: string, origin?: "room-sync") => {
           if (getSyncplayControlHooks()?.playItemById(id)) return;
+          if (origin !== "room-sync") markQueueEdit();
           selectionId++;
           const { playId, useShuffleBagRandom } = get();
           if (playId === id) {
@@ -1081,6 +1092,7 @@ export const usePlayList = create<State & Action>()(
           if (!items.length) {
             return;
           }
+          markQueueEdit();
 
           const mappedList = items.map(item => ({
             ...item,
@@ -1117,6 +1129,10 @@ export const usePlayList = create<State & Action>()(
         },
         next: async () => {
           if (getSyncplayControlHooks()?.next()) return;
+          markQueueEdit();
+          return get().advanceQueue();
+        },
+        advanceQueue: async () => {
           const { playMode, list, playId, nextId, shouldKeepPagesOrderInRandomPlayMode, useShuffleBagRandom } = get();
 
           if (!list?.length) {
@@ -1226,6 +1242,7 @@ export const usePlayList = create<State & Action>()(
         },
         prev: async () => {
           if (getSyncplayControlHooks()?.prev()) return;
+          markQueueEdit();
           const { playId, list, playMode, useShuffleBagRandom } = get();
 
           if (!list?.length) {
@@ -1256,6 +1273,7 @@ export const usePlayList = create<State & Action>()(
         },
         addToNext: async item => {
           if (getSyncplayControlHooks()?.addToNext(item)) return;
+          markQueueEdit();
           const { type, title, bvid, sid, cover, ownerName, ownerMid, id, source, audioUrl, pageIndex, cid, duration } =
             item;
           const { playId, nextId: currentNextId, list } = get();
@@ -1369,6 +1387,7 @@ export const usePlayList = create<State & Action>()(
         },
         addList: async items => {
           if (getSyncplayControlHooks()?.addList(items)) return;
+          markQueueEdit();
           const { list, playId } = get();
           if (list.length === 0) {
             get().playList(items);
@@ -1401,6 +1420,7 @@ export const usePlayList = create<State & Action>()(
         },
         delPage: async id => {
           if (getSyncplayControlHooks()?.delPage?.(id)) return;
+          markQueueEdit();
           if (get().list.length === 1) {
             get().clear();
             return;
@@ -1425,6 +1445,7 @@ export const usePlayList = create<State & Action>()(
         del: async id => {
           const removedTarget = get().list.find(item => item.id === id);
           if (removedTarget && getSyncplayControlHooks()?.remove(removedTarget)) return;
+          markQueueEdit();
           if (get().list.length === 1) {
             get().clear();
             return;
@@ -1467,6 +1488,7 @@ export const usePlayList = create<State & Action>()(
         },
         clear: () => {
           if (getSyncplayControlHooks()?.clear()) return;
+          markQueueEdit();
           selectionId++;
           resetRandomPlaybackState();
           resetPlaybackFailureState();
@@ -1712,6 +1734,7 @@ export async function restorePlaybackSession(
   signal?: AbortSignal,
 ) {
   if (signal?.aborted) return;
+  markQueueEdit();
   selectionId++;
   resetPlaybackFailureState();
   starting = false;

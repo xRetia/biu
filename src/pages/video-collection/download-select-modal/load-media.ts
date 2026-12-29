@@ -35,7 +35,7 @@ export const loadDownloadMedia = async (
   if (type !== CollectionType.VideoSeries || !seriesMid) throw new Error("缺少系列信息");
 
   // 系列和合集的编号可能相同。必须按系列作者和系列编号逐页取全，失败时不提交残缺列表。
-  const load = createSeriesPager(seriesMid, Number(id), signal);
+  const load = createSeriesPager(seriesMid, Number(id), signal, "download");
   const result = await load(true);
   return result?.archives.map(({ bvid, title, pic }) => ({ bvid, title, cover: pic })) ?? [];
 };

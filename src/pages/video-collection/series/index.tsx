@@ -7,10 +7,11 @@ import { useRequest } from "ahooks";
 import type { Media } from "@/service/user-video-archives-list";
 
 import { CollectionType } from "@/common/constants/collection";
+import { getSyncplayHooks } from "@/common/utils/syncplay-hooks";
 import ScrollContainer, { type ScrollRefObject } from "@/components/scroll-container";
 import { getSeriesInfo } from "@/service/series-info";
 import { useModalStore } from "@/store/modal";
-import { usePlayList } from "@/store/play-list";
+import { getQueueRevision, usePlayList } from "@/store/play-list";
 import { useSettings } from "@/store/settings";
 import { useUser } from "@/store/user";
 
@@ -61,7 +62,10 @@ const SeriesContent = ({ id }: { id: string }) => {
   const [failed, setFailed] = useState(false);
   const pager = useRef<ReturnType<typeof createSeriesPager> | null>(null);
   const latestLoad = useRef(0);
-  const latestAction = useRef(0);
+  const pendingAction = useRef<{ cancelled: boolean } | null>(null);
+  const cancelPendingAction = useCallback(() => {
+    if (pendingAction.current) pendingAction.current.cancelled = true;
+  }, []);
 
   const load = useCallback(
     async (all = false) => {
@@ -88,7 +92,7 @@ const SeriesContent = ({ id }: { id: string }) => {
         }));
         if (token === latestLoad.current) {
           setMedias(mapped);
-          setHasMore(mapped.length < result.total);
+          setHasMore(result.hasMore);
         }
         return mapped;
       } catch {
@@ -123,36 +127,56 @@ const SeriesContent = ({ id }: { id: string }) => {
 
   const queueSeries = async (append: boolean) => {
     const source = pager.current;
-    if (!source) return;
-    const action = ++latestAction.current;
-    const { list, playId, nextId } = usePlayList.getState();
-    const all = await load(true);
-    if (!all || source !== pager.current || action !== latestAction.current) return;
-    const player = usePlayList.getState();
-    // 只检查队列内容和选曲。播放器自动补全标题、音源等信息也会改变数组引用。
-    if (
-      playId !== player.playId ||
-      nextId !== player.nextId ||
-      list.length !== player.list.length ||
-      list.some((item, index) => item.id !== player.list[index].id)
-    )
+    if (!source) {
+      addToast({ title: "系列信息尚未就绪，请稍后重试" });
       return;
+    }
+    const action = { cancelled: false };
+    pendingAction.current = action;
+    const revision = getQueueRevision();
+    const room = getSyncplayHooks();
+    const all = await load(true);
+    // 只有仍在当前页面的最后一次请求能提交或提示，加载错误由 load 统一提示。
+    if (source !== pager.current || pendingAction.current !== action) return;
+    pendingAction.current = null;
+    if (!all) return;
+    const label = append ? "添加到播放列表" : "播放全部";
+    if (action.cancelled || revision !== getQueueRevision() || room !== getSyncplayHooks()) {
+      addToast({ title: `已保留新选择，取消本次「${label}」` });
+      return;
+    }
+    const player = usePlayList.getState();
     const items = selectMedias(all, keyword, order).map(toPlayItem);
-    if (!items.length) return;
+    if (!items.length) {
+      addToast({ title: "当前筛选下没有可播放的视频" });
+      return;
+    }
+    if (append && player.list.length >= items.length) {
+      const queued = new Set(
+        player.list.filter(item => item.type === "mv" && item.source !== "local").map(item => item.bvid),
+      );
+      if (items.every(item => queued.has(item.bvid))) {
+        addToast({ title: "当前筛选下的视频都已在播放列表中" });
+        return;
+      }
+    }
     if (append) player.addList(items);
     else await player.playList(items);
   };
 
-  const playItem = useCallback((item: Media) => {
-    // 单曲可能先异步获取详情，点击时就让旧的批量操作失效。
-    latestAction.current++;
-    void usePlayList.getState().play(toPlayItem(item));
-  }, []);
+  const playItem = useCallback(
+    (item: Media) => {
+      // 单曲可能先异步获取详情，点击时就让旧的批量操作失效。
+      cancelPendingAction();
+      void usePlayList.getState().play(toPlayItem(item));
+    },
+    [cancelPendingAction],
+  );
 
   const handleMenuAction = async (key: string, item: Media) => {
     switch (key) {
       case "play-next":
-        latestAction.current++;
+        cancelPendingAction();
         usePlayList.getState().addToNext({
           type: "mv",
           title: item.title,
@@ -164,7 +188,7 @@ const SeriesContent = ({ id }: { id: string }) => {
         });
         break;
       case "add-to-playlist":
-        latestAction.current++;
+        cancelPendingAction();
         usePlayList.getState().addList([
           {
             type: "mv",
@@ -243,11 +267,11 @@ const SeriesContent = ({ id }: { id: string }) => {
         seriesMid={Number(meta?.series_id) === Number(id) ? Number(meta?.mid) : undefined}
         order={order}
         onKeywordSearch={value => {
-          latestAction.current++;
+          cancelPendingAction();
           setKeyword(value);
         }}
         onOrderChange={value => {
-          latestAction.current++;
+          cancelPendingAction();
           setOrder(value);
         }}
         orderOptions={[
