@@ -98,6 +98,74 @@ describe("resolveLocalLyrics", () => {
     expect(await resolveLocalLyrics({ ...query, title: " " })).toBeNull();
     expect(await resolveLocalLyrics({ ...query, id: "" })).toBeNull();
   });
+
+  test.each(["file", "network"] as const)("手动采用的歌词不被迟到的 %s 结果覆盖", async source => {
+    const { getLyricsAuto } = await import("@/components/lyrics/get-lyrics");
+    const ready = Promise.withResolvers<void>();
+    const delayed = Promise.withResolvers<void>();
+    const manual: MusicLyrics = {
+      lyrics: "[00:01.00]manual",
+      tLyrics: "[00:01.00]translation",
+      externalSource: "user",
+      offset: 120,
+      fontSize: 22,
+    };
+    if (source === "file") {
+      electronMock.readLocalLyric.mockImplementationOnce(async () => {
+        ready.resolve();
+        await delayed.promise;
+        return LRC;
+      });
+    } else {
+      vi.mocked(getLyricsAuto).mockImplementationOnce(async () => {
+        ready.resolve();
+        await delayed.promise;
+        return { lyrics: [{ time: 1000, text: "automatic" }], tLyrics: [] };
+      });
+    }
+    const result = resolveLocalLyrics(query);
+    await ready.promise;
+    electronMock.getStore.mockResolvedValue({ "local-abc": manual });
+    delayed.resolve();
+    expect(await result).toEqual({
+      lyrics: [{ time: 1000, text: "manual" }],
+      tLyrics: [{ time: 1000, text: "translation" }],
+    });
+    expect(electronMock.setStore).not.toHaveBeenCalled();
+  });
+
+  test("不同曲目并发写入不会丢掉另一首或已保存的偏移", async () => {
+    let saved: Record<string, MusicLyrics> = { "local-abc": { offset: 200 } };
+    electronMock.getStore.mockImplementation(async () => structuredClone(saved));
+    electronMock.setStore.mockImplementation(async (_, value) => {
+      await Promise.resolve();
+      saved = value;
+    });
+    electronMock.readLocalLyric.mockResolvedValue(LRC);
+    await Promise.all([resolveLocalLyrics(query), resolveLocalLyrics({ ...query, id: "def" })]);
+    expect(saved["local-abc"]).toMatchObject({ lyrics: LRC, offset: 200 });
+    expect(saved["local-def"]).toMatchObject({ lyrics: LRC });
+  });
+
+  test("旧版无时间标签的手动缓存不阻止显示有效的同名文件，也不修改用户原文", async () => {
+    electronMock.getStore.mockResolvedValue({ "local-abc": { lyrics: "untimed", externalSource: "user" } });
+    electronMock.readLocalLyric.mockResolvedValue(LRC);
+    const result = await resolveLocalLyrics(query);
+    expect(result?.lyrics).toHaveLength(2);
+    expect(electronMock.setStore).not.toHaveBeenCalled();
+  });
+
+  test.each(["#/mini-player", "#/desktop-lyrics"])("无跨窗口锁时 %s 仍可显示歌词，但不回写整份缓存", async hash => {
+    vi.stubGlobal("window", { electron: electronMock, location: { hash } });
+    vi.stubGlobal("navigator", {});
+    try {
+      electronMock.readLocalLyric.mockResolvedValue(LRC);
+      expect((await resolveLocalLyrics(query))?.lyrics).toHaveLength(2);
+      expect(electronMock.setStore).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("网易云封面候选挑选", () => {

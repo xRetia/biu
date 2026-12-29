@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { PlayMode } from "@/common/constants/audio";
 import { setSyncplayHooks, type SyncplayHooks } from "@/common/utils/syncplay-hooks";
-import { type PlayData, restorePlaybackSession, usePlayList } from "@/store/play-list";
+import { getQueueRevision, type PlayData, restorePlaybackSession, usePlayList } from "@/store/play-list";
 import { usePlayProgress } from "@/store/play-progress";
 import { resolvePlayableAudioUrl } from "@/tauri/audio-proxy";
 
@@ -80,6 +80,58 @@ describe("音源返回的顺序不应改变用户最后一次操作", () => {
     expect(player.paused).toBe(operation === "clear");
     expect(player.src).toBe(operation === "clear" ? "" : song(operation === "next" ? "B" : "A").audioUrl);
   });
+});
+
+describe("加载系列期间的队列操作", () => {
+  test("跟随房间的曲目进度不算手动点歌", async () => {
+    await state().playList([song("A"), song("B")]);
+    await settle();
+    const before = getQueueRevision();
+    await state().playListItem("B", "room-sync");
+    await state().play(song("A"), "room-sync");
+    expect(getQueueRevision()).toBe(before);
+    await state().playListItem("B");
+    expect(getQueueRevision()).not.toBe(before);
+  });
+
+  test("自然播完、消费指定下一首不改变主动操作标记，手动切歌会改变", async () => {
+    await state().playList([song("A"), song("B"), song("C")]);
+    await state().addToNext(song("C"));
+    await settle();
+    const before = getQueueRevision();
+    player.onended?.call(player, new Event("ended"));
+    await settle();
+    expect(state().playId).toBe("C");
+    expect(state().nextId).toBeUndefined();
+    expect(getQueueRevision()).toBe(before);
+    await state().next();
+    const next = getQueueRevision();
+    expect(next).not.toBe(before);
+    await state().prev();
+    expect(state().playId).toBe("C");
+    expect(getQueueRevision()).not.toBe(next);
+  });
+
+  test.each(["play", "playListItem", "playList", "addToNext", "addList", "delPage", "del", "clear"] as const)(
+    "主动操作 %s 使旧系列请求失效",
+    async action => {
+      await state().playList([song("A"), song("B")]);
+      await settle();
+      const before = getQueueRevision();
+      const actions = {
+        play: () => state().play(song("C")),
+        playListItem: () => state().playListItem("B"),
+        playList: () => state().playList([song("C")]),
+        addToNext: () => state().addToNext(song("C")),
+        addList: () => state().addList([song("C")]),
+        delPage: () => state().delPage("B"),
+        del: () => state().del("B"),
+        clear: () => state().clear(),
+      };
+      await actions[action]();
+      expect(getQueueRevision()).not.toBe(before);
+    },
+  );
 });
 
 describe("已在队列中的下一首", () => {

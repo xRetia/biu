@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button, Input, Modal, ModalBody, ModalContent, ModalHeader, Tab, Tabs, addToast } from "@heroui/react";
 
-import { serializeLrcToText } from "@/components/lyrics/get-lyrics";
+import { broadcastLyricsCacheRefresh, updateLyricsCacheByKey } from "@/common/utils/lyrics-cache";
+import { parseLrcToLines, serializeLrcToText } from "@/components/lyrics/get-lyrics";
 import { songLyricsCacheKey } from "@/components/lyrics/local-lyrics";
 import {
   LYRIC_FILE_ACCEPT,
@@ -12,7 +13,6 @@ import {
   parseLyricFile,
 } from "@/components/lyrics/lyric-file";
 import { usePlayList } from "@/store/play-list";
-import { StoreNameMap } from "@shared/store";
 
 import type { AdoptLyricsHandler } from "./netease-tab";
 
@@ -145,7 +145,10 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
 
   const handleAdoptLyrics = useCallback<AdoptLyricsHandler>(
     async (lyricsText, tLyricsText) => {
-      if (!lyricsText && !tLyricsText) return false;
+      if (!parseLrcToLines(lyricsText).length) {
+        addToast({ title: "没有可显示的带时间歌词，已保留原歌词", color: "warning" });
+        return false;
+      }
 
       const current = getPlayItem();
       const key = songLyricsCacheKey(current);
@@ -155,24 +158,20 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
         return false;
       }
 
-      const nextLyrics: MusicLyrics = {
-        lyrics: lyricsText,
-        tLyrics: tLyricsText,
-        externalSource: "user",
-      };
-
       try {
-        const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-        const prev = store?.[key] || {};
-        const nextStore = { ...(store ?? {}), [key]: { ...prev, ...nextLyrics } };
-        await window.electron.setStore(StoreNameMap.LyricsCache, nextStore);
-        const { broadcastLyricsCacheRefresh } = await import("@/common/utils/lyrics-cache");
+        await updateLyricsCacheByKey(key, previous => ({
+          ...previous,
+          lyrics: lyricsText,
+          tLyrics: tLyricsText,
+          externalSource: "user",
+          externalBindingKey: undefined,
+        }));
         if (current?.source === "local") {
           broadcastLyricsCacheRefresh(undefined, key);
         } else if (current?.bvid) {
           broadcastLyricsCacheRefresh(current.bvid);
         }
-        onLyricsAdopted?.(lyricsText, tLyricsText);
+        if (songLyricsCacheKey(getPlayItem()) === key) onLyricsAdopted?.(lyricsText, tLyricsText);
         return true;
       } catch {
         addToast({ title: "歌词保存失败", color: "danger" });

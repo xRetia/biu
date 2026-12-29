@@ -1,3 +1,4 @@
+import { updateLyricsCacheByKey } from "@/common/utils/lyrics-cache";
 import { StoreNameMap } from "@shared/store";
 
 import { getLyricsAuto, parseLrcToLines, serializeLrcToText } from "./get-lyrics";
@@ -58,11 +59,16 @@ export async function resolveLocalLyrics(
     if (!lyrics.length) return null;
     const tLyrics = parseLrcToLines(tLyricsText);
     try {
-      const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-      await window.electron.setStore(StoreNameMap.LyricsCache, {
-        ...(store || {}),
-        [key]: { ...(store?.[key] || {}), lyrics: lyricsText, tLyrics: tLyricsText || "" },
-      });
+      const saved = await updateLyricsCacheByKey(key, previous =>
+        previous?.externalSource === "user"
+          ? previous
+          : { ...previous, lyrics: lyricsText, tLyrics: tLyricsText || "" },
+      );
+      // 读取文件或联网期间可能已经手动选词。返回同一版本给发起请求的窗口。
+      if (saved?.externalSource === "user") {
+        const manual = parseLrcToLines(saved.lyrics);
+        if (manual.length) return { lyrics: manual, tLyrics: parseLrcToLines(saved.tLyrics) };
+      }
     } catch {
       // 缓存失败不阻塞展示
     }

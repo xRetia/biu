@@ -1,5 +1,3 @@
-import React, { useCallback } from "react";
-
 import { Spinner } from "@heroui/react";
 
 import type { Media } from "@/service/user-video-archives-list";
@@ -9,7 +7,6 @@ import Empty from "@/components/empty";
 import MusicListItem from "@/components/music-list-item";
 import MusicListHeader from "@/components/music-list-item/header";
 import VirtualPageList from "@/components/virtual-page-list";
-import { usePlayList } from "@/store/play-list";
 import { useSettings } from "@/store/settings";
 
 import { getContextMenus } from "../collections/menu";
@@ -19,6 +16,7 @@ export interface SeriesListProps {
   loading: boolean;
   className?: string;
   getScrollElement: () => HTMLElement | null;
+  onPlay: (item: Media) => void;
   onMenuAction: (key: string, item: Media) => void;
   onLoadMore?: () => void;
   hasMore?: boolean;
@@ -29,23 +27,13 @@ const SeriesList = ({
   loading,
   className,
   getScrollElement,
+  onPlay,
   onMenuAction,
   onLoadMore,
   hasMore,
 }: SeriesListProps) => {
   const displayMode = useSettings(state => state.displayMode);
   const isCompact = displayMode === "compact";
-
-  const handlePress = useCallback((item: Media) => {
-    usePlayList.getState().play({
-      type: "mv",
-      bvid: item.bvid,
-      title: item.title,
-      cover: item.cover,
-      ownerName: item.upper?.name,
-      ownerMid: item.upper?.mid,
-    });
-  }, []);
 
   if (loading && data.length === 0) {
     return (
@@ -82,7 +70,7 @@ const SeriesList = ({
               playCount={item.cnt_info?.play}
               duration={item.duration}
               pubTime={formatSecondsToDate(item.pubtime)}
-              onPress={() => handlePress(item)}
+              onPress={() => onPlay(item)}
               menus={getContextMenus()}
               onMenuAction={key => onMenuAction(key, item)}
             />

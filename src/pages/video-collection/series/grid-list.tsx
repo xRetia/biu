@@ -1,4 +1,4 @@
-import React, { useCallback } from "react";
+import { useCallback } from "react";
 
 import { Spinner } from "@heroui/react";
 
@@ -7,7 +7,6 @@ import type { Media } from "@/service/user-video-archives-list";
 import Empty from "@/components/empty";
 import MusicCard from "@/components/music-card";
 import VirtualGridPageList from "@/components/virtual-grid-page-list";
-import { usePlayList } from "@/store/play-list";
 
 import { getContextMenus } from "../collections/menu";
 
@@ -16,6 +15,7 @@ export interface SeriesGridListProps {
   loading?: boolean;
   className?: string;
   getScrollElement: () => HTMLElement | null;
+  onPlay: (item: Media) => void;
   onMenuAction: (key: string, item: Media) => void;
   onLoadMore?: () => void;
   hasMore?: boolean;
@@ -26,6 +26,7 @@ const SeriesGridList = ({
   loading = false,
   className,
   getScrollElement,
+  onPlay,
   onMenuAction,
   onLoadMore,
   hasMore,
@@ -46,20 +47,11 @@ const SeriesGridList = ({
           onMenuAction={key => {
             onMenuAction(key, item);
           }}
-          onPress={() => {
-            usePlayList.getState().play({
-              type: "mv",
-              bvid: item.bvid,
-              title: item.title,
-              cover: item.cover,
-              ownerName: item.upper?.name,
-              ownerMid: item.upper?.mid,
-            });
-          }}
+          onPress={() => onPlay(item)}
         />
       );
     },
-    [onMenuAction],
+    [onMenuAction, onPlay],
   );
 
   if (loading && data.length === 0) {

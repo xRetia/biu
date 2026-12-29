@@ -76,6 +76,7 @@ const Operations = ({
       </div>
       <SearchWithSort
         onKeywordSearch={onKeywordSearch}
+        immediateSearch={type === CollectionType.VideoSeries}
         orderOptions={orderOptions}
         order={order}
         onOrderChange={onOrderChange}
