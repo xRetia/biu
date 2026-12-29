@@ -28,11 +28,12 @@ const BOUNDS_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 pub(crate) const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --autoplay-policy=no-user-gesture-required --app-user-model-id=com.biu.music";
 
 pub(crate) fn browser_args() -> String {
+    let mut args = String::from(BROWSER_ARGS);
     #[cfg(target_os = "windows")]
     if let Some(url) = crate::services::webview_proxy::url() {
-        return format!("{BROWSER_ARGS} --proxy-server={url}");
+        args.push_str(&format!(" --proxy-server={url}"));
     }
-    String::from(BROWSER_ARGS)
+    args
 }
 
 const MINI_PANEL_WIDTH: f64 = 340.0;
@@ -98,7 +99,7 @@ fn with_webview_proxy<'a, R: Runtime, M: Manager<R>>(
     builder
 }
 
-/// Windows 11（build 22000+）支持 DWM 圆角偏好与窗口边框颜色属性。
+/// Windows 11（build 22000+）支持设置 DWM 圆角偏好。
 fn is_windows_11() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -146,7 +147,7 @@ fn apply_windows11_dwm_chrome(window: &WebviewWindow) {
     use std::ffi::c_void;
 
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     };
 
     let Ok(hwnd) = window.hwnd() else {
@@ -159,15 +160,6 @@ fn apply_windows11_dwm_chrome(window: &WebviewWindow) {
             DWMWA_WINDOW_CORNER_PREFERENCE,
             &corner as *const _ as *const c_void,
             std::mem::size_of_val(&corner) as u32,
-        );
-        // COLORREF 0x00BBGGRR：#eeeeee 三通道相同。让系统 DWM 画 1px 边框，
-        // 同时消除 DWMWA_COLOR_NONE 下顶部出现的 1px 异色阴影缝。
-        let border: u32 = 0x00EEEEEE;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR,
-            &border as *const _ as *const c_void,
-            std::mem::size_of_val(&border) as u32,
         );
     }
 }

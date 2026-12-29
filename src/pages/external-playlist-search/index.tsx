@@ -11,18 +11,23 @@ import {
   RiPlayListLine,
   RiRefreshLine,
   RiSearchLine,
+  RiStarLine,
   RiTimeLine,
 } from "@remixicon/react";
 
 import { buildBiliSearchUrl } from "@/common/utils/external-match";
 import { getExternalSourceLabel } from "@/common/utils/external-playlist";
 import { openBiliVideoLink } from "@/common/utils/url";
+import ContextMenu, { type ContextMenuItem } from "@/components/context-menu";
+import Empty from "@/components/empty";
 import Image from "@/components/image";
+import OperationMenu from "@/components/music-list-item/operation";
 import ScrollContainer, { type ScrollRefObject } from "@/components/scroll-container";
 import VirtualList from "@/components/virtual-page-list";
 import { repairExternalPlaylistFavFolder } from "@/service/external-playlist-background";
 import { getWebInterfaceView } from "@/service/web-interface-view";
 import { useExternalPlaylistImportStore, type ExternalPlaylistImportRecord } from "@/store/external-playlist-import";
+import { useModalStore } from "@/store/modal";
 import { usePlayList } from "@/store/play-list";
 
 /** 匹配详情页的封面补拉并发：旧任务只有 bvid，按可见行逐批补封面，避免一次打满 B 站接口 */
@@ -145,26 +150,30 @@ const getStatusChip = (record: ExternalPlaylistImportRecord, searching: boolean,
   );
 };
 
+const RECORD_GRID = "grid-cols-[32px_minmax(0,1.5fr)_minmax(0,0.8fr)_108px_32px]";
+
 interface RecordRowProps {
   currentBvid?: string;
   index: number;
   isPlaying: boolean;
-  taskKey: string;
-  targetLabel: string;
+  onAddToFavorites: (record: ExternalPlaylistImportRecord) => void;
   onPlay: (record: ExternalPlaylistImportRecord) => void;
   record: ExternalPlaylistImportRecord;
   searching: boolean;
+  targetLabel: string;
+  taskKey: string;
 }
 
 const RecordRow = memo(function RecordRow({
   currentBvid,
   index,
   isPlaying,
-  taskKey,
-  targetLabel,
+  onAddToFavorites,
   onPlay,
   record,
   searching,
+  targetLabel,
+  taskKey,
 }: RecordRowProps) {
   // 待搜索行的 match 可能只是本地低分候选；已移除的行不展示候选视频，避免误以为已收藏
   const match = record.status === "pending" || record.removed ? undefined : record.match;
@@ -191,86 +200,132 @@ const RecordRow = memo(function RecordRow({
 
   const isCurrent = Boolean(match?.bvid) && currentBvid === match?.bvid;
 
+  const menus: ContextMenuItem[] = [
+    ...(match?.bvid
+      ? [
+          {
+            key: "favorite",
+            label: "添加到收藏夹",
+            icon: <RiStarLine size={18} />,
+          },
+          {
+            key: "play",
+            label: isCurrent && isPlaying ? "暂停试听" : "试听",
+            icon: isCurrent && isPlaying ? <RiPauseFill size={18} /> : <RiPlayFill size={18} />,
+          },
+          {
+            key: "bililink",
+            label: "在 B 站打开",
+            icon: <RiExternalLinkLine size={18} />,
+          },
+        ]
+      : [
+          {
+            key: "search",
+            label: "去 B 站搜索",
+            icon: <RiSearchLine size={18} />,
+          },
+        ]),
+  ];
+
+  const handleMenuAction = (key: string) => {
+    switch (key) {
+      case "favorite":
+        onAddToFavorites(record);
+        break;
+      case "play":
+        onPlay(record);
+        break;
+      case "bililink":
+        if (match?.bvid) openBiliVideoLink({ type: "mv", bvid: match.bvid });
+        break;
+      case "search":
+        window.electron.openExternal(buildBiliSearchUrl(record.song.title, record.song.artist));
+        break;
+      default:
+        break;
+    }
+  };
+
   return (
-    <div
-      className={`border-default-100 grid h-full grid-cols-[36px_minmax(0,0.8fr)_minmax(0,1.5fr)_90px_110px] items-center gap-2 border-b px-3 text-sm last:border-b-0 ${
-        isCurrent ? "bg-primary-50/40 dark:bg-primary-900/10" : ""
-      }`}
-    >
-      <span className="text-foreground-400 text-xs">{index + 1}</span>
-      <div className="min-w-0">
-        <div className="truncate font-medium">{record.song.title}</div>
-        <div className="text-foreground-400 truncate text-xs">{record.song.artist || "未知歌手"}</div>
-      </div>
-      <div className="flex min-w-0 items-center gap-2">
-        <div className="rounded-small h-[45px] w-20 flex-none overflow-hidden">
-          <Image
-            radius="sm"
-            src={cover}
-            alt={match?.biliTitle || record.song.title}
-            width={80}
-            height={45}
-            params="320w_180h_1c.avif"
-            className="h-full w-full"
-          />
+    <ContextMenu items={menus} onAction={handleMenuAction} className="h-full">
+      <Button
+        as="div"
+        fullWidth
+        disableAnimation
+        variant={isCurrent ? "flat" : "light"}
+        color={isCurrent ? "primary" : "default"}
+        className="group flex h-full w-full min-w-auto items-center rounded-md p-2"
+      >
+        <div className={`grid w-full items-center gap-4 ${RECORD_GRID}`}>
+          <span className="text-foreground-500 text-center text-xs tabular-nums">{index + 1}</span>
+          <div className="flex min-w-0 items-center">
+            <div className="relative h-12 w-12 flex-none">
+              <Image
+                removeWrapper
+                radius="md"
+                src={cover}
+                alt={match?.biliTitle || record.song.title}
+                width="100%"
+                height="100%"
+                params="672w_378h_1c.avif"
+                className="m-0"
+              />
+              {Boolean(match?.bvid) && (
+                <button
+                  type="button"
+                  aria-label={isCurrent && isPlaying ? "暂停试听" : "试听"}
+                  onClick={() => onPlay(record)}
+                  className="absolute inset-0 z-20 flex items-center justify-center rounded-md bg-[rgba(0,0,0,0.35)] opacity-0 transition-opacity group-hover:opacity-100"
+                >
+                  {isCurrent && isPlaying ? (
+                    <RiPauseFill
+                      size={20}
+                      className="text-white transition-transform duration-200 group-hover:scale-110"
+                    />
+                  ) : (
+                    <RiPlayFill
+                      size={20}
+                      className="text-white transition-transform duration-200 group-hover:scale-110"
+                    />
+                  )}
+                </button>
+              )}
+            </div>
+            <div className="ml-2 flex min-w-0 flex-col items-start justify-center space-y-1">
+              {match?.bvid ? (
+                <>
+                  <span className={`w-full truncate text-left text-base ${isCurrent ? "text-primary" : ""}`}>
+                    {match.biliTitle}
+                  </span>
+                  <span className="text-foreground-500 w-full truncate text-left text-sm">
+                    UP：{match.biliAuthor || "未知 UP 主"}
+                    {match.score ? ` · 匹配度 ${match.score.toFixed(2)}` : ""}
+                    {getMatchSourceLabel(record) ? ` · 来源：${getMatchSourceLabel(record)}` : ""}
+                  </span>
+                </>
+              ) : (
+                <span className="text-foreground-500 truncate text-sm">
+                  {record.removed
+                    ? `已在导入前移除，未加入${targetLabel}`
+                    : record.status === "pending"
+                      ? "等待后台搜索…"
+                      : "暂无匹配到的视频"}
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="flex min-w-0 flex-col items-start justify-center space-y-1">
+            <span className="w-full truncate text-base">{record.song.title}</span>
+            <span className="text-foreground-500 w-full truncate text-sm">{record.song.artist || "未知歌手"}</span>
+          </div>
+          <div className="flex justify-start">{getStatusChip(record, searching, targetLabel)}</div>
+          <div className="flex h-full items-center justify-end">
+            <OperationMenu items={menus} onAction={handleMenuAction} />
+          </div>
         </div>
-        <div className="min-w-0 flex-1">
-          {match?.bvid ? (
-            <>
-              <div className="truncate">{match.biliTitle}</div>
-              <div className="text-foreground-400 truncate text-xs">
-                UP：{match.biliAuthor || "未知 UP 主"}
-                {match.score ? ` · 匹配度 ${match.score.toFixed(2)}` : ""}
-                {getMatchSourceLabel(record) ? ` · 来源：${getMatchSourceLabel(record)}` : ""}
-              </div>
-            </>
-          ) : (
-            <span className="text-foreground-400 text-xs">
-              {record.removed
-                ? `已在导入前移除，未加入${targetLabel}`
-                : record.status === "pending"
-                  ? "等待后台搜索…"
-                  : "暂无匹配到的视频"}
-            </span>
-          )}
-        </div>
-      </div>
-      <div>{getStatusChip(record, searching, targetLabel)}</div>
-      <div className="flex items-center justify-end gap-1">
-        <Button
-          isIconOnly
-          size="sm"
-          variant="light"
-          color={isCurrent && isPlaying ? "primary" : "default"}
-          isDisabled={!match?.bvid}
-          aria-label={isCurrent && isPlaying ? "暂停试听" : "试听"}
-          onPress={() => onPlay(record)}
-        >
-          {isCurrent && isPlaying ? <RiPauseFill size={16} /> : <RiPlayFill size={16} />}
-        </Button>
-        {match?.bvid ? (
-          <Button
-            isIconOnly
-            size="sm"
-            variant="light"
-            aria-label="打开 B 站视频"
-            onPress={() => openBiliVideoLink({ type: "mv", bvid: match.bvid })}
-          >
-            <RiExternalLinkLine size={16} />
-          </Button>
-        ) : (
-          <Button
-            isIconOnly
-            size="sm"
-            variant="light"
-            aria-label="去 B 站搜索"
-            onPress={() => window.electron.openExternal(buildBiliSearchUrl(record.song.title, record.song.artist))}
-          >
-            <RiSearchLine size={16} />
-          </Button>
-        )}
-      </div>
-    </div>
+      </Button>
+    </ContextMenu>
   );
 });
 
@@ -317,6 +372,33 @@ const ExternalPlaylistSearch = () => {
     },
     [currentBvid],
   );
+
+  const handleAddToFavorites = useCallback((record: ExternalPlaylistImportRecord) => {
+    const bvid = record.match?.bvid;
+    if (!bvid) return;
+    void (async () => {
+      try {
+        const view = await getWebInterfaceView({ bvid });
+        if (view.code !== 0 || !view.data?.aid) return;
+        useModalStore.getState().onOpenFavSelectModal({
+          title: record.match?.biliTitle || record.song.title,
+          rid: String(view.data.aid),
+          playData: {
+            id: `${record.song.title}::${bvid}`,
+            type: "mv",
+            bvid,
+            cid: String(view.data.cid),
+            title: record.match?.biliTitle || record.song.title,
+            cover: record.match?.cover,
+            ownerName: record.match?.biliAuthor,
+            duration: record.match?.duration,
+          },
+        });
+      } catch {
+        addToast({ title: "获取视频信息失败", color: "danger" });
+      }
+    })();
+  }, []);
 
   const handleRepairFavorites = useCallback(async () => {
     if (!task || repairing) return;
@@ -368,14 +450,15 @@ const ExternalPlaylistSearch = () => {
         currentBvid={currentBvid}
         index={index}
         isPlaying={isPlaying}
-        taskKey={taskKey}
-        targetLabel={targetLabel}
+        onAddToFavorites={handleAddToFavorites}
         onPlay={handlePlay}
         record={record}
         searching={task?.status === "searching"}
+        targetLabel={targetLabel}
+        taskKey={taskKey}
       />
     ),
-    [currentBvid, handlePlay, isPlaying, targetLabel, task?.status, taskKey],
+    [currentBvid, handleAddToFavorites, handlePlay, isPlaying, targetLabel, task?.status, taskKey],
   );
 
   if (!task) {
@@ -402,7 +485,7 @@ const ExternalPlaylistSearch = () => {
   const favProgressPercent = favProgress?.total ? Math.round((favProgress.done / favProgress.total) * 100) : 0;
 
   return (
-    <ScrollContainer ref={scrollerRef} enableBackToTop className="h-full w-full px-4">
+    <ScrollContainer ref={scrollerRef} enableBackToTop className="h-full w-full px-4 pb-6">
       <div className="mb-4 flex gap-4">
         {task.coverUrl ? (
           <Image radius="md" src={task.coverUrl} alt={task.title} width={160} height={160} />
@@ -496,8 +579,7 @@ const ExternalPlaylistSearch = () => {
               size="sm"
               color="warning"
               variant="flat"
-              startContent={<RiRefreshLine size={16} />}
-              isLoading={repairing}
+              startContent={<RiRefreshLine size={16} className={repairing ? "animate-spin" : undefined} />}
               isDisabled={task.status === "searching"}
               onPress={handleRepairFavorites}
             >
@@ -515,24 +597,25 @@ const ExternalPlaylistSearch = () => {
       <div className="border-warning-400/40 bg-warning-400/10 rounded-medium mb-4 flex items-start gap-2 border p-3">
         <RiErrorWarningLine size={16} className="text-warning mt-0.5 flex-none" />
         <div className="text-xs leading-relaxed">
-          <div className="text-warning text-sm font-medium">匹配基于关键词，结果可能存在误差</div>
+          <div className="text-warning text-sm font-medium">需要注意</div>
           <div className="text-foreground-400">
-            系统按歌名、歌手、版本标签与时长相似度搜索 B
-            站视频，同名歌曲、翻唱或搬运可能匹配错误；请先试听确认，再决定是否保留。获取完成的歌曲会直接与原平台歌词绑定，
-            如果发现歌词与歌曲不匹配，可能是匹配错误，建议根据歌词手动搜索。歌词结果仅限在本机使用。如果{targetLabel}
-            实际歌曲数少于匹配数，可点击上方「补全{targetLabel}」按缺失项补写。
+            按歌名、歌手、时长自动匹配，同名歌、翻唱可能匹配错；歌词对不上时建议手动搜索。
           </div>
         </div>
       </div>
 
-      <div className="border-default-200/60 rounded-medium overflow-hidden border">
-        <div className="bg-default-100/70 text-foreground-400 grid grid-cols-[36px_minmax(0,0.8fr)_minmax(0,1.5fr)_90px_110px] items-center gap-2 px-3 py-2 text-xs">
-          <span>#</span>
-          <span>歌名 / 歌手</span>
-          <span>匹配到的 B 站视频</span>
-          <span>状态</span>
-          <span className="text-right">操作</span>
-        </div>
+      <div
+        className={`text-default-500 border-divider mb-2 grid h-10 w-full items-center gap-4 border-b px-2 text-sm ${RECORD_GRID}`}
+      >
+        <span className="text-center">#</span>
+        <span className="text-left">匹配到的 B 站视频</span>
+        <span className="text-left">歌名 / 歌手</span>
+        <span className="text-left">状态</span>
+        <span className="w-8" />
+      </div>
+      {task.records.length === 0 ? (
+        <Empty title={task.status === "searching" ? "正在导入歌曲，请稍候…" : "该歌单暂无歌曲记录"} />
+      ) : (
         <VirtualList
           items={task.records}
           renderItem={renderRecord}
@@ -541,7 +624,7 @@ const ExternalPlaylistSearch = () => {
           loading={false}
           hasMore={false}
         />
-      </div>
+      )}
     </ScrollContainer>
   );
 };

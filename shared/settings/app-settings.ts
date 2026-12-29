@@ -33,7 +33,6 @@ export const defaultAppSettings: AppSettings = {
   playbarCollapsed: false,
   sideMenuCollapsedCenter: true,
   marqueeEnabled: false,
-  animationFps: 60,
   desktopLyricsEnabled: false,
   desktopLyricsLocked: false,
   desktopLyricsFontSize: 32,

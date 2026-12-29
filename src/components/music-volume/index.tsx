@@ -120,6 +120,7 @@ const Volume = () => {
       showArrow={false}
       triggerScaleOnOpen={false}
       shouldCloseOnBlur={false}
+      closeDelay={150}
       isOpen={isTooltipOpen}
       onOpenChange={setIsTooltipOpen}
       content={

@@ -153,7 +153,7 @@ export interface CreateExternalBbpPlaylistResult {
 export async function createExternalBbpPlaylist(
   params: CreateExternalBbpPlaylistParams,
 ): Promise<CreateExternalBbpPlaylistResult> {
-  const title = `${params.playlistTitle}（外部歌单导入）`;
+  const title = params.playlistTitle;
   const description = `由${params.sourceLabel}歌单导入，匹配 ${params.matchedCount} 首`;
   const bbpId = await useBBPPlaylistStore
     .getState()
@@ -167,6 +167,8 @@ export async function createExternalBbpPlaylist(
 export interface AddExternalBbpTracksParams {
   onFailed?: (item: MatchResultItem) => void;
   onSuccess?: (item: MatchResultItem) => void;
+  /** 用户请求停止：为 true 时立即停止剩余写入，不把未尝试项标记失败 */
+  shouldStop?: () => boolean;
 }
 
 export interface AddExternalBbpTracksResult {
@@ -176,6 +178,8 @@ export interface AddExternalBbpTracksResult {
   /** 歌单里已存在（按 bvid 判断）而跳过的曲目数 */
   skippedCount: number;
   blocked?: boolean;
+  /** 用户主动停止 */
+  stopped?: boolean;
 }
 
 function isAuthOrPermissionError(error: unknown): boolean {
@@ -230,6 +234,7 @@ export async function addExternalBbpTracks(
   };
 
   for (let start = 0; start < matched.length; start += BBP_TRACK_BATCH_SIZE) {
+    if (options?.shouldStop?.()) return { successCount, failedCount, skippedCount, stopped: true };
     if (start > 0) await sleep(BBP_BATCH_INTERVAL_MS);
     const batch = matched.slice(start, start + BBP_TRACK_BATCH_SIZE);
     const batchBvids = new Set<string>();
@@ -238,6 +243,7 @@ export async function addExternalBbpTracks(
     // 先过滤已有曲目，再并发读取剩余曲目的 cid
     await Promise.all(
       batch.map(async item => {
+        if (options?.shouldStop?.()) return;
         if (!item.bvid) {
           markFailed(item);
           return;
@@ -263,6 +269,8 @@ export async function addExternalBbpTracks(
         pending.push({ item, info });
       }),
     );
+
+    if (options?.shouldStop?.()) return { successCount, failedCount, skippedCount, stopped: true };
 
     // 保持批次内的原始顺序提交
     pending.sort((a, b) => matched.indexOf(a.item) - matched.indexOf(b.item));

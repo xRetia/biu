@@ -1,0 +1,9 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Windows>
+  <VerticalLayout>
+    <ImageShow images="slides/slide1.png slides/slide2.png slides/slide3.png slides/slide4.png" imagecount="4" elapse="3000" loop="true" width="570" height="380" />
+    <Slider float="true" pos="45,346,525,349" name="slrProgress" mouse="false" foreimage="form\fg.png" bkimage="form\bg.png" thumbsize="0,0" bkcolor="#66FFFFFF" />
+    <Label float="true" pos="45,353,300,372" name="progress_tip" text="正在安装 BiuMusic..." textcolor="#FF666666" font="0" />
+    <Label float="true" pos="465,353,525,372" name="progress_pos" text="0%" textcolor="#FF666666" font="0" />
+  </VerticalLayout>
+</Windows>

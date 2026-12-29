@@ -144,18 +144,28 @@ function isRateLimitError(error: unknown) {
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
+/** 可被 shouldStop 打断的等待：限流冷却最长 180s，停止导入时不能卡在 sleep 里 */
+async function sleepInterruptible(ms: number, shouldStop?: () => boolean) {
+  if (!shouldStop) return sleep(ms);
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (shouldStop()) return;
+    await sleep(Math.min(200, end - Date.now()));
+  }
+}
+
 // 全局搜索节流状态：Rhea 投稿拉取与全站搜索共用同一个队列与冷却时间
 let nextSearchSlotAt = 0;
 let searchCooldownUntil = 0;
 let backoffLevel = 0;
 
 /** 取一个请求槽位：按全局最小间隔排队，若处于限流冷却期则等冷却结束 */
-async function acquireSearchSlot() {
+async function acquireSearchSlot(shouldStop?: () => boolean) {
   const now = Date.now();
   const scheduled = Math.max(now, nextSearchSlotAt, searchCooldownUntil);
   nextSearchSlotAt = scheduled + SEARCH_MIN_INTERVAL_MS;
   if (scheduled > now) {
-    await sleep(scheduled - now);
+    await sleepInterruptible(scheduled - now, shouldStop);
   }
 }
 
@@ -176,11 +186,17 @@ function noteSearchSuccess() {
  * 每次请求先排队取槽位；遇到限流（业务码或 HTTP 412/429）触发全局冷却并重试。
  * maxAttempts 默认 SEARCH_MAX_ATTEMPTS；Rhea 本地索引拉取传 1，遇到限流立即停用剩余页并复用部分缓存。
  */
-async function runThrottledSearch<T>(task: () => Promise<T>, maxAttempts = SEARCH_MAX_ATTEMPTS): Promise<T> {
+async function runThrottledSearch<T>(
+  task: () => Promise<T>,
+  maxAttempts = SEARCH_MAX_ATTEMPTS,
+  shouldStop?: () => boolean,
+): Promise<T> {
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    await acquireSearchSlot();
+    if (shouldStop?.()) throw new Error("已停止搜索");
+    await acquireSearchSlot(shouldStop);
+    if (shouldStop?.()) throw new Error("已停止搜索");
     try {
       const result = await task();
       noteSearchSuccess();
@@ -194,7 +210,7 @@ async function runThrottledSearch<T>(task: () => Promise<T>, maxAttempts = SEARC
       } else {
         log.warn(`[external-playlist] B 站搜索失败（第 ${attempt}/${maxAttempts} 次）`, error);
         if (attempt < maxAttempts) {
-          await sleep(1000 * attempt);
+          await sleepInterruptible(1000 * attempt, shouldStop);
         }
       }
     }
@@ -617,6 +633,8 @@ interface SearchMatcherOptions {
   maxAttempts?: number;
   /** B 站搜索时长筛选：1 表示 10 分钟以内，用于过滤合集/演唱会等长视频 */
   duration?: 0 | 1 | 2 | 3 | 4;
+  /** 用户请求停止：为 true 时中止限流冷却/退避等待 */
+  shouldStop?: () => boolean;
 }
 
 /** 按关键词获取全站搜索候选索引：内存缓存 → 持久化缓存 → 请求 B 站搜索 */
@@ -640,31 +658,35 @@ async function getSearchMatcher(
     return { matcher, candidates: stored, cached: true };
   }
 
-  const res = await runThrottledSearch(async () => {
-    const response = await getWebInterfaceWbiSearchType<SearchVideoItem>(
-      {
-        keyword: normalizedKeyword,
-        search_type: "video",
-        page,
-        page_size: SEARCH_RESULT_LIMIT,
-        duration: options.duration,
-      },
-      { skipGeetest: true, skipCookie: true },
-    );
-    if (response?.code !== 0) {
-      const message = `B 站搜索返回异常（${response?.code} ${response?.message ?? ""}）`.trim();
-      if (isRateLimitCode(response?.code)) throw new RateLimitError(message);
-      throw new Error(message);
-    }
-    const data = response?.data as unknown as { result?: unknown; v_voucher?: unknown } | undefined;
-    if (!Array.isArray(data?.result)) {
-      const riskControl = hasRiskControlVoucher(data);
-      const message = `B 站搜索返回风控/异常数据（code ${response?.code}，v_voucher=${riskControl}）`;
-      if (riskControl) throw new RateLimitError(message);
-      throw new Error(message);
-    }
-    return response;
-  }, maxAttempts);
+  const res = await runThrottledSearch(
+    async () => {
+      const response = await getWebInterfaceWbiSearchType<SearchVideoItem>(
+        {
+          keyword: normalizedKeyword,
+          search_type: "video",
+          page,
+          page_size: SEARCH_RESULT_LIMIT,
+          duration: options.duration,
+        },
+        { skipGeetest: true, skipCookie: true },
+      );
+      if (response?.code !== 0) {
+        const message = `B 站搜索返回异常（${response?.code} ${response?.message ?? ""}）`.trim();
+        if (isRateLimitCode(response?.code)) throw new RateLimitError(message);
+        throw new Error(message);
+      }
+      const data = response?.data as unknown as { result?: unknown; v_voucher?: unknown } | undefined;
+      if (!Array.isArray(data?.result)) {
+        const riskControl = hasRiskControlVoucher(data);
+        const message = `B 站搜索返回风控/异常数据（code ${response?.code}，v_voucher=${riskControl}）`;
+        if (riskControl) throw new RateLimitError(message);
+        throw new Error(message);
+      }
+      return response;
+    },
+    maxAttempts,
+    options.shouldStop,
+  );
 
   const candidates = toCandidatesFromSearchResults(res?.data?.result ?? []);
   const matcher = createCandidateMatcher(candidates);
@@ -720,6 +742,7 @@ function getSearchDurationFilter(duration?: number): 1 | undefined {
  */
 async function searchAndMatchSong(
   song: ExternalPlaylistItem,
+  shouldStop?: () => boolean,
 ): Promise<{ best: ExternalBestMatch | null; failed: boolean }> {
   const titleKeyword = normalizeSearchKeyword(buildExternalSearchKeyword(song));
   const artistKeyword = normalizeSearchKeyword(buildExternalSearchKeywordWithArtist(song));
@@ -733,17 +756,18 @@ async function searchAndMatchSong(
   let lastError: unknown;
 
   try {
-    const { matcher } = await getSearchMatcher(primaryKeyword, { duration });
+    const { matcher } = await getSearchMatcher(primaryKeyword, { duration, shouldStop });
     succeededCount += 1;
     best = pickBestMatchFromMatcher(song, matcher);
   } catch (error) {
     lastError = error;
     log.warn(`[external-playlist] B 站${hasArtistKeyword ? "精准" : "全站"}搜索失败：${song.title}`, error);
   }
+  if (shouldStop?.()) return { best, failed: false };
 
   if (succeededCount > 0 && fallbackKeyword && shouldTryTitleFallback(song, best)) {
     try {
-      const { matcher } = await getSearchMatcher(fallbackKeyword, { duration, maxAttempts: 1 });
+      const { matcher } = await getSearchMatcher(fallbackKeyword, { duration, maxAttempts: 1, shouldStop });
       succeededCount += 1;
       const fallback = pickBestMatchFromMatcher(song, matcher);
       best = isBetterBestMatch(best, fallback);
@@ -751,6 +775,7 @@ async function searchAndMatchSong(
       lastError = error;
       log.warn(`[external-playlist] B 站歌名回退搜索失败：${song.title}`, error);
     }
+    if (shouldStop?.()) return { best, failed: false };
   }
 
   if (
@@ -761,13 +786,14 @@ async function searchAndMatchSong(
     shouldTryTranslationFallback(best)
   ) {
     try {
-      const { matcher } = await getSearchMatcher(translatedKeyword, { duration, maxAttempts: 1 });
+      const { matcher } = await getSearchMatcher(translatedKeyword, { duration, maxAttempts: 1, shouldStop });
       succeededCount += 1;
       best = isBetterBestMatch(best, pickBestMatchFromMatcher(song, matcher));
     } catch (error) {
       lastError = error;
       log.warn(`[external-playlist] B 站翻译名兜底搜索失败：${song.title}`, error);
     }
+    if (shouldStop?.()) return { best, failed: false };
   }
 
   return { best, failed: succeededCount === 0 && Boolean(lastError) };
@@ -806,6 +832,7 @@ async function prefetchArtistGroups(
   indexes: number[],
   results: Array<MatchResultItem | undefined>,
   onMatched: (index: number, best: ExternalBestMatch) => void,
+  shouldStop?: () => boolean,
 ): Promise<ArtistGroupResult> {
   const groups = new Map<string, { artist: string; indexes: number[] }>();
   for (const index of indexes) {
@@ -830,12 +857,22 @@ async function prefetchArtistGroups(
 
   for (const group of eligible) {
     if (stats.aborted) break;
+    if (shouldStop?.()) {
+      stats.aborted = true;
+      break;
+    }
     const pageCount = group.indexes.length >= GROUP_SEARCH_SECOND_PAGE_SONGS ? 2 : 1;
     const candidates: SongMatchCandidate[] = [];
     const seenBvids = new Set<string>();
+    let stopped = false;
     for (let page = 1; page <= pageCount; page += 1) {
+      if (shouldStop?.()) {
+        stats.aborted = true;
+        stopped = true;
+        break;
+      }
       try {
-        const response = await getSearchMatcher(group.artist, { page, maxAttempts: 1 });
+        const response = await getSearchMatcher(group.artist, { page, maxAttempts: 1, shouldStop });
         stats.requests += 1;
         for (const candidate of response.candidates) {
           const key = candidate.bvid || `${candidate.aid}:${candidate.title}`;
@@ -844,12 +881,19 @@ async function prefetchArtistGroups(
           candidates.push(candidate);
         }
       } catch (error) {
+        if (shouldStop?.()) {
+          stats.aborted = true;
+          stopped = true;
+          break;
+        }
         // 分组预搜索是可选的加速阶段，失败后直接回到逐首搜索，不把整批标记为搜索失败
         stats.aborted = true;
         log.warn(`[external-playlist] 歌手分组预搜索中断：${group.artist}`, error);
         break;
       }
     }
+
+    if (stopped) break;
 
     if (!candidates.length) continue;
     const matcher = createCandidateMatcher(candidates);
@@ -914,6 +958,8 @@ export interface MatchExternalPlaylistOptions {
   localCachedOnly?: boolean;
   /** 每首歌得出最终结论时回调（后台任务可据此逐首持久化匹配状态） */
   onResult?: (item: MatchResultItem, index: number) => void;
+  /** 用户请求停止：为 true 时尽快中止搜索，返回已完成的部分结果 */
+  shouldStop?: () => boolean;
 }
 
 /** 小于该数量的歌单直接全站搜索，不拉本地索引 */
@@ -1019,46 +1065,63 @@ export async function matchExternalPlaylist(
     report();
   } else {
     // 阶段 2a：歌手分组预搜索（同一歌手 >=5 首时先搜歌手，再逐首补搜）
-    await prefetchArtistGroups(songs, pendingIndexes, results, (index, best) => {
-      const song = songs[index];
-      results[index] = buildResult(song, best, true, "bili-search");
-      cacheWrites.push({ song, best });
-      finishOne(index);
-    });
-
-    // 阶段 2b：分组未命中的歌曲逐一走全站搜索
-    const remainingIndexes = pendingIndexes.filter(index => !results[index]);
-    await runBounded(
-      remainingIndexes.map(index => async () => {
+    await prefetchArtistGroups(
+      songs,
+      pendingIndexes,
+      results,
+      (index, best) => {
         const song = songs[index];
-        const cached = readCachedMatch(song, matchCache);
-        if (cached) {
-          results[index] = buildResult(song, cached, true, "bili-search");
-          cacheHits += 1;
-          finishOne(index);
-          return;
-        }
-
-        let probe: { best: ExternalBestMatch | null; failed: boolean };
-
-        try {
-          probe = await searchAndMatchSong(song);
-        } catch (error) {
-          // 单首全站搜索失败（风控/网络）不中断整批匹配，标记为搜索失败
-          log.warn(`[external-playlist] B 站全站搜索失败：${song.title}`, error);
-          probe = { best: null, failed: true };
-        }
-
-        if (isAcceptedMatch(probe.best)) {
-          results[index] = buildResult(song, probe.best, true, "bili-search");
-          cacheWrites.push({ song, best: probe.best });
-        } else {
-          results[index] = buildResult(song, probe.best ?? localProbes[index]?.best ?? null, false, null, probe.failed);
-        }
+        results[index] = buildResult(song, best, true, "bili-search");
+        cacheWrites.push({ song, best });
         finishOne(index);
-      }),
-      SEARCH_CONCURRENCY,
+      },
+      options?.shouldStop,
     );
+
+    // 阶段 2b：分组未命中的歌曲逐一走全站搜索（已请求停止则跳过，未处理歌曲留给后台流程兜底）
+    if (!options?.shouldStop?.()) {
+      const remainingIndexes = pendingIndexes.filter(index => !results[index]);
+      await runBounded(
+        remainingIndexes.map(index => async () => {
+          if (options?.shouldStop?.()) return;
+          const song = songs[index];
+          const cached = readCachedMatch(song, matchCache);
+          if (cached) {
+            results[index] = buildResult(song, cached, true, "bili-search");
+            cacheHits += 1;
+            finishOne(index);
+            return;
+          }
+
+          let probe: { best: ExternalBestMatch | null; failed: boolean };
+
+          try {
+            probe = await searchAndMatchSong(song, options?.shouldStop);
+          } catch (error) {
+            if (options?.shouldStop?.()) return;
+            // 单首全站搜索失败（风控/网络）不中断整批匹配，标记为搜索失败
+            log.warn(`[external-playlist] B 站全站搜索失败：${song.title}`, error);
+            probe = { best: null, failed: true };
+          }
+          if (options?.shouldStop?.()) return;
+
+          if (isAcceptedMatch(probe.best)) {
+            results[index] = buildResult(song, probe.best, true, "bili-search");
+            cacheWrites.push({ song, best: probe.best });
+          } else {
+            results[index] = buildResult(
+              song,
+              probe.best ?? localProbes[index]?.best ?? null,
+              false,
+              null,
+              probe.failed,
+            );
+          }
+          finishOne(index);
+        }),
+        SEARCH_CONCURRENCY,
+      );
+    }
     storeMatchCacheEntries(cacheWrites);
   }
   // 搜索缓存整批落盘一次（localOnly 没有搜索变更时内部直接返回）

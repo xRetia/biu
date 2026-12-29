@@ -1,4 +1,4 @@
-Target {{installer_target}}
+﻿Target {{installer_target}}
 Unicode {{unicode}}
 ManifestDPIAware true
 ; Add in `dpiAwareness` `PerMonitorV2` to manifest for Windows 10 1607+ (note this should not affect lower versions since they should be able to ignore this and pick up `dpiAware` `true` set by `ManifestDPIAware true`)
@@ -222,238 +222,14 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_REGISTRY_KEY "${MANUPRODUCTKEY}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
 
-; Installer pages, must be ordered as they appear
-; 1. Welcome Page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
-!insertmacro MUI_PAGE_WELCOME
-
-; 1.5 Showcase Page (custom): 3:2 image carousel
-; Skipped in passive mode inside PageShowcase, like the MUI pages are through
-; `MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive` (MUI only applies that define to
-; the pages inserted with `!insertmacro MUI_PAGE_*`).
-Page custom PageShowcase PageShowcaseLeave
-
-; 2. License Page (if defined)
-!if "${LICENSE}" != ""
-  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
-  !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
-!endif
-
-; 2.5 Open source license info Page (custom)
-; Also skipped in passive mode inside PageOpenSource.
-Page custom PageOpenSource PageOpenSourceLeave
-
-; 3. Install mode (if it is set to `both`)
-!if "${INSTALLMODE}" == "both"
-  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
-  !insertmacro MULTIUSER_PAGE_INSTALLMODE
-!endif
-
-; 4. Custom page to ask user if he wants to reinstall/uninstall
-;    only if a previous installation was detected
+; Installer and uninstaller pages replaced by the Duilib skin (see glue at the end of this file)
+; Keep Tauri's page helper includes for their shared variables and FindWixInstall function
 !include "pages\reinstall.nsh"
-Page custom PageReinstall PageLeaveReinstall
-
-; 5. Choose install directory page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
-!insertmacro MUI_PAGE_DIRECTORY
-
-; 6. Start menu shortcut page
-!if "${STARTMENUFOLDER}" != ""
-  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
-  !define MUI_STARTMENUPAGE_DEFAULTFOLDER "${STARTMENUFOLDER}"
-!else
-  !define MUI_PAGE_CUSTOMFUNCTION_PRE Skip
-!endif
-!insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
-
-; 7. Installation page
-!insertmacro MUI_PAGE_INSTFILES
-
-; 8. Finish page
-;
-; Don't auto jump to finish page after installation page,
-; because the installation page has useful info that can be used debug any issues with the installer.
-!define MUI_FINISHPAGE_NOAUTOCLOSE
-; Use show readme button in the finish page as a button create a desktop shortcut
-!define MUI_FINISHPAGE_SHOWREADME
-!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
-!define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateOrUpdateDesktopShortcut
-; Show run app after installation.
-!define MUI_FINISHPAGE_RUN
-!define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
-; Allow hooks to `!undef` or redefine the finish page defines above
-!ifmacrodef NSIS_HOOK_PREFINISHPAGE
-  !insertmacro NSIS_HOOK_PREFINISHPAGE
-!endif
-!insertmacro MUI_PAGE_FINISH
+!include "pages\uninstall-confirm.nsh"
 
 Function RunMainBinary
   nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
 FunctionEnd
-
-; Custom showcase page (3:2 image carousel) and open source license info page
-;
-; The showcase bitmaps are 450x300 24-bit BMPs bundled from
-; `${TAURIDIR}\nsis\images` at compile time and extracted to $PLUGINSDIR when
-; the page is shown. The open source page is a read-only summary of the EULA.
-
-!define SHOWCASE_SLIDE_COUNT 4
-!define SHOWCASE_INTERVAL 3500
-
-Var ShowcaseDialog
-Var ShowcaseBitmap
-Var ShowcasePageLabel
-Var ShowcasePrevButton
-Var ShowcaseNextButton
-Var ShowcaseHandle
-Var ShowcaseSlide
-
-Var OpenSourceDialog
-Var OpenSourceText
-
-; Reloads the bitmap of the current slide and updates the page label.
-; Frees the previous bitmap handle first so the GDI object does not leak.
-Function ShowcaseUpdate
-  ${If} $ShowcaseHandle P<> 0
-    ${NSD_FreeBitmap} $ShowcaseHandle
-    StrCpy $ShowcaseHandle 0
-  ${EndIf}
-  ${NSD_SetStretchedBitmap} $ShowcaseBitmap "$PLUGINSDIR\slide$ShowcaseSlide.bmp" $ShowcaseHandle
-  ${NSD_SetText} $ShowcasePageLabel "第 $ShowcaseSlide / ${SHOWCASE_SLIDE_COUNT} 张"
-FunctionEnd
-
-; Restarts the auto play timer so a manual slide change gets a full interval
-Function ShowcaseRestartTimer
-  ${NSD_KillTimer} ShowcaseTick
-  ${NSD_CreateTimer} ShowcaseTick ${SHOWCASE_INTERVAL}
-FunctionEnd
-
-; Timer callback: advances to the next slide, wrapping around
-Function ShowcaseTick
-  IntOp $ShowcaseSlide $ShowcaseSlide + 1
-  ${If} $ShowcaseSlide > ${SHOWCASE_SLIDE_COUNT}
-    StrCpy $ShowcaseSlide 1
-  ${EndIf}
-  Call ShowcaseUpdate
-FunctionEnd
-
-Function ShowcaseNext
-  IntOp $ShowcaseSlide $ShowcaseSlide + 1
-  ${If} $ShowcaseSlide > ${SHOWCASE_SLIDE_COUNT}
-    StrCpy $ShowcaseSlide 1
-  ${EndIf}
-  Call ShowcaseUpdate
-  Call ShowcaseRestartTimer
-FunctionEnd
-
-Function ShowcasePrev
-  IntOp $ShowcaseSlide $ShowcaseSlide - 1
-  ${If} $ShowcaseSlide < 1
-    StrCpy $ShowcaseSlide ${SHOWCASE_SLIDE_COUNT}
-  ${EndIf}
-  Call ShowcaseUpdate
-  Call ShowcaseRestartTimer
-FunctionEnd
-
-Function PageShowcase
-  ; Skip the page in passive mode, same effect as `SkipIfPassive`
-  ${If} $PassiveMode = 1
-    Abort
-  ${EndIf}
-
-  !insertmacro MUI_HEADER_TEXT "安装 ${PRODUCTNAME}" "开源第三方音乐播放器，与哔哩哔哩官方无关联"
-
-  nsDialogs::Create 1018
-  Pop $ShowcaseDialog
-  ${If} $ShowcaseDialog == error
-    Abort
-  ${EndIf}
-
-  ; Extract the showcase bitmaps to the temporary plugins directory
-  InitPluginsDir
-  File /oname=$PLUGINSDIR\slide1.bmp "${TAURIDIR}\nsis\images\slide1.bmp"
-  File /oname=$PLUGINSDIR\slide2.bmp "${TAURIDIR}\nsis\images\slide2.bmp"
-  File /oname=$PLUGINSDIR\slide3.bmp "${TAURIDIR}\nsis\images\slide3.bmp"
-  File /oname=$PLUGINSDIR\slide4.bmp "${TAURIDIR}\nsis\images\slide4.bmp"
-
-  ${NSD_CreateLabel} 0 4u 112u 78u "Biu 音乐播放器$\r$\n$\r$\n基于哔哩哔哩公开接口的开源第三方音乐播放器，仅供学习与个人非商业使用。$\r$\n$\r$\n继续安装前，请阅读并同意许可协议。"
-  Pop $0
-
-  ${NSD_CreateLabel} 0 86u 112u 10u ""
-  Pop $ShowcasePageLabel
-
-  ${NSD_CreateButton} 0 102u 52u 14u "上一张"
-  Pop $ShowcasePrevButton
-  ${NSD_OnClick} $ShowcasePrevButton ShowcasePrev
-
-  ${NSD_CreateButton} 58u 102u 52u 14u "下一张"
-  Pop $ShowcaseNextButton
-  ${NSD_OnClick} $ShowcaseNextButton ShowcaseNext
-
-  ; 182u x 112u = 273x182 pixels at 96 DPI (1u is 1.5px horizontally and
-  ; 1.625px vertically), the same 3:2 ratio as the 450x300 bitmaps, so the
-  ; stretched image is not distorted.
-  ${NSD_CreateBitmap} 116u 14u 182u 112u ""
-  Pop $ShowcaseBitmap
-
-  StrCpy $ShowcaseHandle 0
-  StrCpy $ShowcaseSlide 1
-  Call ShowcaseUpdate
-  ${NSD_CreateTimer} ShowcaseTick ${SHOWCASE_INTERVAL}
-
-  nsDialogs::Show
-
-  ; Free the last bitmap once the page dialog is gone
-  ${If} $ShowcaseHandle P<> 0
-    ${NSD_FreeBitmap} $ShowcaseHandle
-    StrCpy $ShowcaseHandle 0
-  ${EndIf}
-FunctionEnd
-
-Function PageShowcaseLeave
-  ${NSD_KillTimer} ShowcaseTick
-FunctionEnd
-
-Function PageOpenSource
-  ; Skip the page in passive mode, same effect as `SkipIfPassive`
-  ${If} $PassiveMode = 1
-    Abort
-  ${EndIf}
-
-  !insertmacro MUI_HEADER_TEXT "开源许可信息" "本软件使用的开源许可证、第三方组件与致谢"
-
-  nsDialogs::Create 1018
-  Pop $OpenSourceDialog
-  ${If} $OpenSourceDialog == error
-    Abort
-  ${EndIf}
-
-  ${NSD_CreateLabel} 0 0 100% 12u "Biu 音乐播放器是开源第三方软件，与哔哩哔哩官方无关联，禁止商业用途。"
-  Pop $0
-
-  ${NSD_CreateMLText} 0 14u 100% -16u ""
-  Pop $OpenSourceText
-  ${NSD_SetText} $OpenSourceText "项目来源：https://github.com/wood3n/biu$\r$\n（本软件基于该项目延续开发）$\r$\n项目仓库：https://github.com/biumuisc/biumusic$\r$\n$\r$\n主许可：PolyForm Noncommercial License 1.0.0$\r$\n许可证链接：$\r$\nhttps://polyformproject.org/licenses/noncommercial/1.0.0$\r$\nRequired Notice: Copyright (c) 2022–2025 wood3n$\r$\n$\r$\n其他组件：$\r$\n· biuroom（一起听服务端）：GNU AGPL v3.0$\r$\n  详见项目内 biuroom/LICENSE 文件$\r$\n· FFmpeg：遵循其自带许可，详见$\r$\n  src-tauri/resources/ffmpeg-libs 内 LICENSE$\r$\n· 鸣谢 SocialSisterYi/bilibili-API-collect$\r$\n  （CC-BY-NC 4.0，仅用于学习与研究）$\r$\n$\r$\n完整条款见上一页许可协议与项目仓库中的 LICENSE 文件。"
-  ${NSD_Edit_SetReadOnly} $OpenSourceText 1
-
-  nsDialogs::Show
-FunctionEnd
-
-Function PageOpenSourceLeave
-FunctionEnd
-
-; Uninstaller Pages
-; 1. Confirm uninstall page
-!include "pages\uninstall-confirm.nsh"
-!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
-!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
-!define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
-!insertmacro MUI_UNPAGE_CONFIRM
-
-; 2. Uninstalling Page
-!insertmacro MUI_UNPAGE_INSTFILES
 
 ;Languages
 ; PageReinstall reads the misspelled `choowHowToInstall` as a fallback, and makensis warns
@@ -554,7 +330,11 @@ FunctionEnd
 
 ; Sections run in the order they are declared,
 ; so this has to stay above `Section Install`
-!include "webview2.nsh"
+!include "${TAURIDIR}\nsis\webview2.nsh"
+
+Section WebView2
+  Call BiuWebView2Check
+SectionEnd
 
 ; Size of the installation in KB and the amount of files and directories
 ; it contains, only the size is used but `${GetSize}` needs all three
@@ -562,7 +342,13 @@ Var InstalledSize
 Var InstalledFileCount
 Var InstalledDirCount
 
-Section Install
+Function BiuInstall
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode = 1
+    Call BiuInstallProceed
+  ${EndIf}
+FunctionEnd
+Function BiuInstallProceed
   SetOutPath $INSTDIR
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
@@ -648,9 +434,8 @@ Section Install
   !endif
 
   ; Create start menu shortcut
-  !insertmacro MUI_STARTMENU_WRITE_BEGIN Application
-    Call CreateOrUpdateStartMenuShortcut
-  !insertmacro MUI_STARTMENU_WRITE_END
+  ; Duilib home page controls the shortcuts directly
+  Call CreateOrUpdateStartMenuShortcut
 
   ; Create desktop shortcut for silent and passive installers
   ; because finish page will be skipped
@@ -667,7 +452,7 @@ Section Install
   ${If} $PassiveMode = 1
     SetAutoClose true
   ${EndIf}
-SectionEnd
+FunctionEnd
 
 ; Arguments passed with the `/ARGS` flag,
 ; forwarded to the app when it is started by the installer
@@ -721,7 +506,13 @@ FunctionEnd
 Var DeepLinkCommand
 {{/if}}
 
-Section Uninstall
+Function un.BiuUninstall
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode = 1
+    Call un.BiuUninstallProceed
+  ${EndIf}
+FunctionEnd
+Function un.BiuUninstallProceed
 
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
     !insertmacro NSIS_HOOK_PREUNINSTALL
@@ -772,7 +563,7 @@ Section Uninstall
     !insertmacro DeleteAppUserModelId
 
     ; Remove start menu shortcut
-    !insertmacro MUI_STARTMENU_GETFOLDER Application $AppStartMenuFolder
+    StrCpy $AppStartMenuFolder ""
     !insertmacro IsShortcutTarget "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
     Pop $ShortcutTargetMatches
     ${If} $ShortcutTargetMatches = 1
@@ -840,7 +631,7 @@ Section Uninstall
   ${OrIf} $UpdateMode = 1
     SetAutoClose true
   ${EndIf}
-SectionEnd
+FunctionEnd
 
 !if "${INSTALLMODE}" == "both"
 Function SetMultiUserInstallLocation
@@ -885,4 +676,212 @@ Function SkipIfPassive
 FunctionEnd
 Function un.SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
+FunctionEnd
+
+Section Install
+  Call BiuInstall
+SectionEnd
+Section "Uninstall"
+  Call un.BiuUninstall
+SectionEnd
+
+; ===================== BiuMusic DUILIB skin glue =====================
+!addplugindir "${TAURIDIR}\nsis\plugins"
+
+Page custom DUIPage
+UninstPage custom un.DUIPage
+
+Var hDlg
+Var BiuDuiState
+Var BiuDesktopShortcut
+Var BiuStartMenuShortcut
+Var BiuOpenSourceText
+
+Function BiuResetInstallButton
+  nsNiuniuSkin::GetControlAttribute $hDlg "chkAgree" "selected"
+  Pop $0
+  ${If} $0 = "1"
+    nsNiuniuSkin::SetControlAttribute $hDlg "btnInstall" "enabled" "true"
+  ${Else}
+    nsNiuniuSkin::SetControlAttribute $hDlg "btnInstall" "enabled" "false"
+  ${EndIf}
+FunctionEnd
+
+Function DUIPage
+  StrCpy $BiuDuiState 0
+  InitPluginsDir
+  SetOutPath $PLUGINSDIR
+  File /oname=skin.zip "${TAURIDIR}\nsis\skin.zip"
+  File "${TAURIDIR}\nsis\licence.rtf"
+  File /oname=logo.ico "${INSTALLERICON}"
+  nsNiuniuSkin::InitSkinPage "$PLUGINSDIR\" "licence.rtf"
+  Pop $hDlg
+  nsNiuniuSkin::SetWindowTile $hDlg "${PRODUCTNAME} 安装程序"
+  nsNiuniuSkin::ShowPageItem $hDlg "wizardTab" 0
+  nsNiuniuSkin::SetControlAttribute $hDlg "editDir" "text" "$INSTDIR"
+  nsNiuniuSkin::SetControlAttribute $hDlg "licensename" "text" "《BiuMusic 用户协议与开源声明》"
+  Call BindUIControls
+  Call BiuResetInstallButton
+  nsNiuniuSkin::ShowPage 0
+FunctionEnd
+
+Function BindUIControls
+  GetFunctionAddress $0 OnExitDui
+  nsNiuniuSkin::BindCallBack $hDlg "btnClose" $0
+  nsNiuniuSkin::BindCallBack $hDlg "syscommandclose" $0
+  GetFunctionAddress $0 OnBtnSelectDirDui
+  nsNiuniuSkin::BindCallBack $hDlg "btnSelectDir" $0
+  GetFunctionAddress $0 OnBtnInstallDui
+  nsNiuniuSkin::BindCallBack $hDlg "btnInstall" $0
+  GetFunctionAddress $0 OnBtnRunDui
+  nsNiuniuSkin::BindCallBack $hDlg "btnRun" $0
+  GetFunctionAddress $0 OnBtnAgreementDui
+  nsNiuniuSkin::BindCallBack $hDlg "btnAgreement" $0
+  GetFunctionAddress $0 OnBtnAgreeDui
+  nsNiuniuSkin::BindCallBack $hDlg "btnAgree" $0
+  GetFunctionAddress $0 OnBtnOpenSourceDui
+  nsNiuniuSkin::BindCallBack $hDlg "btnOpenSource" $0
+  GetFunctionAddress $0 OnBtnOpenSourceCloseDui
+  nsNiuniuSkin::BindCallBack $hDlg "btnOpenSourceClose" $0
+  GetFunctionAddress $0 OnChkAgreeDui
+  nsNiuniuSkin::BindCallBack $hDlg "chkAgree" $0
+FunctionEnd
+
+Function OnBtnSelectDirDui
+  nsNiuniuSkin::SelectInstallDirEx $hDlg "请选择安装路径"
+  Pop $0
+  ${Unless} "$0" == ""
+    nsNiuniuSkin::SetControlAttribute $hDlg "editDir" "text" "$0"
+  ${EndUnless}
+FunctionEnd
+
+Function OnBtnAgreementDui
+  nsNiuniuSkin::SetControlAttribute $hDlg "licenseshow" "visible" "true"
+FunctionEnd
+
+Function OnBtnAgreeDui
+  nsNiuniuSkin::SetControlAttribute $hDlg "licenseshow" "visible" "false"
+FunctionEnd
+
+Function OnBtnOpenSourceDui
+  StrCpy $BiuOpenSourceText "BiuMusic 是基于哔哩哔哩公开接口的开源第三方音乐播放器，与哔哩哔哩官方无关联，仅供学习与个人非商业使用。$\r$\n$\r$\n项目来源：https://github.com/wood3n/biu$\r$\n（本软件基于该项目延续开发）$\r$\n项目仓库：https://github.com/biumuisc/biumusic$\r$\n$\r$\n主许可：PolyForm Noncommercial License 1.0.0$\r$\n许可证链接：https://polyformproject.org/licenses/noncommercial/1.0.0$\r$\nRequired Notice: Copyright (c) 2022-2025 wood3n$\r$\n$\r$\n其他组件：$\r$\n- biuroom（一起听服务端）：GNU AGPL v3.0，详见项目内 biuroom/LICENSE$\r$\n- FFmpeg：遵循其自带许可，详见 src-tauri/resources/ffmpeg-libs 内 LICENSE$\r$\n- 鸣谢 SocialSisterYi/bilibili-API-collect（CC-BY-NC 4.0）$\r$\n$\r$\n完整条款请查看《BiuMusic 用户协议与开源声明》与项目仓库 LICENSE 文件。"
+  nsNiuniuSkin::SetControlAttribute $hDlg "editOpenSource" "text" "$BiuOpenSourceText"
+  nsNiuniuSkin::SetControlAttribute $hDlg "opensourceshow" "visible" "true"
+FunctionEnd
+
+Function OnBtnOpenSourceCloseDui
+  nsNiuniuSkin::SetControlAttribute $hDlg "opensourceshow" "visible" "false"
+FunctionEnd
+
+Function OnChkAgreeDui
+  Call BiuResetInstallButton
+FunctionEnd
+
+Function BiuInstallWorker
+  Call BiuInstallProceed
+FunctionEnd
+
+Function OnBtnInstallDui
+  nsNiuniuSkin::GetControlAttribute $hDlg "chkAgree" "selected"
+  Pop $0
+  ${If} $0 <> "1"
+    Return
+  ${EndIf}
+
+  ; Ensure WebView2 runtime is available (the instfiles page is not shown in skin mode)
+  Call BiuWebView2Check
+
+  nsNiuniuSkin::GetControlAttribute $hDlg "editDir" "text"
+  Pop $0
+  ${If} "$0" == ""
+    Return
+  ${EndIf}
+  StrCpy $INSTDIR "$0"
+
+  nsNiuniuSkin::GetControlAttribute $hDlg "chkDesktop" "selected"
+  Pop $BiuDesktopShortcut
+  nsNiuniuSkin::GetControlAttribute $hDlg "chkStartMenu" "selected"
+  Pop $BiuStartMenuShortcut
+
+  nsNiuniuSkin::SetWindowSize $hDlg 570 380
+  nsNiuniuSkin::SetControlAttribute $hDlg "btnClose" "enabled" "false"
+  nsNiuniuSkin::ShowPageItem $hDlg "wizardTab" 1
+  nsNiuniuSkin::SetControlAttribute $hDlg "slrProgress" "min" "0"
+  nsNiuniuSkin::SetControlAttribute $hDlg "slrProgress" "max" "100"
+  nsNiuniuSkin::SetControlAttribute $hDlg "slrProgress" "value" "10"
+  nsNiuniuSkin::SetControlAttribute $hDlg "progress_pos" "text" "10%"
+
+  ; Run installation on a background worker thread so the carousel keeps animating
+  GetFunctionAddress $0 BiuInstallWorker
+  BgWorker::CallAndWait
+
+  nsNiuniuSkin::SetControlAttribute $hDlg "slrProgress" "value" "100"
+  nsNiuniuSkin::SetControlAttribute $hDlg "progress_pos" "text" "100%"
+  nsNiuniuSkin::SetControlAttribute $hDlg "btnClose" "enabled" "true"
+  StrCpy $BiuDuiState 1
+  nsNiuniuSkin::ShowPageItem $hDlg "wizardTab" 2
+FunctionEnd
+
+Function OnBtnRunDui
+  Call BiuDuiFinishExit
+FunctionEnd
+
+Function OnExitDui
+  Call BiuDuiFinishExit
+FunctionEnd
+
+Function BiuDuiFinishExit
+  SetOutPath "$TEMP"
+  ExecShell "open" "cmd.exe" '/c ping -n 2 127.0.0.1 >nul & rmdir /s /q "$PLUGINSDIR"' SW_HIDE
+  nsNiuniuSkin::ExitDUISetup
+FunctionEnd
+
+; ---------------- uninstaller ----------------
+Function un.DUIPage
+  InitPluginsDir
+  SetOutPath $PLUGINSDIR
+  File /oname=skin.zip "${TAURIDIR}\nsis\skin.zip"
+  File /oname=logo.ico "${UNINSTALLERICON}"
+  nsNiuniuSkin::InitSkinPage "$PLUGINSDIR\" ""
+  Pop $hDlg
+  nsNiuniuSkin::SetWindowTile $hDlg "${PRODUCTNAME} 卸载程序"
+  nsNiuniuSkin::ShowPageItem $hDlg "wizardTab" 3
+  nsNiuniuSkin::SetWindowSize $hDlg 480 390
+  ${If} $DeleteAppDataCheckboxState = 1
+    nsNiuniuSkin::SetControlAttribute $hDlg "chkbox_userdata" "selected" "true"
+  ${EndIf}
+  GetFunctionAddress $0 un.ExitDui
+  nsNiuniuSkin::BindCallBack $hDlg "btnClose" $0
+  nsNiuniuSkin::BindCallBack $hDlg "syscommandclose" $0
+  nsNiuniuSkin::BindCallBack $hDlg "btnUninstalled" $0
+  GetFunctionAddress $0 un.OnBtnUninstallDui
+  nsNiuniuSkin::BindCallBack $hDlg "btnUnInstall" $0
+  nsNiuniuSkin::ShowPage 0
+FunctionEnd
+
+Function un.BiuUninstallWorker
+  Call un.BiuUninstallProceed
+FunctionEnd
+
+Function un.OnBtnUninstallDui
+  nsNiuniuSkin::GetControlAttribute $hDlg "chkbox_userdata" "selected"
+  Pop $DeleteAppDataCheckboxState
+  nsNiuniuSkin::SetControlAttribute $hDlg "btnClose" "enabled" "false"
+  nsNiuniuSkin::ShowPageItem $hDlg "wizardTab" 4
+  nsNiuniuSkin::SetControlAttribute $hDlg "slrUnInstProgress" "min" "0"
+  nsNiuniuSkin::SetControlAttribute $hDlg "slrUnInstProgress" "max" "100"
+  nsNiuniuSkin::SetControlAttribute $hDlg "slrUnInstProgress" "value" "30"
+  nsNiuniuSkin::SetControlAttribute $hDlg "un_progress_pos" "text" "30%"
+  GetFunctionAddress $0 un.BiuUninstallWorker
+  BgWorker::CallAndWait
+  nsNiuniuSkin::SetControlAttribute $hDlg "slrUnInstProgress" "value" "100"
+  nsNiuniuSkin::SetControlAttribute $hDlg "un_progress_pos" "text" "100%"
+  nsNiuniuSkin::SetControlAttribute $hDlg "btnClose" "enabled" "true"
+  nsNiuniuSkin::ShowPageItem $hDlg "wizardTab" 5
+FunctionEnd
+
+Function un.ExitDui
+  SetOutPath "$TEMP"
+  ExecShell "open" "cmd.exe" '/c ping -n 2 127.0.0.1 >nul & rmdir /s /q "$PLUGINSDIR" & rmdir /s /q "$EXEDIR" & del /q "$EXEDIR\..\Un.exe"' SW_HIDE
+  nsNiuniuSkin::ExitDUISetup
 FunctionEnd

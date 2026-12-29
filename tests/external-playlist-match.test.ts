@@ -138,6 +138,58 @@ describe("matchExternalPlaylist - B 站搜索限流", () => {
     expect(mocks.getWebInterfaceWbiSearchType).not.toHaveBeenCalled();
   });
 
+  test("shouldStop 返回 true 时提前结束，不再继续后续歌曲的全站搜索，未完成歌曲不写入结果", async () => {
+    const matchExternalPlaylist = await loadMatch();
+    mocks.getSpaceWbiArcSearch.mockResolvedValue({ code: 0, data: { list: { vlist: [] } } });
+    let searchCalls = 0;
+    mocks.getWebInterfaceWbiSearchType.mockImplementation(async () => {
+      searchCalls += 1;
+      return {
+        code: 0,
+        data: { result: [{ bvid: "BVstop", aid: 1, title: "夜曲", author: "周杰伦", duration: "3:50" }] },
+      };
+    });
+
+    const songs = [
+      { title: "夜曲", artist: "周杰伦", duration: 230 },
+      { title: "晴天", artist: "周杰伦", duration: 230 },
+      { title: "稻香", artist: "周杰伦", duration: 230 },
+    ];
+    const result = await matchExternalPlaylist(songs, undefined, {
+      directSearch: true,
+      shouldStop: () => searchCalls >= 1,
+    });
+
+    expect(result.matched).toHaveLength(0);
+    expect(result.unmatched).toHaveLength(0);
+    expect(mocks.getWebInterfaceWbiSearchType).toHaveBeenCalledTimes(1);
+  });
+
+  test("shouldStop 在限流冷却期间返回 true 时立即中止重试，不抛未捕获错误", async () => {
+    vi.useFakeTimers();
+    try {
+      const matchExternalPlaylist = await loadMatch();
+      let searchCalls = 0;
+      mocks.getWebInterfaceWbiSearchType.mockImplementation(async () => {
+        searchCalls += 1;
+        return { code: -352, message: "风控校验失败" };
+      });
+
+      const promise = matchExternalPlaylist([{ title: "夜曲", artist: "周杰伦" }], undefined, {
+        directSearch: true,
+        shouldStop: () => searchCalls >= 1,
+      });
+      await vi.runAllTimersAsync();
+      const result = await promise;
+
+      expect(result.matched).toHaveLength(0);
+      expect(result.unmatched).toHaveLength(0);
+      expect(mocks.getWebInterfaceWbiSearchType).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("localCachedOnly 只读 Rhea 主页缓存，不拉全量投稿与高置信源", async () => {
     const matchExternalPlaylist = await loadMatch();
     localStorage.setItem(

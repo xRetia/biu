@@ -1,0 +1,12 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Windows>
+<!-- 安装完成 -->
+ <VerticalLayout>
+    <VerticalLayout width="480" height="250" roundcorner="5,5" bkimage="file='form\pic.png'" />
+    <VerticalLayout bkcolor="#FFFFFFFF">
+      <Label padding="0,22,0,0" font="3" align="center" textcolor="#FF333333" text="BiuMusic 已安装完成" />
+      <Label padding="0,6,0,0" font="7" align="center" textcolor="#FF999999" text="现在就可以开始听歌了" />
+      <Button name="btnRun" padding="160,18,0,0" text="开始使用" font="3" bkcolor="0xFF3BD02C" textcolor="0xFFFFFFFF" borderround="4,4" height="50" width="160" />
+    </VerticalLayout>
+ </VerticalLayout>
+</Windows>

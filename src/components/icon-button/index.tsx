@@ -34,14 +34,11 @@ const IconButton = ({ tooltip, tooltipProps, children, className, variant = "lig
         classNames={{ base: "pointer-events-none", content: "pointer-events-none" }}
         {...tooltipProps}
       >
-        {/* 禁用态按钮自带 pointer-events-none，需用 span 包裹让 Tooltip 仍可触发（如"仅日语歌词可开启"提示） */}
-        {props.isDisabled ? (
-          <span className="inline-flex" tabIndex={-1}>
-            {button}
-          </span>
-        ) : (
-          button
-        )}
+        {/* 始终用 span 包裹：禁用态按钮自带 pointer-events-none 需借 span 触发 Tooltip，
+            且固定触发元素类型可避免 isDisabled 切换时 Tooltip 重建与入场动画重放 */}
+        <span className="inline-flex" tabIndex={-1}>
+          {button}
+        </span>
       </Tooltip>
     );
   }

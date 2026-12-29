@@ -159,7 +159,7 @@ const AddFavLinkModal = ({ isOpen, onOpenChange, initialLink, requestKey }: Prop
     <Modal radius="md" size="md" isOpen={isOpen} onOpenChange={onOpenChange} disableAnimation>
       <ModalContent>
         <ModalHeader className="py-3">{modalTitle}</ModalHeader>
-        <ModalBody className="space-y-4">
+        <ModalBody className="space-y-4 pb-6">
           <div className="flex items-end gap-2">
             <Input
               label="收藏夹链接"

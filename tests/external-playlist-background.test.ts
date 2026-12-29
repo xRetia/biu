@@ -30,6 +30,7 @@ vi.mock("@/service/fav-resource", () => ({
 import {
   repairExternalPlaylistFavFolder,
   startExternalPlaylistBackgroundSearch,
+  stopExternalPlaylistBackgroundSearch,
 } from "@/service/external-playlist-background";
 
 const makeMatch = (title: string, bvid: string, aid: number): MatchResultItem => ({
@@ -119,7 +120,10 @@ describe("外部歌单后台任务协调", () => {
       matched: [match],
       unmatched: [],
     });
-    mocks.addExternalBbpTracks.mockResolvedValue({ successCount: 1, failedCount: 0, skippedCount: 0 });
+    mocks.addExternalBbpTracks.mockImplementation(async (_playlistId, items, _onProgress, opts) => {
+      for (const item of items) opts?.onSuccess?.(item);
+      return { successCount: 1, failedCount: 0, skippedCount: 0 };
+    });
 
     await startExternalPlaylistBackgroundSearch("pl-3");
 
@@ -131,6 +135,60 @@ describe("外部歌单后台任务协调", () => {
     expect(task.status).toBe("done");
     expect(task.records[0].favPending).toBe(false);
     expect(task.records[0].favFailed).toBe(false);
+  });
+
+  test("停止导入后任务标记 cancelled 并结束，未尝试写入的 favPending 保持不被标失败", async () => {
+    const playlist: ExternalPlaylist = {
+      source: "netease",
+      id: "p-stop",
+      title: "歌单",
+      itemCount: 2,
+      items: [
+        { title: "A", artist: "歌手", duration: 200 },
+        { title: "B", artist: "歌手", duration: 200 },
+      ],
+    };
+    const aMatch = { ...makeMatch("A", "BVA", 1), song: playlist.items[0] };
+    const bPending: MatchResultItem = {
+      ...makeMatch("B", "", 0),
+      song: playlist.items[1],
+      matched: false,
+      bvid: "",
+      aid: 0,
+      pendingSearch: true,
+    };
+    useExternalPlaylistImportStore.getState().createTask({
+      mediaId: 5,
+      playlist,
+      matched: [aMatch],
+      unmatched: [bPending],
+    });
+
+    let resolveWrite: (() => void) | undefined;
+    mocks.addExternalFavItems.mockImplementation(
+      async () =>
+        new Promise(resolve => {
+          resolveWrite = () => resolve({ successCount: 0, failedCount: 0, stopped: true });
+        }),
+    );
+    mocks.matchExternalPlaylist.mockResolvedValue({ matched: [], unmatched: [] });
+
+    const promise = startExternalPlaylistBackgroundSearch(5);
+    await Promise.resolve();
+    stopExternalPlaylistBackgroundSearch(5);
+    resolveWrite?.();
+    await promise;
+
+    const task = useExternalPlaylistImportStore.getState().tasks["5"];
+    expect(task.cancelled).toBe(true);
+    expect(task.status).toBe("done");
+    // 未尝试的 favPending 保持，不被标为失败
+    expect(task.records[0].favPending).toBe(true);
+    expect(task.records[0].favFailed).toBeFalsy();
+    // 未搜索的 pending 由 finishTask 兜底转为 unmatched + searchFailed
+    expect(task.records[1].status).toBe("unmatched");
+    expect(task.records[1].match?.searchFailed).toBe(true);
+    expect(mocks.matchExternalPlaylist).not.toHaveBeenCalled();
   });
 
   test("repairExternalPlaylistFavFolder 透传 blocked，且只清本次补写成功的 favFailed", async () => {

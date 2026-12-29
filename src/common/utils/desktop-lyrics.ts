@@ -1,6 +1,5 @@
 import { shallow } from "zustand/shallow";
 
-import { normalizeAnimationFps } from "@/common/audio/frame-rate";
 import { useExternalPlaylistImportStore } from "@/store/external-playlist-import";
 import { usePlayList } from "@/store/play-list";
 import { usePlayProgress } from "@/store/play-progress";
@@ -32,8 +31,6 @@ export interface DesktopLyricsViewSettings {
   color: string;
   activeColor: string;
   lineMode: "single" | "double";
-  /** 上色边界的推进帧率：歌词条自己不写设置，只能靠这包镜像拿到当前档位 */
-  animationFps: number;
   /** 假名注音开关，来自主界面（同一个设置） */
   furigana: boolean;
 }
@@ -84,7 +81,6 @@ function pickDesktopLyricsView(state: AppSettings): DesktopLyricsViewSettings {
     color: state.desktopLyricsColor,
     activeColor: state.desktopLyricsActiveColor,
     lineMode: state.desktopLyricsLineMode,
-    animationFps: normalizeAnimationFps(state.animationFps),
     /** 假名注音跟主界面同一个开关；歌词条自己还要判一遍是不是日语歌词 */
     furigana: state.showLyricsFurigana,
   };

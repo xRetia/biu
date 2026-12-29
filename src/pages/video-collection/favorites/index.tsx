@@ -8,6 +8,7 @@ import { CollectionType } from "@/common/constants/collection";
 import { getAllFavMedia } from "@/common/utils/fav";
 import { getBiuShareLink, getFavFolderShareLink } from "@/common/utils/fav-link";
 import { openBiliVideoLink } from "@/common/utils/url";
+import ExternalImportStatusButton from "@/components/external-import-status-modal/button";
 import FavoritesEditModal from "@/components/favorites-edit-modal";
 import ScrollContainer, { type ScrollRefObject } from "@/components/scroll-container";
 import ShareFavModal from "@/components/share-fav-modal";
@@ -530,6 +531,7 @@ const Favorites = () => {
         onRefresh={handleRefresh}
         refreshing={listLoading}
         onClearInvalid={clearInvalid}
+        importStatus={favFolderId ? <ExternalImportStatusButton taskKey={String(favFolderId)} /> : undefined}
       />
 
       {displayMode === "card" ? (

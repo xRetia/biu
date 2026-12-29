@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import { RiPlayFill, RiPlayListAddLine, RiRefreshLine, RiShareLine } from "@remixicon/react";
 
 import { CollectionType } from "@/common/constants/collection";
@@ -15,6 +17,8 @@ interface Props extends FavToggleProps, SearchProps, MenuProps {
   onShare?: () => void;
   onRefresh?: () => void;
   refreshing?: boolean;
+  /** 外部歌单导入进行中显示的状态按钮（渲染在左按钮组末尾） */
+  importStatus?: ReactNode;
 }
 
 const Operations = ({
@@ -36,6 +40,7 @@ const Operations = ({
   onRefresh,
   refreshing,
   onClearInvalid,
+  importStatus,
 }: Props) => {
   return (
     <div className="mb-4 flex items-center justify-between">
@@ -67,6 +72,7 @@ const Operations = ({
           attr={attr}
           onClearInvalid={onClearInvalid}
         />
+        {importStatus}
       </div>
       <SearchWithSort
         onKeywordSearch={onKeywordSearch}

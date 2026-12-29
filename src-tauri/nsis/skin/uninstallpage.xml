@@ -1,0 +1,19 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Windows>
+   <VerticalLayout>
+    <VerticalLayout width="480" height="250" roundcorner="5,5" bkimage="file='form\pic.png'" />
+    <VerticalLayout bkcolor="#FFFFFFFF">
+      <Label font="8" width="360" height="30" padding="30,28,0,0" textcolor="#FF333333" text="确定要卸载 BiuMusic？" />
+      <Label font="7" width="400" height="22" padding="30,4,0,0" textcolor="#FF999999" text="卸载后将移除程序文件与快捷方式" />
+      <HorizontalLayout padding="30,30,0,0" height="38">
+        <CheckBox name="chkbox_userdata" width="150" height="24" padding="0,6,0,0" font="7" text="删除应用程序数据" textcolor="#FF333333" selected="false" valign="center" align="left" textpadding="20,-3,0,0" normalimage="file='public/CheckBox/check_no.png' dest='0,2,16,18'" normalhotimage="file='public/CheckBox/check_no.png' dest='0,2,16,18'" selectedimage="file='public/CheckBox/check_green_yes.png' dest='0,2,16,18'" selectedhotimage="file='public/CheckBox/check_green_yes.png' dest='0,2,16,18'" />
+        <Control />
+        <Button name="btnUnInstall" font="6" text="卸 载" textcolor="#FFFFFFFF" bkcolor="0xFFB2B2B2" borderround="4,4" width="80" height="30" />
+        <Control width="10" />
+        <Button name="btnClose" font="6" text="取 消" textcolor="#FFFFFFFF" normalimage="file='public/button/btn_global_green_80x30_normal.png'" hotimage="file='public/button/btn_global_green_80x30_hovered.png'" pushedimage="file='public/button/btn_global_green_80x30_pushed.png'" width="80" height="30" />
+        <Control width="20" />
+      </HorizontalLayout>
+      <Control />
+    </VerticalLayout>
+   </VerticalLayout>
+</Windows>

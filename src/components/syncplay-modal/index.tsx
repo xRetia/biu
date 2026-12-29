@@ -223,7 +223,10 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
         onOpenChange={onOpenChange}
         disableAnimation
         hideCloseButton
-        classNames={{ base: "bg-white/80 dark:bg-background/70 backdrop-blur-2xl backdrop-saturate-150" }}
+        classNames={{
+          base: "overflow-hidden bg-white/80 dark:bg-background/70 backdrop-blur-2xl backdrop-saturate-150",
+          body: "rounded-medium",
+        }}
       >
         <ModalContent>
           <ModalHeader className="flex items-center gap-2">
