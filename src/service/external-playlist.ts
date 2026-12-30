@@ -1,437 +1,162 @@
-/** 拉取外部平台歌单（网易云 / QQ 音乐 / 酷狗），统一映射为 ExternalPlaylist */
+/** 拉取外部歌单：统一通过 PlaylistOut Public API 解析（支持 9 个平台的链接、短链、分享文本与歌单 ID） */
 import log from "@/common/utils/log";
 
-/** 酷狗曲目文件名格式为「歌手 - 歌名」，与手动输入格式相反，单独解析 */
-function parseKugouFilename(filename: string): { title: string; artist: string } {
-  const separatorIndex = filename.indexOf(" - ");
-  if (separatorIndex <= 0 || separatorIndex >= filename.length - 3) {
-    return { title: filename.trim(), artist: "" };
+/** PlaylistOut Public API 支持解析的平台标识 */
+const PLAYLIST_OUT_PLATFORMS = new Set<ExternalPlaylistPlatform>([
+  "netease",
+  "qqmusic",
+  "kugou",
+  "kuwo",
+  "qishui",
+  "migu",
+  "spotify",
+  "applemusic",
+  "ytmusic",
+]);
+
+function getPlaylistOutErrorMessage(
+  error?: { code?: string; message?: string },
+  scope: "playlist" | "kugouLogin" = "playlist",
+): string {
+  switch (error?.code) {
+    case "UNSUPPORTED_URL":
+    case "INVALID_INPUT":
+      return scope === "kugouLogin"
+        ? "酷狗登录请求无效，请刷新二维码后重试"
+        : "无法识别该歌单链接，请检查链接或使用手动输入";
+    case "UNSUPPORTED_PLATFORM":
+      return "暂不支持该平台的歌单";
+    case "PLAYLIST_NOT_FOUND":
+      return "歌单不存在、未公开或为空";
+    case "AMBIGUOUS_INPUT":
+      return "该 ID 对应多个平台，请粘贴完整歌单链接";
+    case "RATE_LIMITED":
+      return "请求过于频繁，请稍后再试";
+    case "FORBIDDEN":
+      return "访问被拒绝或登录已失效，请重新登录酷狗或稍后重试";
+    case "INCOMPLETE_PLAYLIST":
+      return "歌单获取不完整，请稍后重试";
+    case "UPSTREAM_ERROR":
+    case "PARSE_ERROR":
+      return "上游音乐平台返回异常，请稍后重试";
+    case "UPSTREAM_TIMEOUT":
+      return "上游音乐平台响应超时，请稍后重试";
+    case "INTERNAL_ERROR":
+      return "PlaylistOut 服务异常，请稍后重试";
+    default:
+      return "解析外部歌单失败，请稍后重试";
   }
-  const artist = filename.slice(0, separatorIndex).trim();
-  const title = filename.slice(separatorIndex + 3).trim();
-  return title ? { title, artist } : { title: filename.trim(), artist: "" };
 }
 
-/** 网易云 api/song/detail 单批最多稳定返回约 200 首（实测传 500 只回约 200 首、传 1000 返回 code 400） */
-const NETEASE_DETAIL_BATCH_SIZE = 200;
-/** 网易云接口业务成功码 */
-const NETEASE_SUCCESS_CODE = 200;
-/** 网易云批量歌曲详情批间延迟：连续请求约 30 次会触发 406「操作频繁」，加延迟降低触发概率 */
-const NETEASE_BATCH_DELAY_MS = 300;
-/** 网易云批量歌曲详情失败（406 等）时的重试等待时间，逐次递增 */
-const NETEASE_RETRY_DELAYS_MS = [3000, 10000, 20000];
-
-const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-
-/** 取第一个非空字符串（翻译名/别名数组可能带空项） */
-function firstNonEmpty(values?: string[]): string | undefined {
-  return values?.map(value => value?.trim()).find(Boolean);
-}
-
-function mapNeteaseTrack(track: NeteasePlaylistTrack): ExternalPlaylistItem {
-  // 歌单详情 tracks 用 ar/dt，批量歌曲详情 songs 用 artists/duration，两套字段都兼容
-  const artists = track.ar ?? track.artists ?? [];
-  const durationMs = track.dt ?? track.duration;
-
-  return {
-    title: track.name ?? "",
-    // playlist/detail 用 tns/alia，批量 song/detail 用 transNames/alias；优先翻译名，其次别名
-    translatedTitle:
-      firstNonEmpty(track.tns) ??
-      firstNonEmpty(track.transNames) ??
-      firstNonEmpty(track.alia) ??
-      firstNonEmpty(track.alias),
-    artist: artists
-      .map(artist => artist?.name ?? "")
-      .filter(Boolean)
-      .join(" / "),
-    duration: durationMs ? Math.round(durationMs / 1000) : undefined,
-    sourceId: track.id !== undefined ? String(track.id) : undefined,
-  };
-}
-
-/** 拉取一批网易云歌曲详情；返回 406「操作频繁」等失败时按递增间隔重试，仍失败返回 null */
-async function fetchNeteaseSongsDetailWithRetry(batch: number[]): Promise<NeteasePlaylistTrack[] | null> {
-  let lastError: unknown;
-
-  for (let attempt = 0; attempt <= NETEASE_RETRY_DELAYS_MS.length; attempt += 1) {
-    if (attempt > 0) {
-      await sleep(NETEASE_RETRY_DELAYS_MS[attempt - 1]);
-    }
-    try {
-      const res = await window.electron.fetchNeteaseSongsDetail(batch);
-      if (res?.code === NETEASE_SUCCESS_CODE) {
-        return res.songs ?? [];
-      }
-      lastError = new Error(`code ${res?.code} ${res?.message ?? res?.msg ?? ""}`.trim());
-      log.warn(
-        `[external-playlist] 网易云批量歌曲详情返回异常（code ${res?.code}），第 ${attempt + 1} 次尝试，本批 ${batch.length} 首`,
-      );
-    } catch (error) {
-      lastError = error;
-      log.warn(`[external-playlist] 网易云批量歌曲详情请求失败（${batch.length} 首），第 ${attempt + 1} 次尝试`, error);
-    }
+/** 将 PlaylistOut /api/v1/resolve 的歌单结果映射为 ExternalPlaylist */
+function mapPlaylistOutPlaylist(res: PlaylistOutResolveResponse): ExternalPlaylist {
+  const data = res.data;
+  if (data?.kind !== "playlist" || !data.result) {
+    throw new Error("暂不支持导入用户全部歌单，请粘贴单个歌单链接");
   }
 
-  log.warn(`[external-playlist] 网易云批量歌曲详情重试后仍失败，跳过本批 ${batch.length} 首`, lastError);
-  return null;
-}
-
-/**
- * 还原网易云歌单的全部曲目：
- * 超长歌单的 v6/playlist/detail 只返回部分 tracks（实测 1917 首只给 10 条），但 trackIds 是全的。
- * 先把已有 tracks 入 map，缺失的 id 用 api/song/detail 按 200 个一批补齐，最后按 trackIds 顺序重排、去重。
- * 批次间加延迟并在 406 限流时退避重试，避免整批被跳过导致只拿到前面一部分。
- * 接口不返回的下架/无版权曲目自然跳过，调用方用 totalCount 与 itemCount 对比提示。
- */
-async function fetchFullNeteaseTracks(
-  trackIds: number[],
-  existingTracks: NeteasePlaylistTrack[],
-): Promise<NeteasePlaylistTrack[]> {
-  const uniqueIds = Array.from(new Set(trackIds));
-  const songMap = new Map<number, NeteasePlaylistTrack>();
-  for (const track of existingTracks) {
-    if (track?.id !== undefined) songMap.set(track.id, track);
+  const result = data.result;
+  const platform = (data.platform ?? result.platform ?? "").trim() as ExternalPlaylistPlatform;
+  if (!PLAYLIST_OUT_PLATFORMS.has(platform)) {
+    throw new Error("PlaylistOut 返回了暂不支持的平台");
   }
 
-  const missingIds = uniqueIds.filter(id => !songMap.has(id));
-  for (let index = 0; index < missingIds.length; index += NETEASE_DETAIL_BATCH_SIZE) {
-    if (index > 0) {
-      await sleep(NETEASE_BATCH_DELAY_MS);
-    }
-    const batch = missingIds.slice(index, index + NETEASE_DETAIL_BATCH_SIZE);
-    const songs = await fetchNeteaseSongsDetailWithRetry(batch);
-    if (!songs) continue;
-    for (const song of songs) {
-      if (song?.id !== undefined) songMap.set(song.id, song);
-    }
-  }
-
-  const ordered = uniqueIds.map(id => songMap.get(id)).filter((track): track is NeteasePlaylistTrack => Boolean(track));
-  const missingCount = uniqueIds.length - ordered.length;
-  if (missingCount > 0) {
-    log.warn(`[external-playlist] 网易云批量详情缺失 ${missingCount} 首（接口未返回，可能下架或无版权）`);
-  }
-  return ordered;
-}
-
-async function fetchNeteaseFullPlaylist(id: string): Promise<ExternalPlaylist | null> {
-  const res = await window.electron.fetchNeteasePlaylist(id);
-  const playlist = res?.playlist;
-  if (!playlist) return null;
-
-  const trackIds = (playlist.trackIds ?? [])
-    .map(item => item?.id)
-    .filter((itemId): itemId is number => typeof itemId === "number" && Number.isFinite(itemId));
-  const existingTracks = (playlist.tracks ?? []).filter(track => Boolean(track?.name));
-
-  const orderedTracks = trackIds.length ? await fetchFullNeteaseTracks(trackIds, existingTracks) : existingTracks;
-  const items = orderedTracks.map(mapNeteaseTrack).filter(item => Boolean(item.title));
-
-  log.info(
-    `[external-playlist] 网易云歌单 ${id}：trackCount=${playlist.trackCount ?? "-"} trackIds=${trackIds.length} tracks=${existingTracks.length} 实际=${items.length}`,
-  );
-
-  if (!playlist.name && !items.length) return null;
-
-  return {
-    source: "netease",
-    id: playlist.id != null ? String(playlist.id) : id,
-    title: playlist.name ?? "未命名歌单",
-    intro: playlist.description || undefined,
-    coverUrl: playlist.coverImgUrl || undefined,
-    itemCount: items.length,
-    totalCount: trackIds.length || undefined,
-    items,
-  };
-}
-
-function mapQQMusicPlaylist(res: QQMusicPlaylistResponse): ExternalPlaylist | null {
-  const cdlist = res?.cdlist ?? [];
-  if (!cdlist.length) return null;
-
-  const first = cdlist[0];
-  const items = cdlist
-    .flatMap(cd => cd.songlist ?? [])
-    .filter(song => song?.songname)
-    .map(song => ({
-      title: song.songname as string,
-      translatedTitle: song.subtitle?.trim() || undefined,
-      artist: (song.singer ?? [])
-        .map(singer => singer.name ?? "")
-        .filter(Boolean)
-        .join(" / "),
-      duration: song.interval || undefined,
-      sourceId: song.songmid ?? song.mid ?? (song.songid ? String(song.songid) : undefined),
-    }));
-
-  if (!items.length && !first.dissname) return null;
-
-  return {
-    source: "qqmusic",
-    id: first.disstid ?? "",
-    title: first.dissname ?? "未命名歌单",
-    coverUrl: undefined,
-    itemCount: items.length,
-    totalCount: first.songnum || undefined,
-    items,
-  };
-}
-
-/** QQ 音乐 aiDissInfo 单页条数（实测 1000 首一页，hasmore 表示还有下一页） */
-const QQ_DISS_INFO_PAGE_SIZE = 1000;
-
-/**
- * QQ 音乐歌单详情兜底：旧接口 fcg_ucc_getcdinfo_byids_cp 对部分歌单返回 subcode 4000（check privacy error）。
- * musicu 的 music.srfDissInfo.aiDissInfo 可以拿到这类歌单（含标题/简介/封面与分页曲目）。
- */
-async function fetchQQMusicDissInfoFull(id: string): Promise<ExternalPlaylist | null> {
-  const items: ExternalPlaylistItem[] = [];
-  let title = "";
-  let intro: string | undefined;
-  let coverUrl: string | undefined;
-  let total = 0;
-  let begin = 0;
-
-  for (let page = 0; page < 20; page += 1) {
-    const res = await window.electron.fetchQQMusicDissInfo(id, begin, QQ_DISS_INFO_PAGE_SIZE);
-    const data = res?.req_0?.data;
-    if (!data) break;
-
-    if (data.dirinfo) {
-      title = data.dirinfo.title ?? title;
-      intro = data.dirinfo.desc || intro;
-      coverUrl = data.dirinfo.picurl || coverUrl;
-    }
-    total = data.total_song_num ?? total;
-
-    const songs = data.songlist ?? [];
-    for (const song of songs) {
-      const songTitle = song?.name ?? song?.title ?? "";
-      if (!songTitle) continue;
-      items.push({
-        title: songTitle,
-        translatedTitle: song.subtitle?.trim() || undefined,
-        artist: (song.singer ?? [])
-          .map(singer => singer.name ?? "")
-          .filter(Boolean)
-          .join(" / "),
-        duration: song.interval || undefined,
-        sourceId: song.mid ?? song.songmid ?? (song.songid ? String(song.songid) : undefined),
-      });
-    }
-
-    begin += songs.length;
-    if (!songs.length || !data.hasmore || (total && items.length >= total)) break;
-  }
-
-  if (!title && !items.length) return null;
-
-  return {
-    source: "qqmusic",
-    id,
-    title: title || "未命名歌单",
-    intro,
-    coverUrl,
-    itemCount: items.length,
-    totalCount: total || undefined,
-    items,
-  };
-}
-
-async function mapKugouPlaylist(id: string): Promise<ExternalPlaylist | null> {
-  const firstPage = await window.electron.fetchKugouPlaylistPage(id, 1);
-  const info = firstPage?.info;
-  const firstList = firstPage?.list?.list;
-  const total = firstList?.total ?? 0;
-
-  const items: ExternalPlaylistItem[] = (firstList?.info ?? [])
-    .map((song): ExternalPlaylistItem | null => {
-      if (!song?.filename) return null;
-      const parsed = parseKugouFilename(song.filename);
+  const items = (result.tracks ?? [])
+    .map((track): ExternalPlaylistItem | null => {
+      const title = track?.title?.trim() ?? "";
+      if (!title) return null;
       return {
-        title: parsed.title,
-        artist: parsed.artist,
-        duration: song.duration || undefined,
-        sourceId: song.hash || undefined,
+        title,
+        artist: track.artist?.trim() ?? "",
+        duration: track.durationMs && track.durationMs > 0 ? Math.round(track.durationMs / 1000) : undefined,
+        sourceId: track.id !== undefined && track.id !== null ? String(track.id) : undefined,
       };
     })
     .filter((item): item is ExternalPlaylistItem => item !== null);
 
-  // 接口异常时可能返回 pagesize=0 或非法值，回退到 10；页数同时受总数与实际页大小约束
-  const rawPageSize = firstPage?.list?.pagesize;
-  const pageSize = rawPageSize && rawPageSize > 0 ? rawPageSize : 10;
-  const KUGOU_PLAYLIST_MAX_PAGES = 200;
-  const pageCount = total > 0 ? Math.min(KUGOU_PLAYLIST_MAX_PAGES, Math.ceil(total / pageSize)) : 1;
-
-  for (let page = 2; page <= pageCount; page += 1) {
-    const res = await window.electron.fetchKugouPlaylistPage(id, page);
-    const rawPageItems = res?.list?.list?.info ?? [];
-    if (!rawPageItems.length) break;
-    const pageItems = rawPageItems
-      .map((song): ExternalPlaylistItem | null => {
-        if (!song?.filename) return null;
-        const parsed = parseKugouFilename(song.filename);
-        return {
-          title: parsed.title,
-          artist: parsed.artist,
-          duration: song.duration || undefined,
-          sourceId: song.hash || undefined,
-        };
-      })
-      .filter((item): item is ExternalPlaylistItem => item !== null);
-    items.push(...pageItems);
+  if (!result.name && !items.length) {
+    throw new Error("歌单为空或未能获取到曲目");
   }
 
-  if (!info?.specialname && !items.length) return null;
+  const retrieval = result.retrieval;
+  const totalCount = typeof result.trackCount === "number" && result.trackCount > 0 ? result.trackCount : undefined;
+  const notice = retrieval?.message?.trim() || undefined;
 
   return {
-    source: "kugou",
-    id,
-    title: info?.specialname ?? "未命名歌单",
-    intro: info?.intro || undefined,
-    coverUrl: undefined,
-    itemCount: items.length,
-    items,
-  };
-}
-
-interface KugouSongListOutput {
-  info?: {
-    listinfo?: {
-      name?: string;
-      count?: number;
-      intro?: string;
-    };
-    songs?: Array<{
-      name?: string;
-      timelen?: number;
-      hash?: string;
-    }>;
-  };
-}
-
-/** 酷狗歌曲对象（name 为「歌手 - 歌名」，timelen 为毫秒）映射为外部歌单曲目 */
-function mapKugouSong(song: { name?: string; timelen?: number; hash?: string }): ExternalPlaylistItem | null {
-  if (!song?.name) return null;
-  const parsed = parseKugouFilename(song.name);
-  return {
-    title: parsed.title,
-    artist: parsed.artist,
-    duration: song.timelen ? Math.round(song.timelen / 1000) : undefined,
-    sourceId: song.hash || undefined,
-  };
-}
-
-/**
- * 从酷狗收藏列表分享页 HTML 中提取内嵌的 window.$output 数据。
- * 用花括号平衡扫描（处理字符串与转义），避免字符串里的花括号误截断。
- */
-function extractKugouSongListOutput(html: string): KugouSongListOutput | null {
-  const markerIndex = html.indexOf("window.$output");
-  if (markerIndex < 0) return null;
-
-  const start = html.indexOf("{", markerIndex);
-  if (start < 0) return null;
-
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-
-  for (let index = start; index < html.length; index += 1) {
-    const char = html[index];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (char === "\\") {
-        escaped = true;
-      } else if (char === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (char === '"') {
-      inString = true;
-    } else if (char === "{") {
-      depth += 1;
-    } else if (char === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        try {
-          return JSON.parse(html.slice(start, index + 1)) as KugouSongListOutput;
-        } catch {
-          return null;
-        }
-      }
-    }
-  }
-
-  return null;
-}
-
-/**
- * 酷狗收藏列表分享页（m.kugou.com/songlist/gcid_xxx/）：
- * 分享页只内嵌前 10 首预览，按页面数据生成歌单并标记 previewOnly。
- */
-async function fetchKugouSongList(gcid: string): Promise<ExternalPlaylist | null> {
-  const html = await window.electron.fetchKugouSongListPage(gcid);
-  const output = extractKugouSongListOutput(html);
-  const listinfo = output?.info?.listinfo;
-  const previewSongs = output?.info?.songs ?? [];
-  if (!listinfo && !previewSongs.length) return null;
-
-  const items = previewSongs
-    .map(song => mapKugouSong(song))
-    .filter((item): item is ExternalPlaylistItem => item !== null);
-  const totalCount = listinfo?.count;
-
-  return {
-    source: "kugou",
-    id: gcid,
-    title: listinfo?.name ?? "未命名歌单",
-    intro: listinfo?.intro || undefined,
-    coverUrl: undefined,
+    source: platform,
+    id: result.id !== undefined && result.id !== null ? String(result.id) : "",
+    title: result.name?.trim() || "未命名歌单",
+    intro: result.creator?.trim() ? `创建者：${result.creator.trim()}` : undefined,
+    coverUrl: result.coverUrl?.trim() || undefined,
     itemCount: items.length,
     totalCount,
-    previewOnly: Boolean(totalCount && totalCount > items.length),
+    previewOnly: retrieval?.mode === "preview",
+    notice,
     items,
   };
 }
 
-/**
- * 拉取外部歌单。各平台按自身接口特性拉取：网易云先取 trackIds 再用批量歌曲详情补齐全部曲目，
- * QQ 音乐一次返回歌单元信息与全部曲目，酷狗普通歌单按页循环直至拿满总数，收藏列表分享页仅取内嵌预览。
- */
-export async function fetchExternalPlaylist(params: FetchExternalPlaylistParams): Promise<ExternalPlaylist> {
-  switch (params.source) {
-    case "netease": {
-      const playlist = await fetchNeteaseFullPlaylist(params.id);
-      if (!playlist) {
-        throw new Error("未能获取网易云歌单内容，请确认链接或稍后重试");
-      }
-      return playlist;
-    }
-    case "qqmusic": {
-      const res = await window.electron.fetchQQMusicPlaylist(params.id);
-      const playlist = mapQQMusicPlaylist(res);
-      if (playlist) return playlist;
-      // 旧接口对部分歌单返回 subcode 4000（check privacy error），改用 musicu aiDissInfo 兜底
-      const fallback = await fetchQQMusicDissInfoFull(params.id);
-      if (!fallback) {
-        throw new Error("未能获取 QQ 音乐歌单内容，请确认链接或稍后重试");
-      }
-      return fallback;
-    }
-    case "kugou": {
-      const playlist = params.id.startsWith("gcid_")
-        ? await fetchKugouSongList(params.id)
-        : await mapKugouPlaylist(params.id);
-      if (!playlist) {
-        throw new Error("未能获取酷狗歌单内容，请确认链接或稍后重试");
-      }
-      return playlist;
-    }
-    default:
-      throw new Error("不支持的平台");
+/** 调用 PlaylistOut Public API 解析歌单链接、短链、分享文本或歌单 ID */
+export async function fetchExternalPlaylistFromLink(
+  input: string,
+  auth?: PlaylistOutKugouAuth,
+): Promise<ExternalPlaylist> {
+  const query = input.trim();
+  if (!query) throw new Error("请输入歌单链接");
+
+  let res: PlaylistOutResolveResponse;
+  try {
+    res = auth
+      ? await window.electron.fetchPlaylistOutPlaylist(query, auth)
+      : await window.electron.fetchPlaylistOutPlaylist(query);
+  } catch (error) {
+    log.warn("[external-playlist] PlaylistOut 请求失败", error);
+    throw new Error("PlaylistOut 解析服务请求失败，请检查网络后重试");
   }
+
+  if (!res?.success) {
+    log.warn(
+      `[external-playlist] PlaylistOut 解析失败：${res?.error?.code ?? "UNKNOWN"} ${res?.error?.message ?? ""}`.trim(),
+    );
+    throw new Error(getPlaylistOutErrorMessage(res?.error));
+  }
+  return mapPlaylistOutPlaylist(res);
+}
+
+/** 获取酷狗扫码登录二维码 */
+export async function fetchKugouLoginQr(): Promise<KugouLoginQrSession> {
+  let res: KugouLoginQrResponse;
+  try {
+    res = await window.electron.fetchKugouLoginQr();
+  } catch (error) {
+    log.warn("[external-playlist] 获取酷狗登录二维码失败", error);
+    throw new Error("获取酷狗登录二维码失败，请检查网络后重试");
+  }
+
+  if (!res?.success || !res.data?.qrcode) {
+    log.warn(
+      `[external-playlist] 酷狗登录二维码返回异常：${res?.error?.code ?? "UNKNOWN"} ${res?.error?.message ?? ""}`.trim(),
+    );
+    throw new Error(getPlaylistOutErrorMessage(res?.error, "kugouLogin"));
+  }
+  return res.data;
+}
+
+/** 查询酷狗扫码登录状态 */
+export async function checkKugouLoginQr(qrcode: string): Promise<KugouLoginQrStatus> {
+  let res: KugouLoginCheckResponse;
+  try {
+    res = await window.electron.checkKugouLoginQr(qrcode);
+  } catch (error) {
+    log.warn("[external-playlist] 查询酷狗扫码状态失败", error);
+    throw new Error("查询酷狗登录状态失败，请稍后重试");
+  }
+
+  if (!res?.success || !res.data?.status) {
+    log.warn(
+      `[external-playlist] 酷狗扫码状态返回异常：${res?.error?.code ?? "UNKNOWN"} ${res?.error?.message ?? ""}`.trim(),
+    );
+    throw new Error(getPlaylistOutErrorMessage(res?.error, "kugouLogin"));
+  }
+  return res.data;
 }

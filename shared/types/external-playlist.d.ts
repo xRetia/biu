@@ -1,36 +1,33 @@
 /** 外部歌单来源平台 */
-interface ExternalPlaylistSource {
-  /** 平台标识 */
-  id: "netease" | "qqmusic" | "kugou" | "manual";
-  /** 平台展示名 */
-  label: string;
-}
-
-/** 外部歌单解析结果（仅解析链接，未拉取内容） */
-interface ExternalPlaylistLinkTarget {
-  source: "netease" | "qqmusic" | "kugou";
-  /** 平台内歌单 id */
-  id: string;
-}
+type ExternalPlaylistPlatform =
+  | "netease"
+  | "qqmusic"
+  | "kugou"
+  | "kuwo"
+  | "qishui"
+  | "migu"
+  | "spotify"
+  | "applemusic"
+  | "ytmusic";
 
 /** 外部歌单中的一首歌 */
 interface ExternalPlaylistItem {
   /** 歌名 */
   title: string;
-  /** 翻译名/别名（网易云 tns、QQ 音乐 subtitle），用于跨语言搜索与匹配 */
+  /** 翻译名/别名（如 Apple Music 的原始名称） */
   translatedTitle?: string;
   /** 歌手（多个用 " / " 连接） */
   artist: string;
   /** 时长（秒） */
   duration?: number;
-  /** 原平台歌曲 ID：网易云歌曲 id、QQ 音乐 songmid、酷狗 hash（用于精确绑定原平台歌词） */
+  /** 原平台歌曲 ID（PlaylistOut 返回的曲目 id，用于精确绑定原平台歌词） */
   sourceId?: string;
 }
 
 /** 外部歌单歌曲绑定到 B 站稿件后的原平台歌词信息（bvid → binding） */
 interface ExternalPlaylistLyricBinding {
   /** 原平台 */
-  source: "netease" | "qqmusic" | "kugou" | "manual";
+  source: ExternalPlaylistPlatform | "manual";
   /** 原平台歌曲 ID（manual / 部分接口可能没有） */
   sourceId?: string;
   title: string;
@@ -43,7 +40,7 @@ interface ExternalPlaylistLyricBinding {
 
 /** 外部歌单信息 */
 interface ExternalPlaylist {
-  source: "netease" | "qqmusic" | "kugou" | "manual";
+  source: ExternalPlaylistPlatform | "manual";
   /** 平台内歌单 id */
   id: string;
   /** 歌单名称 */
@@ -56,7 +53,7 @@ interface ExternalPlaylist {
   itemCount: number;
   /** 平台返回的歌单原始曲目总数（部分曲目下架/接口限制时可能与实际拉到的不同） */
   totalCount?: number;
-  /** 来源页面只提供部分曲目预览（如酷狗收藏列表分享页只给前 10 首），并非曲目下架 */
+  /** 来源页面只提供部分曲目预览（如酷狗未登录仅前 10 首），并非曲目下架 */
   previewOnly?: boolean;
   /** 导入提示：说明被屏蔽曲目、重复去重等情况（数量对不上原因） */
   notice?: string;
@@ -64,133 +61,91 @@ interface ExternalPlaylist {
   items: ExternalPlaylistItem[];
 }
 
-/** 拉取外部歌单请求参数 */
-interface FetchExternalPlaylistParams {
-  source: "netease" | "qqmusic" | "kugou";
-  id: string;
+/** PlaylistOut 返回的曲目（/api/v1/resolve 的 result.tracks 项） */
+interface PlaylistOutTrack {
+  title?: string;
+  artist?: string;
+  album?: string;
+  id?: string;
+  durationMs?: number;
+  isAvailable?: boolean;
+  status?: string;
 }
 
-/** 拉取外部歌单响应 */
-interface FetchExternalPlaylistResponse {
-  code: number;
+/** PlaylistOut 歌单完整性描述（full / partial / preview） */
+interface PlaylistOutRetrieval {
+  mode?: "full" | "partial" | "preview";
+  reason?: string;
   message?: string;
-  data: ExternalPlaylist | null;
+  expectedCount?: number;
+  retrievedCount?: number;
+  skippedCount?: number;
 }
 
-/** 网易云曲目（歌单详情 tracks 用 ar/dt，批量歌曲详情 songs 用 artists/duration，两套字段都声明） */
-interface NeteasePlaylistTrack {
-  id?: number;
+/** PlaylistOut 单歌单结果 */
+interface PlaylistOutPlaylistResult {
+  platform?: string;
+  id?: string;
   name?: string;
-  /** 翻译名数组（playlist/detail 的 tracks 字段名，如日文歌的中文译名） */
-  tns?: string[];
-  /** 批量 song/detail 返回的翻译名数组 */
-  transNames?: string[];
-  /** 别名数组（playlist/detail 的 tracks 字段名） */
-  alia?: string[];
-  /** 别名数组（批量 song/detail 返回的字段名） */
-  alias?: string[];
-  dt?: number;
-  duration?: number;
-  ar?: Array<{ name?: string }>;
-  artists?: Array<{ name?: string }>;
+  creator?: string;
+  coverUrl?: string;
+  trackCount?: number;
+  tracks?: PlaylistOutTrack[];
+  retrieval?: PlaylistOutRetrieval;
 }
 
-/** 网易云歌单详情接口响应 */
-interface NeteasePlaylistDetailResponse {
-  code?: number;
-  playlist?: {
-    id?: number;
-    name?: string;
-    description?: string;
-    coverImgUrl?: string;
-    trackCount?: number;
-    trackIds?: Array<{ id?: number }>;
-    tracks?: NeteasePlaylistTrack[];
+/** PlaylistOut Public API /api/v1/resolve 响应（成功 / 错误统一信封） */
+interface PlaylistOutResolveResponse {
+  success?: boolean;
+  data?: {
+    kind?: "playlist" | "user_playlists";
+    platform?: string;
+    result?: PlaylistOutPlaylistResult;
+  };
+  error?: {
+    code?: string;
+    message?: string;
   };
 }
 
-/** 网易云批量歌曲详情接口响应（api/song/detail?ids=[...]） */
-interface NeteaseSongsDetailResponse {
-  code?: number;
+/** 酷狗扫码登录凭证（请求 PlaylistOut 时通过 Authorization / X-Kugou-Userid 发送） */
+interface PlaylistOutKugouAuth {
+  token: string;
+  userid: string;
+}
+
+/** 酷狗扫码登录会话 */
+interface KugouLoginQrSession {
+  qrcode: string;
+  qrcodeImg?: string;
+  loginUrl?: string;
+  expiresAt?: number;
+}
+
+/** 酷狗扫码登录状态 */
+interface KugouLoginQrStatus {
+  status: "waiting" | "scanned" | "success" | "expired" | "failed";
+  token?: string;
+  userid?: string;
   message?: string;
-  msg?: string;
-  songs?: NeteasePlaylistTrack[];
 }
 
-/** QQ 音乐歌单详情接口响应 */
-interface QQMusicPlaylistResponse {
-  code?: number;
-  subcode?: number;
-  msg?: string;
-  cdlist?: Array<{
-    disstid?: string;
-    dissname?: string;
-    songnum?: number;
-    songlist?: Array<{
-      songname?: string;
-      /** 副标题/翻译名 */
-      subtitle?: string;
-      interval?: number;
-      /** QQ 音乐歌曲 mid（歌词接口使用） */
-      songmid?: string;
-      /** 部分接口返回歌曲数字 id */
-      songid?: number;
-      /** 部分接口使用 mid 字段 */
-      mid?: string;
-      singer?: Array<{ name?: string }>;
-    }>;
-  }>;
-}
-
-/** QQ 音乐歌单详情接口响应（musicu.fcg music.srfDissInfo.aiDissInfo，用于旧接口 privacy error 时兜底） */
-interface QQMusicDissInfoResponse {
-  req_0?: {
-    code?: number;
-    data?: {
-      total_song_num?: number;
-      hasmore?: number;
-      dirinfo?: {
-        title?: string;
-        desc?: string;
-        picurl?: string;
-      };
-      songlist?: Array<{
-        name?: string;
-        title?: string;
-        /** 副标题/翻译名 */
-        subtitle?: string;
-        interval?: number;
-        /** QQ 音乐歌曲 mid（歌词接口使用） */
-        mid?: string;
-        /** 部分接口返回 songmid */
-        songmid?: string;
-        /** 部分接口返回歌曲数字 id */
-        songid?: number | string;
-        singer?: Array<{ name?: string }>;
-      }>;
-    };
+/** PlaylistOut /api/kugou/login/qr 响应 */
+interface KugouLoginQrResponse {
+  success?: boolean;
+  data?: KugouLoginQrSession;
+  error?: {
+    code?: string;
+    message?: string;
   };
 }
 
-/** 酷狗歌单列表接口响应 */
-interface KugouPlaylistResponse {
-  info?: {
-    specialid?: number;
-    specialname?: string;
-    intro?: string;
-    imgurl?: string;
-  };
-  list?: {
-    list?: {
-      total?: number;
-      info?: Array<{
-        filename?: string;
-        duration?: number;
-        /** 酷狗歌曲 hash（歌词接口使用） */
-        hash?: string;
-      }>;
-    };
-    pagesize?: number;
-    page?: number;
+/** PlaylistOut /api/kugou/login/check 响应 */
+interface KugouLoginCheckResponse {
+  success?: boolean;
+  data?: KugouLoginQrStatus;
+  error?: {
+    code?: string;
+    message?: string;
   };
 }

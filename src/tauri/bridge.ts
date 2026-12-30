@@ -103,7 +103,8 @@ async function httpJson<T>(url: string, options?: HttpJsonOptions): Promise<T> {
   return JSON.parse(await httpText(url, options)) as T;
 }
 
-const PLAYLIST_OUT_API_BASE = "https://playlistout-api.lengxiqwq.com/api/v1";
+const PLAYLIST_OUT_API_ORIGIN = "https://playlistout-api.lengxiqwq.com";
+const PLAYLIST_OUT_API_BASE = `${PLAYLIST_OUT_API_ORIGIN}/api/v1`;
 const PLAYLIST_OUT_CLIENT_ID = "biumusic";
 let playlistOutVersionPromise: Promise<string> | null = null;
 
@@ -122,11 +123,11 @@ function getPlaylistOutVersion(): Promise<string> {
 }
 
 /** PlaylistOut 第三方客户端归因头（见 PlaylistOut API 文档 §3.1） */
-async function buildPlaylistOutHeaders(): Promise<Record<string, string>> {
+async function buildPlaylistOutHeaders(auth?: PlaylistOutKugouAuth): Promise<Record<string, string>> {
   const platform = detectPlatform();
   const host = platform === "windows" || platform === "macos" ? platform : "linux";
   const version = await getPlaylistOutVersion();
-  return {
+  const headers: Record<string, string> = {
     Accept: "application/json, text/plain, */*",
     "User-Agent": `PlaylistOut-BiuMusic/${version} (desktop; ${host})`,
     "X-PlaylistOut-Client-Type": "app",
@@ -135,6 +136,22 @@ async function buildPlaylistOutHeaders(): Promise<Record<string, string>> {
     "X-PlaylistOut-Device-Class": "desktop",
     "X-PlaylistOut-Host": host,
   };
+  if (auth?.token && auth.userid) {
+    headers.Authorization = `Bearer ${auth.token}`;
+    headers["X-Kugou-Userid"] = auth.userid;
+  }
+  return headers;
+}
+
+async function requestPlaylistOutJson<T>(url: string, auth?: PlaylistOutKugouAuth): Promise<T> {
+  const response = await httpRequestRaw(url, {
+    headers: await buildPlaylistOutHeaders(auth),
+  });
+  try {
+    return JSON.parse(response.body) as T;
+  } catch {
+    throw new Error(`HTTP ${response.status}`);
+  }
 }
 
 const NETEASE_HEADERS = {
@@ -524,78 +541,20 @@ const tauriElectron = {
 
     return lyric ? { lyric } : {};
   },
-  /** 拉取网易云歌单详情（一次返回完整曲目） */
-  fetchNeteasePlaylist: (id: string) =>
-    httpJson<NeteasePlaylistDetailResponse>(
-      `https://interface.music.163.com/api/v6/playlist/detail${buildQuery({ id, n: 1000 })}`,
-      { headers: NETEASE_HEADERS },
-    ),
-  /** 按歌曲 ID 批量拉取网易云歌曲详情（超长歌单只返回部分 tracks 时用于按 trackIds 补齐） */
-  fetchNeteaseSongsDetail: (ids: number[]) =>
-    httpJson<NeteaseSongsDetailResponse>(
-      `https://interface.music.163.com/api/song/detail${buildQuery({ ids: JSON.stringify(ids) })}`,
-      { headers: NETEASE_HEADERS },
-    ),
-  /** 拉取 QQ 音乐歌单详情（返回歌单元信息与曲目） */
-  fetchQQMusicPlaylist: (id: string) =>
-    httpJson<QQMusicPlaylistResponse>(
-      `https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg${buildQuery({
-        type: 1,
-        json: 1,
-        utf8: 1,
-        onlysong: 0,
-        disstid: id,
-        format: "json",
-        g_tk: 5381,
-      })}`,
-      {
-        headers: { Referer: "https://y.qq.com/", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
-      },
-    ),
-  /** 拉取 QQ 音乐歌单详情（musicu aiDissInfo，分页；旧接口返回 privacy error 时兜底） */
-  fetchQQMusicDissInfo: (disstid: string, songBegin: number, songNum: number) =>
-    httpJson<QQMusicDissInfoResponse>("https://u.y.qq.com/cgi-bin/musicu.fcg", {
-      method: "POST",
-      headers: { Referer: "https://y.qq.com/", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
-      body: {
-        comm: { ct: 24, cv: 0, uin: "0" },
-        req_0: {
-          module: "music.srfDissInfo.aiDissInfo",
-          method: "uniform_get_Dissinfo",
-          param: {
-            disstid: Number(disstid),
-            enc_host_uin: "",
-            tag: 1,
-            userinfo: 1,
-            song_begin: songBegin,
-            song_num: songNum,
-            onlysonglist: 0,
-          },
-        },
-      },
-    }),
-  /** 拉取酷狗歌单某一页曲目（page 从 1 开始） */
-  fetchKugouPlaylistPage: (id: string, page: number) =>
-    httpJson<KugouPlaylistResponse>(`https://m.kugou.com/plist/list/${encodeURIComponent(id)}?json=true&page=${page}`, {
-      headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)" },
-    }),
-  /** 拉取酷狗收藏列表分享页 HTML（页面内嵌 window.$output 数据，仅含前 10 首预览） */
-  fetchKugouSongListPage: (gcid: string) =>
-    httpText(`https://m.kugou.com/songlist/${encodeURIComponent(gcid)}/`, {
-      headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)" },
-    }),
-  /** 调用 PlaylistOut Public API 解析歌单链接、短链或分享文本（非 2xx 错误响应体也按统一信封解析） */
-  fetchPlaylistOutPlaylist: async (input: string) => {
-    const response = await httpRequestRaw(
+  /** 调用 PlaylistOut Public API 解析歌单链接、短链或分享文本（可带酷狗登录凭证解锁完整歌单） */
+  fetchPlaylistOutPlaylist: (input: string, auth?: PlaylistOutKugouAuth) =>
+    requestPlaylistOutJson<PlaylistOutResolveResponse>(
       `${PLAYLIST_OUT_API_BASE}/resolve${buildQuery({ q: input, type: "playlist" })}`,
-      { headers: await buildPlaylistOutHeaders() },
-    );
-    try {
-      return JSON.parse(response.body) as PlaylistOutResolveResponse;
-    } catch {
-      throw new Error(`HTTP ${response.status}`);
-    }
-  },
+      auth,
+    ),
+  /** 获取酷狗扫码登录二维码（酷狗登录接口位于 /api/kugou/ 下，不在 /api/v1 下） */
+  fetchKugouLoginQr: () =>
+    requestPlaylistOutJson<KugouLoginQrResponse>(`${PLAYLIST_OUT_API_ORIGIN}/api/kugou/login/qr`),
+  /** 查询酷狗扫码登录状态 */
+  checkKugouLoginQr: (qrcode: string) =>
+    requestPlaylistOutJson<KugouLoginCheckResponse>(
+      `${PLAYLIST_OUT_API_ORIGIN}/api/kugou/login/check${buildQuery({ qrcode })}`,
+    ),
   translateLyrics: (texts: string[]) => translateTextsToZh(texts),
   addFurigana: (text: string) => invoke<string>("add_furigana", { text }).catch(() => escapeHtml(text)),
   prepareFurigana: () => invoke("prepare_furigana").then(() => undefined),

@@ -134,7 +134,7 @@
     <main>
       <a class="back" href="./index.html">← 返回 Biu 官网</a>
       <h1>Biu 隐私政策</h1>
-      <p class="meta">生效日期：2026-12-29 · 版本：v1</p>
+      <p class="meta">生效日期：2026-12-31 · 版本：v2</p>
 
       <p class="intro">
         本政策适用于 Biu 桌面音乐播放器（Windows / macOS / Linux，以下简称“本软件”）。本软件是开源的本地桌面客户端，开发者不运营账号系统、不建立云端用户数据库，也不主动上传你的设置、播放记录或登录凭证。
@@ -147,7 +147,8 @@
           <li><strong>应用设置</strong>：主题、播放偏好、快捷键、桌面歌词、下载目录等配置。</li>
           <li><strong>播放与搜索记录</strong>：播放历史、播放进度、搜索历史与歌词缓存。</li>
           <li><strong>登录凭证与 Cookie</strong>：登录 B 站后保存的 <code>SESSDATA</code>、<code>bili_jct</code>、<code>DedeUserID</code> 等 Cookie，以及 <code>buvid</code> 等匿名设备 Cookie，用于维持登录状态和请求接口。Cookie 以明文 JSON 保存在本机应用数据目录。</li>
-          <li><strong>外部歌单导入任务</strong>：导入的网易云 / QQ 音乐 / 酷狗歌单信息、匹配结果与歌词绑定。</li>
+          <li><strong>外部歌单导入任务</strong>：导入的外部歌单信息（歌单名称、曲目、来源平台与歌曲标识）、匹配结果与歌词绑定。</li>
+          <li><strong>酷狗登录凭证</strong>：如果你选择登录酷狗以导入完整歌单，PlaylistOut 返回的 token 与 userid 会加密保存在本机应用数据目录；可在外部歌单导入弹窗中退出登录清除。</li>
           <li><strong>运行日志</strong>：<code>biu.log</code> 记录运行状态与接口错误，保存在本机应用日志目录，便于排查问题；日志为明文。</li>
           <li><strong>下载文件</strong>：你主动下载的音频文件保存在设置中指定的本地目录。</li>
         </ul>
@@ -159,7 +160,8 @@
         <p>使用在线功能时，本软件会直接向对应平台发送实现功能所必需的请求参数：</p>
         <ul>
           <li><strong>哔哩哔哩</strong>：登录、搜索、播放地址、字幕、收藏、评论、历史记录等接口，请求会携带本机保存的登录 Cookie 与匿名设备标识。开启「上报播放历史」（默认开启，可在设置中关闭）时，会向 B 站上报播放的视频与进度，用于同步 B 站观看记录。</li>
-          <li><strong>网易云音乐、QQ 音乐、酷狗音乐</strong>：导入外部歌单、搜索与获取歌词时，会发送歌单链接 ID、歌曲标识、歌名 / 歌手等搜索关键词。</li>
+          <li><strong>网易云音乐、QQ 音乐、酷狗音乐</strong>：搜索与获取歌词时，会发送歌曲标识、歌名 / 歌手等搜索关键词。</li>
+          <li><strong>PlaylistOut（<code>playlistout-api.lengxiqwq.com</code>）</strong>：导入外部歌单（网易云、QQ 音乐、酷狗、酷我、汽水、咪咕、Spotify、Apple Music、YouTube Music）时，会将歌单链接、分享短链或分享文本发送至 PlaylistOut Public API 解析歌单曲目信息；请求附带匿名的客户端类型、版本与平台标识，不包含账号凭据。登录酷狗时会将 token 与 userid 仅作为请求头发送给 PlaylistOut，用于解析完整酷狗歌单。</li>
           <li><strong>微软 Bing 翻译</strong>：开启歌词翻译且歌词没有自带译文时，会将歌词文本发送至 <code>cn.bing.com</code>（必要时为 <code>www.bing.com</code>）进行机器翻译。</li>
           <li><strong>一起听（BiuRoom）</strong>：连接你选择的房间服务器（默认为 <code>wss://biumusic.xyz</code>，也可自建）后，房间内的昵称、聊天消息、播放队列与播放状态会在房间成员之间同步。</li>
           <li><strong>GitHub</strong>：检查应用更新时，会请求 <code>api.github.com</code> 上的 Releases 列表。</li>

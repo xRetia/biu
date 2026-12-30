@@ -14,8 +14,8 @@ type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
 
 const APP_SETTINGS_NAME: &str = "app-settings";
 const APP_SETTINGS_SYNC_FILE: &str = "app-settings-sync.json";
-/// 与 Electron 版 electron-store 的 encryptionKey 一致：这两个 store 加密落盘。
-const ENCRYPTED_STORES: [&str; 2] = ["user-login-info", "bbp-account"];
+/// 与 Electron 版 electron-store 的 encryptionKey 一致：这些 store 加密落盘。
+const ENCRYPTED_STORES: [&str; 3] = ["user-login-info", "bbp-account", "kugou-account"];
 
 fn is_encrypted_store(name: &str) -> bool {
     ENCRYPTED_STORES.contains(&name)

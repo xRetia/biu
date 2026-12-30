@@ -13,80 +13,8 @@ import {
   scoreExternalSong,
   textSimilarity,
 } from "@/common/utils/external-match";
-import {
-  getExternalSourceLabel,
-  parseExternalPlaylistLink,
-  parseManualPlaylistText,
-} from "@/common/utils/external-playlist";
-import { fetchExternalPlaylist } from "@/service/external-playlist";
-
-describe("parseExternalPlaylistLink", () => {
-  test("解析网易云歌单链接", () => {
-    expect(parseExternalPlaylistLink("https://music.163.com/#/playlist?id=3778678")).toEqual({
-      source: "netease",
-      id: "3778678",
-    });
-    expect(parseExternalPlaylistLink("https://music.163.com/playlist?id=123456")).toEqual({
-      source: "netease",
-      id: "123456",
-    });
-  });
-
-  test("解析 QQ 音乐歌单链接", () => {
-    expect(parseExternalPlaylistLink("https://y.qq.com/n/ryqq/playlist/8063700098")).toEqual({
-      source: "qqmusic",
-      id: "8063700098",
-    });
-  });
-
-  test("解析酷狗歌单链接", () => {
-    expect(parseExternalPlaylistLink("https://www.kugou.com/yy/special/single/2724766.html")).toEqual({
-      source: "kugou",
-      id: "2724766",
-    });
-  });
-
-  test("解析酷狗移动版与分享长链接", () => {
-    expect(parseExternalPlaylistLink("https://m.kugou.com/plist/list/2724766?json=true")).toEqual({
-      source: "kugou",
-      id: "2724766",
-    });
-    expect(
-      parseExternalPlaylistLink("http://web.kugou.com/?action=single&share_type=special&id=2724766&isnew=1"),
-    ).toEqual({
-      source: "kugou",
-      id: "2724766",
-    });
-  });
-
-  test("解析酷狗收藏列表分享页链接（电脑版分享出的 gcid 链接）", () => {
-    expect(
-      parseExternalPlaylistLink(
-        "https://m.kugou.com/songlist/gcid_3ztix2e6z2z0b7/?src_cid=3ztix2e6z2z0b7&uid=1551563446&chl=message&iszlist=1",
-      ),
-    ).toEqual({
-      source: "kugou",
-      id: "gcid_3ztix2e6z2z0b7",
-    });
-    expect(parseExternalPlaylistLink("https://m.kugou.com/songlist/gcid_3ztix2e6z2z0b7/")).toEqual({
-      source: "kugou",
-      id: "gcid_3ztix2e6z2z0b7",
-    });
-  });
-
-  test("不把酷狗分享短链与单曲分享链接识别为歌单", () => {
-    expect(parseExternalPlaylistLink("https://t4.kugou.com/song.html?id=6CMk356G8V2")).toBeNull();
-    expect(parseExternalPlaylistLink("https://www.kugou.com/share/6CMk356G8V2.html?id=6CMk356G8V2")).toBeNull();
-  });
-
-  test("拒绝非歌单链接与空输入", () => {
-    expect(parseExternalPlaylistLink("https://www.bilibili.com/video/BV1xx411c7mD")).toBeNull();
-    expect(parseExternalPlaylistLink("https://example.com/playlist?id=1")).toBeNull();
-    expect(parseExternalPlaylistLink("https://evil-kugou.com/yy/special/single/2724766.html")).toBeNull();
-    expect(parseExternalPlaylistLink("https://notkugou.com/plist/list/2724766")).toBeNull();
-    expect(parseExternalPlaylistLink("")).toBeNull();
-  });
-});
+import { getExternalSourceLabel, parseManualPlaylistText } from "@/common/utils/external-playlist";
+import { checkKugouLoginQr, fetchExternalPlaylistFromLink, fetchKugouLoginQr } from "@/service/external-playlist";
 
 describe("parseManualPlaylistText", () => {
   test("按「歌名 - 歌手」拆分并过滤空行", () => {
@@ -110,6 +38,12 @@ describe("getExternalSourceLabel", () => {
     expect(getExternalSourceLabel("netease")).toBe("网易云音乐");
     expect(getExternalSourceLabel("qqmusic")).toBe("QQ 音乐");
     expect(getExternalSourceLabel("kugou")).toBe("酷狗");
+    expect(getExternalSourceLabel("kuwo")).toBe("酷我音乐");
+    expect(getExternalSourceLabel("qishui")).toBe("汽水音乐");
+    expect(getExternalSourceLabel("migu")).toBe("咪咕音乐");
+    expect(getExternalSourceLabel("spotify")).toBe("Spotify");
+    expect(getExternalSourceLabel("applemusic")).toBe("Apple Music");
+    expect(getExternalSourceLabel("ytmusic")).toBe("YouTube Music");
     expect(getExternalSourceLabel("manual")).toBe("手动输入");
   });
 });
@@ -554,7 +488,7 @@ describe("buildBiliSearchUrl", () => {
   });
 });
 
-describe("fetchExternalPlaylist - 网易云曲目补齐", () => {
+describe("fetchExternalPlaylistFromLink - PlaylistOut 解析", () => {
   const withElectronMock = (mock: Record<string, unknown>) => {
     const target = window as unknown as { electron: unknown };
     const original = target.electron;
@@ -564,384 +498,158 @@ describe("fetchExternalPlaylist - 网易云曲目补齐", () => {
     };
   };
 
-  test("超长歌单只给部分 tracks 时按 trackIds 批量补齐并保持顺序", async () => {
-    const trackIds = Array.from({ length: 450 }, (_, i) => ({ id: i + 1 }));
-    const partialTracks = trackIds.slice(0, 10).map(({ id }) => ({
-      id,
-      name: `歌名${id}`,
-      dt: 180000,
-      ar: [{ name: `歌手${id}` }],
-    }));
-    const detailMock = vi.fn(async (ids: number[]) => ({
-      code: 200,
-      // 故意逆序返回，验证最终按 trackIds 顺序还原
-      songs: [...ids].reverse().map(id => ({
-        id,
-        name: `歌名${id}`,
-        duration: 180000,
-        artists: [{ name: `歌手${id}` }],
-      })),
-    }));
-    const restore = withElectronMock({
-      fetchNeteasePlaylist: vi.fn(async () => ({
-        code: 200,
-        playlist: { id: 1, name: "超长歌单", trackCount: 450, trackIds, tracks: partialTracks },
-      })),
-      fetchNeteaseSongsDetail: detailMock,
-    });
-
-    try {
-      const playlist = await fetchExternalPlaylist({ source: "netease", id: "1" });
-      expect(playlist.itemCount).toBe(450);
-      expect(playlist.totalCount).toBe(450);
-      expect(playlist.items[0]).toEqual({ title: "歌名1", artist: "歌手1", duration: 180, sourceId: "1" });
-      expect(playlist.items[10]).toEqual({ title: "歌名11", artist: "歌手11", duration: 180, sourceId: "11" });
-      expect(playlist.items.at(-1)?.title).toBe("歌名450");
-      // 450 首里前 10 首已有，剩 440 首按 200 一批 → 3 批（200、200、40）
-      expect(detailMock).toHaveBeenCalledTimes(3);
-    } finally {
-      restore();
-    }
-  });
-
-  test("部分歌曲未返回时不中断，itemCount 反映实际获取数", async () => {
-    const restore = withElectronMock({
-      fetchNeteasePlaylist: vi.fn(async () => ({
-        code: 200,
-        playlist: {
-          id: 1,
-          name: "测试歌单",
-          trackIds: [{ id: 1 }, { id: 2 }, { id: 3 }],
-          tracks: [{ id: 1, name: "歌1" }],
-        },
-      })),
-      fetchNeteaseSongsDetail: vi.fn(async () => ({
-        code: 200,
-        songs: [{ id: 3, name: "歌3", artists: [{ name: "甲" }] }],
-      })),
-    });
-
-    try {
-      const playlist = await fetchExternalPlaylist({ source: "netease", id: "1" });
-      expect(playlist.items.map(item => item.title)).toEqual(["歌1", "歌3"]);
-      expect(playlist.itemCount).toBe(2);
-      expect(playlist.totalCount).toBe(3);
-    } finally {
-      restore();
-    }
-  });
-
-  test("小歌单 tracks 与 trackIds 一致时不额外请求批量详情", async () => {
-    const detailMock = vi.fn();
-    const restore = withElectronMock({
-      fetchNeteasePlaylist: vi.fn(async () => ({
-        code: 200,
-        playlist: {
-          id: 1,
-          name: "小歌单",
-          trackIds: [{ id: 1 }, { id: 2 }],
-          tracks: [
-            { id: 1, name: "歌1", ar: [{ name: "甲" }] },
-            { id: 2, name: "歌2", ar: [{ name: "乙" }] },
-          ],
-        },
-      })),
-      fetchNeteaseSongsDetail: detailMock,
-    });
-
-    try {
-      const playlist = await fetchExternalPlaylist({ source: "netease", id: "1" });
-      expect(playlist.items.map(item => item.title)).toEqual(["歌1", "歌2"]);
-      expect(detailMock).not.toHaveBeenCalled();
-    } finally {
-      restore();
-    }
-  });
-
-  test("网易云 tns 翻译名映射为 translatedTitle", async () => {
-    const restore = withElectronMock({
-      fetchNeteasePlaylist: vi.fn(async () => ({
-        code: 200,
-        playlist: {
-          id: 1,
-          name: "翻译名歌单",
-          trackIds: [{ id: 1 }],
-          tracks: [
-            {
-              id: 1,
-              name: "夜に駆ける",
-              tns: ["向夜晚奔去"],
-              alia: ["别名"],
-              dt: 261000,
-              ar: [{ name: "YOASOBI" }],
-            },
-          ],
-        },
-      })),
-    });
-
-    try {
-      const playlist = await fetchExternalPlaylist({ source: "netease", id: "1" });
-      expect(playlist.items[0]).toEqual({
-        title: "夜に駆ける",
-        translatedTitle: "向夜晚奔去",
-        artist: "YOASOBI",
-        duration: 261,
-        sourceId: "1",
-      });
-    } finally {
-      restore();
-    }
-  });
-
-  test("网易云批量 song/detail 的 transNames/alias 也能映射为 translatedTitle", async () => {
-    const restore = withElectronMock({
-      fetchNeteasePlaylist: vi.fn(async () => ({
-        code: 200,
-        playlist: {
-          id: 1,
-          name: "翻译名歌单",
-          trackIds: [{ id: 1 }],
-          tracks: [],
-        },
-      })),
-      fetchNeteaseSongsDetail: vi.fn(async () => ({
-        code: 200,
-        songs: [
-          {
-            id: 1,
-            name: "ヒバナ",
-            transNames: ["火花"],
-            alias: ["别名"],
-            duration: 204573,
-            artists: [{ name: "DECO*27" }],
-          },
+  const resolvePlaylist = (overrides: Partial<PlaylistOutPlaylistResult> = {}, platform = "qishui") => ({
+    success: true,
+    data: {
+      kind: "playlist" as const,
+      platform,
+      result: {
+        platform,
+        id: "123",
+        name: "汽水歌单",
+        creator: "某人",
+        coverUrl: "https://example.com/cover.jpg",
+        trackCount: 2,
+        tracks: [
+          { index: 1, title: "歌一", artist: "歌手一", id: "t1", durationMs: 185500 },
+          { index: 2, title: "歌二", artist: "歌手二", id: "t2", durationMs: 240000 },
         ],
-      })),
-    });
+        ...overrides,
+      },
+    },
+  });
 
+  test("所有外部歌单链接统一交给 PlaylistOut 解析并映射曲目", async () => {
+    const playlistOutMock = vi.fn(async () => resolvePlaylist());
+    const restore = withElectronMock({ fetchPlaylistOutPlaylist: playlistOutMock });
     try {
-      const playlist = await fetchExternalPlaylist({ source: "netease", id: "1" });
-      expect(playlist.items[0]).toEqual({
-        title: "ヒバナ",
-        translatedTitle: "火花",
-        artist: "DECO*27",
-        duration: 205,
-        sourceId: "1",
+      const playlist = await fetchExternalPlaylistFromLink("https://qishui.douyin.com/s/abc/");
+      expect(playlistOutMock).toHaveBeenCalledWith("https://qishui.douyin.com/s/abc/");
+      expect(playlist).toEqual({
+        source: "qishui",
+        id: "123",
+        title: "汽水歌单",
+        intro: "创建者：某人",
+        coverUrl: "https://example.com/cover.jpg",
+        itemCount: 2,
+        totalCount: 2,
+        previewOnly: false,
+        notice: undefined,
+        items: [
+          { title: "歌一", artist: "歌手一", duration: 186, sourceId: "t1" },
+          { title: "歌二", artist: "歌手二", duration: 240, sourceId: "t2" },
+        ],
       });
     } finally {
       restore();
     }
   });
-});
 
-describe("fetchExternalPlaylist - 酷狗收藏列表分享页", () => {
-  const withElectronMock = (mock: Record<string, unknown>) => {
-    const target = window as unknown as { electron: unknown };
-    const original = target.electron;
-    target.electron = mock;
-    return () => {
-      target.electron = original;
-    };
-  };
-
-  test("解析内嵌 window.$output：只取预览曲目并标记 previewOnly", async () => {
-    const html = `<!doctype html><html><body><script>window.$output = {"encode_gic":"gcid_3ztix2e6z2z0b7","info":{"listinfo":{"name":"喜欢的音乐","count":191,"intro":"","list_create_userid":1551563446,"global_collection_id":"collection_3_1551563446_2_0"},"songs":[{"name":"周林枫 - 镜中渊","timelen":180000},{"name":"LBI利比 - 小城夏天}带花括号","timelen":200500}]}};</script></body></html>`;
-    const restore = withElectronMock({
-      fetchKugouSongListPage: vi.fn(async () => html),
-    });
-
+  test("网易云 / QQ 音乐 / 酷狗链接不再走本地接口，直接请求 PlaylistOut", async () => {
+    const playlistOutMock = vi.fn(async () =>
+      resolvePlaylist(
+        {
+          tracks: [{ title: "直接解析", artist: "歌手", id: "3472139655", durationMs: 188823 }],
+        },
+        "netease",
+      ),
+    );
+    const restore = withElectronMock({ fetchPlaylistOutPlaylist: playlistOutMock });
     try {
-      const playlist = await fetchExternalPlaylist({ source: "kugou", id: "gcid_3ztix2e6z2z0b7" });
-      expect(playlist.title).toBe("喜欢的音乐");
-      expect(playlist.itemCount).toBe(2);
-      expect(playlist.totalCount).toBe(191);
+      const playlist = await fetchExternalPlaylistFromLink("https://music.163.com/#/playlist?id=3778678");
+      expect(playlistOutMock).toHaveBeenCalledWith("https://music.163.com/#/playlist?id=3778678");
+      expect(playlist.source).toBe("netease");
+      expect(playlist.items).toEqual([{ title: "直接解析", artist: "歌手", duration: 189, sourceId: "3472139655" }]);
+    } finally {
+      restore();
+    }
+  });
+
+  test("传入酷狗登录凭证时透传给 PlaylistOut", async () => {
+    const playlistOutMock = vi.fn(async () => resolvePlaylist({}, "kugou"));
+    const restore = withElectronMock({ fetchPlaylistOutPlaylist: playlistOutMock });
+    try {
+      await fetchExternalPlaylistFromLink("https://www.kugou.com/yy/special/single/2724766.html", {
+        token: "kugou-token",
+        userid: "123456",
+      });
+      expect(playlistOutMock).toHaveBeenCalledWith("https://www.kugou.com/yy/special/single/2724766.html", {
+        token: "kugou-token",
+        userid: "123456",
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  test("空输入不发请求", async () => {
+    const playlistOutMock = vi.fn();
+    const restore = withElectronMock({ fetchPlaylistOutPlaylist: playlistOutMock });
+    try {
+      await expect(fetchExternalPlaylistFromLink("   ")).rejects.toThrow("请输入歌单链接");
+      expect(playlistOutMock).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  test("PlaylistOut 预览模式标记 previewOnly 并透出 retrieval.message", async () => {
+    const restore = withElectronMock({
+      fetchPlaylistOutPlaylist: vi.fn(async () =>
+        resolvePlaylist(
+          {
+            platform: "kugou",
+            trackCount: 417,
+            tracks: [{ title: "预览曲", artist: "歌手", id: "hash1", durationMs: 100000 }],
+            retrieval: { mode: "preview", reason: "auth_required", message: "未登录仅能获取前 10 首预览" },
+          },
+          "kugou",
+        ),
+      ),
+    });
+    try {
+      const playlist = await fetchExternalPlaylistFromLink("分享歌单 https://www.kugou.com/songlist/gcid_abc/ 快来听");
+      expect(playlist.source).toBe("kugou");
       expect(playlist.previewOnly).toBe(true);
-      expect(playlist.items).toEqual([
-        { title: "镜中渊", artist: "周林枫", duration: 180 },
-        { title: "小城夏天}带花括号", artist: "LBI利比", duration: 201 },
-      ]);
+      expect(playlist.totalCount).toBe(417);
+      expect(playlist.notice).toBe("未登录仅能获取前 10 首预览");
     } finally {
       restore();
     }
   });
 
-  test("页面没有内嵌数据时返回空并抛出获取失败", async () => {
+  test("PlaylistOut 返回错误信封时转成中文错误提示", async () => {
     const restore = withElectronMock({
-      fetchKugouSongListPage: vi.fn(async () => "<html><body>no data</body></html>"),
-    });
-
-    try {
-      await expect(fetchExternalPlaylist({ source: "kugou", id: "gcid_bad" })).rejects.toThrow("未能获取酷狗歌单内容");
-    } finally {
-      restore();
-    }
-  });
-});
-
-describe("fetchExternalPlaylist - 网易云限流重试", () => {
-  const withElectronMock = (mock: Record<string, unknown>) => {
-    const target = window as unknown as { electron: unknown };
-    const original = target.electron;
-    target.electron = mock;
-    return () => {
-      target.electron = original;
-    };
-  };
-
-  test("批量详情遇到 406 操作频繁时等待重试并补齐缺失曲目", async () => {
-    vi.useFakeTimers();
-    const detailMock = vi
-      .fn()
-      .mockResolvedValueOnce({ code: 406, msg: "操作频繁，请稍候再试", songs: [] })
-      .mockResolvedValueOnce({
-        code: 200,
-        songs: [
-          { id: 2, name: "歌2", artists: [{ name: "乙" }] },
-          { id: 3, name: "歌3", artists: [{ name: "丙" }] },
-        ],
-      });
-    const restore = withElectronMock({
-      fetchNeteasePlaylist: vi.fn(async () => ({
-        code: 200,
-        playlist: {
-          id: 1,
-          name: "限流歌单",
-          trackIds: [{ id: 1 }, { id: 2 }, { id: 3 }],
-          tracks: [{ id: 1, name: "歌1" }],
-        },
+      fetchPlaylistOutPlaylist: vi.fn(async () => ({
+        success: false,
+        error: { code: "UNSUPPORTED_URL", message: "Unsupported URL" },
       })),
-      fetchNeteaseSongsDetail: detailMock,
     });
-
     try {
-      const promise = fetchExternalPlaylist({ source: "netease", id: "1" });
-      await vi.runAllTimersAsync();
-      const playlist = await promise;
-      expect(playlist.items.map(item => item.title)).toEqual(["歌1", "歌2", "歌3"]);
-      expect(playlist.itemCount).toBe(3);
-      expect(detailMock).toHaveBeenCalledTimes(2);
-    } finally {
-      restore();
-      vi.useRealTimers();
-    }
-  });
-});
-
-describe("fetchExternalPlaylist - QQ 音乐歌单", () => {
-  const withElectronMock = (mock: Record<string, unknown>) => {
-    const target = window as unknown as { electron: unknown };
-    const original = target.electron;
-    target.electron = mock;
-    return () => {
-      target.electron = original;
-    };
-  };
-
-  test("旧接口返回 privacy error 时用 musicu aiDissInfo 兜底并分页拉全", async () => {
-    const dissInfoMock = vi.fn(async (_id: string, begin: number) => {
-      if (begin === 0) {
-        return {
-          req_0: {
-            code: 0,
-            data: {
-              total_song_num: 1001,
-              hasmore: 1,
-              dirinfo: { title: "甜度爆表", desc: "简介", picurl: "https://img/cover.jpg" },
-              songlist: Array.from({ length: 1000 }, (_, index) => ({
-                name: `歌${index + 1}`,
-                singer: [{ name: "歌手" }],
-                interval: 100,
-              })),
-            },
-          },
-        };
-      }
-      return {
-        req_0: {
-          code: 0,
-          data: {
-            total_song_num: 1001,
-            hasmore: 0,
-            songlist: [
-              { name: "最后一首", subtitle: "最终译名", singer: [{ name: "甲" }, { name: "乙" }], interval: 200 },
-            ],
-          },
-        },
-      };
-    });
-    const restore = withElectronMock({
-      fetchQQMusicPlaylist: vi.fn(async () => ({ code: 0, subcode: 4000, msg: "check privacy error!" })),
-      fetchQQMusicDissInfo: dissInfoMock,
-    });
-
-    try {
-      const playlist = await fetchExternalPlaylist({ source: "qqmusic", id: "7707261125" });
-      expect(playlist.title).toBe("甜度爆表");
-      expect(playlist.intro).toBe("简介");
-      expect(playlist.coverUrl).toBe("https://img/cover.jpg");
-      expect(playlist.itemCount).toBe(1001);
-      expect(playlist.totalCount).toBe(1001);
-      expect(playlist.items[0]).toEqual({ title: "歌1", artist: "歌手", duration: 100 });
-      expect(playlist.items.at(-1)).toEqual({
-        title: "最后一首",
-        translatedTitle: "最终译名",
-        artist: "甲 / 乙",
-        duration: 200,
-      });
-      expect(dissInfoMock).toHaveBeenCalledTimes(2);
+      await expect(fetchExternalPlaylistFromLink("https://example.com/abc")).rejects.toThrow("无法识别该歌单链接");
     } finally {
       restore();
     }
   });
 
-  test("旧接口正常返回时直接使用，不请求 aiDissInfo", async () => {
-    const dissInfoMock = vi.fn();
+  test("PlaylistOut 返回用户歌单集合时提示暂不支持", async () => {
     const restore = withElectronMock({
-      fetchQQMusicPlaylist: vi.fn(async () => ({
-        code: 0,
-        cdlist: [
-          {
-            disstid: "8063700098",
-            dissname: "测试歌单",
-            songnum: 2,
-            songlist: [
-              { songname: "歌A", subtitle: "歌A译名", singer: [{ name: "甲" }], interval: 120 },
-              { songname: "歌B", singer: [{ name: "乙" }], interval: 180 },
-            ],
-          },
-        ],
+      fetchPlaylistOutPlaylist: vi.fn(async () => ({
+        success: true,
+        data: { kind: "user_playlists", platform: "netease", result: {} },
       })),
-      fetchQQMusicDissInfo: dissInfoMock,
     });
-
     try {
-      const playlist = await fetchExternalPlaylist({ source: "qqmusic", id: "8063700098" });
-      expect(playlist.title).toBe("测试歌单");
-      expect(playlist.items.map(item => item.title)).toEqual(["歌A", "歌B"]);
-      expect(playlist.items[0].translatedTitle).toBe("歌A译名");
-      expect(playlist.itemCount).toBe(2);
-      expect(dissInfoMock).not.toHaveBeenCalled();
-    } finally {
-      restore();
-    }
-  });
-
-  test("旧接口与 aiDissInfo 均无数据时抛出获取失败", async () => {
-    const restore = withElectronMock({
-      fetchQQMusicPlaylist: vi.fn(async () => ({ code: 0, subcode: 4000 })),
-      fetchQQMusicDissInfo: vi.fn(async () => ({ req_0: { code: 0, data: {} } })),
-    });
-
-    try {
-      await expect(fetchExternalPlaylist({ source: "qqmusic", id: "bad" })).rejects.toThrow("未能获取 QQ 音乐歌单内容");
+      await expect(fetchExternalPlaylistFromLink("https://example.com/user")).rejects.toThrow(
+        "暂不支持导入用户全部歌单",
+      );
     } finally {
       restore();
     }
   });
 });
 
-describe("fetchExternalPlaylist - 酷狗公开歌单翻页边界", () => {
+describe("酷狗扫码登录", () => {
   const withElectronMock = (mock: Record<string, unknown>) => {
     const target = window as unknown as { electron: unknown };
     const original = target.electron;
@@ -951,44 +659,38 @@ describe("fetchExternalPlaylist - 酷狗公开歌单翻页边界", () => {
     };
   };
 
-  test("pagesize=0 时按默认页大小计算页数且不会无限翻页", async () => {
-    const pageMock = vi.fn(async (_id: string, page: number) => ({
-      info: { specialname: "测试歌单" },
-      list: {
-        pagesize: 0,
-        list: {
-          total: 25,
-          info: page === 1 ? [{ filename: "甲 - 歌1", duration: 100 }] : [],
-        },
-      },
+  test("获取二维码并查询扫码状态", async () => {
+    const qrMock = vi.fn(async () => ({
+      success: true,
+      data: { qrcode: "qr-123", qrcodeImg: "data:image/png;base64,abc", loginUrl: "https://example.com" },
     }));
-    const restore = withElectronMock({ fetchKugouPlaylistPage: pageMock });
+    const checkMock = vi.fn(async () => ({
+      success: true,
+      data: { status: "success", token: "kugou-token", userid: "123456" },
+    }));
+    const restore = withElectronMock({ fetchKugouLoginQr: qrMock, checkKugouLoginQr: checkMock });
     try {
-      const playlist = await fetchExternalPlaylist({ source: "kugou", id: "123" });
-      expect(playlist.items).toHaveLength(1);
-      // 第 2 页返回空页后立即停止，不会按异常 pagesize 无限请求
-      expect(pageMock).toHaveBeenCalledTimes(2);
+      await expect(fetchKugouLoginQr()).resolves.toMatchObject({ qrcode: "qr-123" });
+      await expect(checkKugouLoginQr("qr-123")).resolves.toMatchObject({
+        status: "success",
+        token: "kugou-token",
+        userid: "123456",
+      });
+      expect(checkMock).toHaveBeenCalledWith("qr-123");
     } finally {
       restore();
     }
   });
 
-  test("后续页返回空列表时停止翻页", async () => {
-    const pageMock = vi.fn(async (_id: string, page: number) => ({
-      info: { specialname: "测试歌单" },
-      list: {
-        pagesize: 10,
-        list: {
-          total: 100,
-          info: page === 1 ? [{ filename: "甲 - 歌1", duration: 100 }] : [],
-        },
-      },
-    }));
-    const restore = withElectronMock({ fetchKugouPlaylistPage: pageMock });
+  test("二维码接口限流时转成中文提示", async () => {
+    const restore = withElectronMock({
+      fetchKugouLoginQr: vi.fn(async () => ({
+        success: false,
+        error: { code: "RATE_LIMITED", message: "Too many requests" },
+      })),
+    });
     try {
-      const playlist = await fetchExternalPlaylist({ source: "kugou", id: "123" });
-      expect(playlist.items).toHaveLength(1);
-      expect(pageMock).toHaveBeenCalledTimes(2);
+      await expect(fetchKugouLoginQr()).rejects.toThrow("请求过于频繁");
     } finally {
       restore();
     }

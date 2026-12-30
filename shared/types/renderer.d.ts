@@ -75,10 +75,6 @@ declare global {
     getAmllTtml: (params: { id: number }) => Promise<string | null>;
     /** 获取网易云歌曲详情（含专辑封面 URL） */
     getNeteaseSongDetail: (params: GetSongDetailByNeteaseParams) => Promise<GetSongDetailByNeteaseResponse>;
-    /** 拉取网易云歌单详情（超长歌单 tracks 可能只给部分，需配合 fetchNeteaseSongsDetail 补齐） */
-    fetchNeteasePlaylist: (id: string) => Promise<NeteasePlaylistDetailResponse>;
-    /** 按歌曲 ID 批量拉取网易云歌曲详情（补齐超长歌单曲目） */
-    fetchNeteaseSongsDetail: (ids: number[]) => Promise<NeteaseSongsDetailResponse>;
     /** 搜索 QQ 音乐歌曲 */
     searchQQMusicSongs: (params: SearchSongByQQMusicParams) => Promise<SearchSongByQQMusicResponse>;
     /** 获取 QQ 音乐歌词 */
@@ -87,16 +83,12 @@ declare global {
     searchKugouSongs: (params: SearchSongByKugouParams) => Promise<SearchSongByKugouResponse>;
     /** 获取酷狗歌词 */
     getKugouLyrics: (params: GetLyricsByKugouParams) => Promise<GetLyricsByKugouResponse>;
-    /** 拉取 QQ 音乐歌单详情 */
-    fetchQQMusicPlaylist: (id: string) => Promise<QQMusicPlaylistResponse>;
-    /** 拉取 QQ 音乐歌单详情（musicu aiDissInfo，分页，用于旧接口 privacy error 兜底） */
-    fetchQQMusicDissInfo: (disstid: string, songBegin: number, songNum: number) => Promise<QQMusicDissInfoResponse>;
-    /** 拉取酷狗歌单某一页曲目 */
-    fetchKugouPlaylistPage: (id: string, page: number) => Promise<KugouPlaylistResponse>;
-    /** 拉取酷狗收藏列表分享页 HTML（内嵌 window.$output 数据，仅含前 10 首预览） */
-    fetchKugouSongListPage: (gcid: string) => Promise<string>;
     /** 调用 PlaylistOut Public API 解析歌单链接、短链或分享文本（支持更多平台与分享文本） */
-    fetchPlaylistOutPlaylist: (input: string) => Promise<PlaylistOutResolveResponse>;
+    fetchPlaylistOutPlaylist: (input: string, auth?: PlaylistOutKugouAuth) => Promise<PlaylistOutResolveResponse>;
+    /** 获取酷狗扫码登录二维码 */
+    fetchKugouLoginQr: () => Promise<KugouLoginQrResponse>;
+    /** 查询酷狗扫码登录状态 */
+    checkKugouLoginQr: (qrcode: string) => Promise<KugouLoginCheckResponse>;
     /** 为日文歌词添加假名注音（返回带 ruby 标记的 HTML 片段） */
     addFurigana: (text: string) => Promise<string>;
     /** 准备假名注音词典模块（缺失时后台下载） */
