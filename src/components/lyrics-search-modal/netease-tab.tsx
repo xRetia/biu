@@ -3,7 +3,7 @@ import { useCallback, useState } from "react";
 import { Spinner, Table, TableBody, TableCell, TableColumn, TableHeader, TableRow, addToast } from "@heroui/react";
 
 import { formatDuration } from "@/common/utils/time";
-import { resolveNeteaseLyricsResponse } from "@/components/lyrics/get-lyrics";
+import { hasWordTiming, parseLrcToLines, resolveNeteaseLyricsResponse } from "@/components/lyrics/get-lyrics";
 
 import LyricsPreviewModal from "./lyrics-preview-modal";
 
@@ -20,6 +20,7 @@ const NeteaseTab = ({ songs, loading, onAdoptLyrics }: NeteaseTabProps) => {
   const [lyricsTitle, setLyricsTitle] = useState<string>("");
   const [lyrics, setLyrics] = useState<string>("");
   const [tlyrics, setTlyrics] = useState<string>("");
+  const [wordTimed, setWordTimed] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
 
   const renderDuration = (value?: number) => {
@@ -44,6 +45,7 @@ const NeteaseTab = ({ songs, loading, onAdoptLyrics }: NeteaseTabProps) => {
     }
     setLyrics("");
     setTlyrics("");
+    setWordTimed(false);
     setLyricsTitle("");
     setIsPreviewOpen(true);
     setPreviewLoading(true);
@@ -63,6 +65,7 @@ const NeteaseTab = ({ songs, loading, onAdoptLyrics }: NeteaseTabProps) => {
       setLyricsTitle(`${song.name || "未知歌曲"}-${renderArtists(song.artists)}`);
       setLyrics(text);
       setTlyrics(translation);
+      setWordTimed(hasWordTiming(parseLrcToLines(text)));
     } catch {
       addToast({ title: "获取歌词失败", color: "danger" });
       setIsPreviewOpen(false);
@@ -115,6 +118,7 @@ const NeteaseTab = ({ songs, loading, onAdoptLyrics }: NeteaseTabProps) => {
         title={lyricsTitle}
         lyrics={lyrics}
         tlyrics={tlyrics}
+        wordTimed={wordTimed}
         loading={previewLoading}
         onAdopt={handleAdopt}
       />

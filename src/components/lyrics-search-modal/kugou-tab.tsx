@@ -3,6 +3,12 @@ import { useCallback, useState } from "react";
 import { Spinner, Table, TableBody, TableCell, TableColumn, TableHeader, TableRow, addToast } from "@heroui/react";
 
 import { formatDuration } from "@/common/utils/time";
+import {
+  hasWordTiming,
+  isKugouKrcEnabled,
+  parseLrcToLines,
+  resolveKugouLyricsResponse,
+} from "@/components/lyrics/get-lyrics";
 
 import type { AdoptLyricsHandler } from "./netease-tab";
 
@@ -18,6 +24,8 @@ const KugouTab = ({ songs, loading, onAdoptLyrics }: KugouTabProps) => {
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [lyricsTitle, setLyricsTitle] = useState<string>("");
   const [lyrics, setLyrics] = useState<string>("");
+  const [tlyrics, setTlyrics] = useState<string>("");
+  const [wordTimed, setWordTimed] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
 
   const renderDuration = (duration?: number) => {
@@ -35,6 +43,8 @@ const KugouTab = ({ songs, loading, onAdoptLyrics }: KugouTabProps) => {
 
     const keyword = song.SongName?.trim() || song.FileName?.trim() || "";
     setLyrics("");
+    setTlyrics("");
+    setWordTimed(false);
     setLyricsTitle("");
     setIsPreviewOpen(true);
     setPreviewLoading(true);
@@ -44,8 +54,10 @@ const KugouTab = ({ songs, loading, onAdoptLyrics }: KugouTabProps) => {
         duration: song.Duration,
         hash: song.FileHash,
         keyword,
+        ...(isKugouKrcEnabled() ? { allowKrc: true } : {}),
       });
-      const text = res?.lyric?.trim() || "";
+      const resolved = resolveKugouLyricsResponse(res);
+      const text = resolved?.lyrics.trim() || "";
 
       if (!text) {
         addToast({ title: "未找到歌词内容", color: "warning" });
@@ -55,6 +67,8 @@ const KugouTab = ({ songs, loading, onAdoptLyrics }: KugouTabProps) => {
 
       setLyricsTitle(`${getSongName(song)}-${song.SingerName || "未知歌手"}`);
       setLyrics(text);
+      setTlyrics(resolved?.tLyrics.trim() || "");
+      setWordTimed(hasWordTiming(parseLrcToLines(text)));
     } catch {
       addToast({ title: "获取歌词失败", color: "danger" });
       setIsPreviewOpen(false);
@@ -110,6 +124,8 @@ const KugouTab = ({ songs, loading, onAdoptLyrics }: KugouTabProps) => {
         onOpenChange={setIsPreviewOpen}
         title={lyricsTitle}
         lyrics={lyrics}
+        tlyrics={tlyrics}
+        wordTimed={wordTimed}
         loading={previewLoading}
         onAdopt={handleAdopt}
       />

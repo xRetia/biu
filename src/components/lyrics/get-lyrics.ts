@@ -37,6 +37,10 @@ const lyricKeyCharPattern = /[\p{L}\p{N}]/u;
 /** 酷狗 KRC（客户端未公开接口 + 逆向格式）逐字歌词开关，由设置项驱动，默认关闭 */
 let kugouKrcEnabled = false;
 
+export function isKugouKrcEnabled() {
+  return kugouKrcEnabled;
+}
+
 export function setKugouKrcEnabled(enabled: boolean) {
   kugouKrcEnabled = enabled;
 }
@@ -890,6 +894,16 @@ function kugouWordLyrics(res?: GetLyricsByKugouResponse): ResolvedLyricText | nu
     lyrics: serializeLrcToText(parsed.lines),
     tLyrics: parsed.tLines.length ? serializeLrcToText(parsed.tLines) : "",
   };
+}
+
+/** 酷狗歌词响应转内部文本：有 KRC 时优先逐字歌词，否则普通 LRC（供手动搜索预览复用） */
+export function resolveKugouLyricsResponse(res?: GetLyricsByKugouResponse): ResolvedLyricText | null {
+  const worded = kugouWordLyrics(res);
+  if (worded) return worded;
+
+  const lyrics = res?.lyric?.trim() || "";
+
+  return lyrics ? { lyrics, tLyrics: "" } : null;
 }
 
 /** 逐字歌词升级时单次请求超时：找不到就保持原歌词，不拖慢显示 */

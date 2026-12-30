@@ -11,6 +11,8 @@ interface LyricsPreviewModalProps {
   title?: string;
   lyrics: string;
   tlyrics?: string;
+  /** 预览的歌词带逐字时间时在标题后显示「逐字」标签 */
+  wordTimed?: boolean;
   onAdopt: (lyricsText: string, tLyricsText?: string) => void;
   loading?: boolean;
 }
@@ -21,6 +23,7 @@ const LyricsPreviewModal = ({
   title,
   lyrics,
   tlyrics,
+  wordTimed,
   onAdopt,
   loading,
 }: LyricsPreviewModalProps) => {
@@ -37,7 +40,16 @@ const LyricsPreviewModal = ({
   return (
     <Modal disableAnimation isOpen={isOpen} radius="md" onOpenChange={onOpenChange} placement="center" size="xl">
       <ModalContent>
-        <ModalHeader>{title || "歌词预览"}</ModalHeader>
+        <ModalHeader>
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 break-words">{title || "歌词预览"}</span>
+            {wordTimed ? (
+              <span className="bg-primary/15 text-primary shrink-0 rounded-full px-2 py-0.5 text-xs font-medium">
+                逐字
+              </span>
+            ) : null}
+          </div>
+        </ModalHeader>
         <ModalBody className="px-0">
           <Tabs
             selectedKey={activeTab}
