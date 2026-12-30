@@ -7,6 +7,7 @@ import {
   parseLrcToLines,
   serializeLrcToText,
   upgradeCachedLyricsToWords,
+  wordUpgradeSourceKey,
 } from "./get-lyrics";
 
 /** 本地歌曲的歌词缓存 key：复用 MusicLyrics 缓存结构，id 是本地路径的稳定 md5 */
@@ -87,7 +88,11 @@ export async function resolveLocalLyrics(
     let lyrics = parseLrcToLines(cached.lyrics);
     if (lyrics.length) {
       let tLyrics = parseLrcToLines(cached.tLyrics);
-      if (!hasWordTiming(lyrics) && cached.externalSource !== "user" && !cached.wordsChecked) {
+      if (
+        !hasWordTiming(lyrics) &&
+        cached.externalSource !== "user" &&
+        !(cached.wordsChecked && cached.wordsCheckedWith === wordUpgradeSourceKey())
+      ) {
         try {
           const upgraded = await upgradeCachedLyricsToWords(lyrics, tLyrics, {
             artist: query.artist,
@@ -105,12 +110,15 @@ export async function resolveLocalLyrics(
                     lyrics: serializeLrcToText(lyrics),
                     tLyrics: serializeLrcToText(tLyrics),
                     wordsChecked: true,
+                    wordsCheckedWith: wordUpgradeSourceKey(),
                   },
             );
             broadcastLyricsCacheRefresh(undefined, key);
           } else {
             await updateLyricsCacheByKey(key, previous =>
-              previous?.externalSource === "user" ? previous : { ...previous, wordsChecked: true },
+              previous?.externalSource === "user"
+                ? previous
+                : { ...previous, wordsChecked: true, wordsCheckedWith: wordUpgradeSourceKey() },
             );
           }
         } catch {

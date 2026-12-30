@@ -41,6 +41,11 @@ export function isKugouKrcEnabled() {
   return kugouKrcEnabled;
 }
 
+/** 当前逐字升级覆盖的来源集；用于判断旧缓存是否需要在设置变化后重试 */
+export function wordUpgradeSourceKey() {
+  return kugouKrcEnabled ? "netease+amll+kugou" : "netease+amll";
+}
+
 export function setKugouKrcEnabled(enabled: boolean) {
   kugouKrcEnabled = enabled;
 }
@@ -1353,7 +1358,7 @@ async function cacheLyrics(
         tLyrics: tLyrics.trim() ? tLyrics : sameLyricIdentity ? (previous?.tLyrics ?? "") : "",
         externalSource: source,
         externalBindingKey,
-        ...(wordsChecked ? { wordsChecked: true } : {}),
+        ...(wordsChecked ? { wordsChecked: true, wordsCheckedWith: wordUpgradeSourceKey() } : {}),
       };
     });
   } catch {
@@ -1378,13 +1383,18 @@ async function finalizeLyrics(
   let lyricsText = picked.lyrics.lyrics;
   let tLyrics = parseLrcToLines(picked.lyrics.tLyrics);
 
-  // 酷狗 / QQ 等行级歌词：再试着用网易 YRC / AMLL（以及开启时的酷狗 KRC）升级成逐字歌词
-  if (options.translate !== false && picked.candidate.source !== "netease" && !hasWordTiming(lyrics)) {
-    const more = await findWordLyricsUpgrade(lyrics, tLyrics, {
+  // 行级歌词：非网易候选先试网易 YRC / AMLL；网易候选自身已在 resolveCandidateLyrics 试过 YRC/AMLL，
+  // 这里直接补酷狗 KRC（开启时），避免网易有 LRC 但没有 YRC 的歌漏掉酷狗逐字来源。
+  if (options.translate !== false && !hasWordTiming(lyrics)) {
+    const optionsForUpgrade = {
       artist: picked.candidate.artists[0],
       duration: picked.candidate.duration,
       title: picked.candidate.name,
-    });
+    };
+    const more =
+      picked.candidate.source === "netease"
+        ? await findKugouWordLyrics(lyrics, tLyrics, optionsForUpgrade)
+        : await findWordLyricsUpgrade(lyrics, tLyrics, optionsForUpgrade);
     if (more) {
       lyrics = more.lyrics;
       lyricsText = serializeLrcToText(more.lyrics);

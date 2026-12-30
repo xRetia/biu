@@ -373,6 +373,35 @@ describe("网易云 YRC 逐字歌词接入", () => {
     ]);
   });
 
+  test("网易候选没有 YRC/AMLL 时，开启酷狗 KRC 仍能升级", async () => {
+    setKugouKrcEnabled(true);
+    electronMock.searchNeteaseSongs.mockResolvedValue({
+      result: {
+        songs: [{ artists: [{ name: "歌手甲" }], duration: 300_000, id: 1, name: "测试歌" }],
+      },
+    });
+    electronMock.getNeteaseLyrics.mockResolvedValue({ lrc: { lyric: "[00:01.00]第一句\n[00:05.00]第二句" } });
+    electronMock.getKugouLyrics.mockResolvedValue({
+      krc: [
+        "[1500,1000]<0,300,0>第<300,300,0>一<600,400,0>句",
+        "[5500,1000]<0,300,0>第<300,300,0>二<600,400,0>句",
+      ].join("\n"),
+    });
+
+    const result = await getLyricsAuto({
+      artist: "歌手甲",
+      bvid: "BV1",
+      cid: "1",
+      duration: 300,
+      keyword: "测试歌",
+      params: { cid: 1 },
+    });
+    setKugouKrcEnabled(false);
+
+    expect(result?.lyrics[0]).toMatchObject({ time: 1500, text: "第一句" });
+    expect(result?.lyrics[0].words?.length).toBeGreaterThan(0);
+  });
+
   test("酷狗 KRC 仅在设置开启时用于逐字升级", async () => {
     electronMock.searchNeteaseSongs.mockResolvedValue({ result: { songs: [] } });
     electronMock.getKugouLyrics.mockResolvedValue({

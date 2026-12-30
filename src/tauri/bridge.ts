@@ -194,6 +194,47 @@ const QQ_MUSIC_HEADERS = {
   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
 };
 
+interface QQMusicSmartboxResponse {
+  data?: {
+    song?: {
+      count?: number;
+      itemlist?: Array<{ id?: string; mid?: string; name?: string; singer?: string }>;
+    };
+  };
+}
+
+/** QQ 音乐搜索：client_search_cp 偶发 500 时用 smartbox 联想搜索兜底（至少能拿到可拉歌词的 mid） */
+async function searchQQMusicBySmartbox(keyword: string): Promise<SearchSongByQQMusicResponse> {
+  try {
+    const res = await httpJson<QQMusicSmartboxResponse>(
+      `https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg${buildQuery({
+        key: keyword,
+        format: "json",
+        inCharset: "utf-8",
+        outCharset: "utf-8",
+      })}`,
+      { headers: QQ_MUSIC_HEADERS },
+    );
+    const items = res?.data?.song?.itemlist ?? [];
+    return {
+      data: {
+        song: {
+          list: items.map(item => ({
+            id: item.id ? Number(item.id) : undefined,
+            mid: item.mid,
+            name: item.name,
+            singer: item.singer ? [{ name: item.singer }] : [],
+            title: item.name,
+          })),
+          totalnum: res?.data?.song?.count,
+        },
+      },
+    };
+  } catch {
+    return { data: { song: { list: [] } } };
+  }
+}
+
 const KUGOU_HEADERS = {
   Referer: "https://www.kugou.com/",
   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
@@ -293,6 +334,8 @@ const tauriElectron = {
   getAppVersion: () => invoke<string>("app_version"),
   isDev: () => invoke<boolean>("is_dev"),
   getFonts: () => invoke<IFontInfo[]>("get_fonts"),
+  getAppCacheInfo: () => invoke<AppCacheInfo>("cache_info"),
+  clearAppCache: () => invoke<AppCacheInfo>("cache_clear"),
 
   getCookie: (key: string) => invoke<string | null>("cookie_get", { name: key }).then(value => value ?? undefined),
   setCookie: (name: string, value: string, expirationDate?: number) =>
@@ -464,18 +507,25 @@ const tauriElectron = {
       `https://music.163.com/api/song/detail${buildQuery({ ...params, ids: `[${params.id}]` })}`,
       { headers: NETEASE_HEADERS },
     ),
-  searchQQMusicSongs: (params: SearchSongByQQMusicParams) =>
-    httpJson<SearchSongByQQMusicResponse>(
-      `https://c.y.qq.com/soso/fcgi-bin/client_search_cp${buildQuery({
-        w: params.keyword,
-        format: "json",
-        p: params.page ?? 1,
-        n: params.limit ?? 20,
-        cr: 1,
-        new_json: 1,
-      })}`,
-      { headers: QQ_MUSIC_HEADERS },
-    ),
+  searchQQMusicSongs: async (params: SearchSongByQQMusicParams): Promise<SearchSongByQQMusicResponse> => {
+    try {
+      const res = await httpJson<SearchSongByQQMusicResponse>(
+        `https://c.y.qq.com/soso/fcgi-bin/client_search_cp${buildQuery({
+          w: params.keyword,
+          format: "json",
+          p: params.page ?? 1,
+          n: params.limit ?? 20,
+          cr: 1,
+          new_json: 1,
+        })}`,
+        { headers: QQ_MUSIC_HEADERS },
+      );
+      if (res?.data?.song?.list?.length) return res;
+    } catch {
+      // client_search_cp 被风控/500 时走 smartbox 兜底
+    }
+    return searchQQMusicBySmartbox(params.keyword);
+  },
   getQQMusicLyrics: (params: GetLyricsByQQMusicParams) =>
     httpJson<GetLyricsByQQMusicResponse>(
       `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg${buildQuery({

@@ -242,4 +242,6 @@ interface MusicLyrics {
   externalBindingKey?: string;
   /** 是否已尝试为行级歌词后台升级逐字歌词（避免每次播放重复请求） */
   wordsChecked?: boolean;
+  /** 上次升级尝试覆盖的来源集（设置变化后可重新尝试新增来源） */
+  wordsCheckedWith?: string;
 }

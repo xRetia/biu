@@ -30,6 +30,7 @@ import {
   serializeLrcToText,
   setKugouKrcEnabled,
   upgradeCachedLyricsToWords,
+  wordUpgradeSourceKey,
 } from "./get-lyrics";
 import { isJapaneseLyrics } from "./kana";
 import { fileUrlToPath, resolveLocalLyrics, songLyricsCacheKey } from "./local-lyrics";
@@ -297,7 +298,7 @@ const Lyrics = ({
       if (
         !cacheKey ||
         cached.externalSource === "user" ||
-        cached.wordsChecked ||
+        (cached.wordsChecked && cached.wordsCheckedWith === wordUpgradeSourceKey()) ||
         hasWordTiming(lines) ||
         wordUpgradeRef.current.has(cacheKey)
       ) {
@@ -320,6 +321,7 @@ const Lyrics = ({
                     lyrics: serializeLrcToText(upgraded.lyrics),
                     tLyrics: serializeLrcToText(upgraded.tLyrics),
                     wordsChecked: true,
+                    wordsCheckedWith: wordUpgradeSourceKey(),
                   },
             );
             broadcastLyricsCacheRefresh(item.bvid, item.source === "local" ? cacheKey : undefined);
@@ -329,7 +331,9 @@ const Lyrics = ({
             }
           } else {
             await updateLyricsCacheByKey(cacheKey, previous =>
-              previous?.externalSource === "user" ? previous : { ...previous, wordsChecked: true },
+              previous?.externalSource === "user"
+                ? previous
+                : { ...previous, wordsChecked: true, wordsCheckedWith: wordUpgradeSourceKey() },
             );
           }
         } catch {
