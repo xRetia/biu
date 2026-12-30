@@ -16,6 +16,8 @@ import Logo from "./logo";
 const COLLAPSED_WIDTH = 72;
 const MIN_WIDTH = 160;
 const MAX_WIDTH = 480;
+/** 侧栏右缘拖拽热区宽度（px）；滚动容器右侧预留同宽边距，避免滚动条与拖拽热区重叠 */
+const RESIZER_WIDTH = 8;
 
 const SideNav = () => {
   const sideMenuCollapsed = useSettings(state => state.sideMenuCollapsed);
@@ -163,11 +165,12 @@ const SideNav = () => {
         <Logo isCollapsed={isCollapsedVisual} />
         <ScrollContainer
           className={clx("min-h-0 flex-1 pb-2", {
-            "px-4": !isCollapsedVisual,
-            "px-2": isCollapsedVisual,
+            "pr-2 pl-4": !isCollapsedVisual,
+            "pr-0 pl-2": isCollapsedVisual,
             "overflow-hidden": isDragging,
             "side-collapsed-center": isCollapsedVisual && sideMenuCollapsedCenter,
           })}
+          style={{ marginRight: RESIZER_WIDTH }}
         >
           <DefaultMenus isCollapsed={isCollapsedVisual} onOpenAddFavorite={handleOpenAddFavorite} />
           <div className={isCollapsedVisual ? "mt-4" : ""} />
@@ -189,7 +192,8 @@ const SideNav = () => {
           {isCollapsedVisual ? <RiArrowRightDoubleLine size={16} /> : <RiArrowLeftDoubleLine size={16} />}
         </Button>
         <div
-          className="hover:bg-foreground/10 absolute top-0 right-0 h-full w-2 cursor-col-resize bg-transparent"
+          className="hover:bg-foreground/10 absolute top-0 right-0 h-full cursor-col-resize bg-transparent"
+          style={{ width: RESIZER_WIDTH }}
           onMouseDown={onStartResize}
         />
       </div>
