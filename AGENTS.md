@@ -147,6 +147,7 @@ pnpm knip             # 检查未使用的代码
 
 - **歌词组件**: `src/components/lyrics/index.tsx`（核心）+ 子组件（字号控制、偏移控制等）
 - **歌词获取**: `src/components/lyrics/get-lyrics.ts` 自动搜索 + 缓存
+- **逐字歌词**: `src/common/utils/lyric-words.ts` 解析网易云 YRC（明文）与酷狗 KRC（逆向，默认开启、不提供界面开关）；`src/common/utils/ttml.ts` 解析 AMLL TTML（公开数据）；`get-lyrics.ts` 负责增强 LRC（`<mm:ss.mmm>` 词时间）的解析/序列化、翻译对齐，以及行级歌词（含 B 站字幕 / 旧缓存）按歌名用网易 YRC、AMLL、可选酷狗 KRC 升级逐字；主歌词页按 `line.words` 逐字扫光（rAF 直接改 span opacity），无逐字时间时退回整行高亮。酷狗 KRC 设置项 `kugouKrcLyrics` 默认开启（不提供界面开关）；QQ 音乐 QRC 仍不使用
 - **假名注音**: 通过 IPC 调用 Rust 后端 lindera 引擎（`src-tauri/src/services/furigana.rs`，词典首次使用时下载）
 - **日语检测**: 歌词假名占比 < 15% 时判定为非日语，禁用假名注音开关
 - **翻译**: 独立开关，支持字号调节和时间偏移

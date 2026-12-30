@@ -87,6 +87,7 @@ export const useSettings = create<AppSettings & SettingsActions>()(
           localMusicDirs: state.localMusicDirs,
           showLyricsTranslation: state.showLyricsTranslation,
           showLyricsFurigana: state.showLyricsFurigana,
+          kugouKrcLyrics: state.kugouKrcLyrics,
           playbarCollapsed: state.playbarCollapsed,
           sideMenuCollapsedCenter: state.sideMenuCollapsedCenter,
           marqueeEnabled: state.marqueeEnabled,

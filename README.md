@@ -197,6 +197,8 @@
 
 ## 🙏 鸣谢
 - 特别感谢 [SocialSisterYi/bilibili-API-collect](https://github.com/SocialSisterYi/bilibili-API-collect) 对哔哩哔哩 API 的长期收集与整理，为本项目相关接口的使用提供了重要参考。
+- 特别感谢 [nya-owo/cloudy](https://github.com/nya-owo/cloudy) 提供的灵感支持，本项目的逐字歌词等功能参考了它的实现思路。
+- 感谢上游项目 [wood3n/biu](https://github.com/wood3n/biu)，本项目在其基础上继续开发。
 - 在引用与使用相关资料时，我们遵循其许可条款（`CC-BY-NC 4.0`），仅用于学习与研究，不涉及任何商业用途。
 
 ## 📦 第三方组件与许可

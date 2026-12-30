@@ -1,5 +1,5 @@
 /** 免责声明与使用条款版本：条款内容有实质变更时递增，已同意旧版本的用户需重新确认 */
-export const TERMS_VERSION = 2;
+export const TERMS_VERSION = 3;
 
 export const defaultAppSettings: AppSettings = {
   autoStart: false,
@@ -34,6 +34,7 @@ export const defaultAppSettings: AppSettings = {
   localMusicDirs: [],
   showLyricsTranslation: true,
   showLyricsFurigana: false,
+  kugouKrcLyrics: true,
   playbarCollapsed: false,
   sideMenuCollapsedCenter: true,
   marqueeEnabled: false,

@@ -71,6 +71,8 @@ declare global {
     searchNeteaseSongs: (params: SearchSongByNeteaseParams) => Promise<SearchSongByNeteaseResponse>;
     /** 获取网易云歌词 */
     getNeteaseLyrics: (params: GetLyricsByNeteaseParams) => Promise<GetLyricsByNeteaseResponse>;
+    /** 按网易云歌曲 ID 拉取 AMLL TTML 逐字歌词（公开数据，无则返回 null） */
+    getAmllTtml: (params: { id: number }) => Promise<string | null>;
     /** 获取网易云歌曲详情（含专辑封面 URL） */
     getNeteaseSongDetail: (params: GetSongDetailByNeteaseParams) => Promise<GetSongDetailByNeteaseResponse>;
     /** 拉取网易云歌单详情（超长歌单 tracks 可能只给部分，需配合 fetchNeteaseSongsDetail 补齐） */
@@ -93,6 +95,8 @@ declare global {
     fetchKugouPlaylistPage: (id: string, page: number) => Promise<KugouPlaylistResponse>;
     /** 拉取酷狗收藏列表分享页 HTML（内嵌 window.$output 数据，仅含前 10 首预览） */
     fetchKugouSongListPage: (gcid: string) => Promise<string>;
+    /** 调用 PlaylistOut Public API 解析歌单链接、短链或分享文本（支持更多平台与分享文本） */
+    fetchPlaylistOutPlaylist: (input: string) => Promise<PlaylistOutResolveResponse>;
     /** 为日文歌词添加假名注音（返回带 ruby 标记的 HTML 片段） */
     addFurigana: (text: string) => Promise<string>;
     /** 准备假名注音词典模块（缺失时后台下载） */

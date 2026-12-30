@@ -9,10 +9,10 @@ import type { WebPlayerParams } from "@/service/web-player";
 
 import { postDesktopLyricsOffset } from "@/common/utils/desktop-lyrics";
 import { canReuseCachedLyrics, getLyricBindingKey } from "@/common/utils/lyrics-binding";
-import { readLyricsCacheEntry, updateLyricsCacheByKey } from "@/common/utils/lyrics-cache";
+import { broadcastLyricsCacheRefresh, readLyricsCacheEntry, updateLyricsCacheByKey } from "@/common/utils/lyrics-cache";
 import { postLyricsOffset } from "@/common/utils/mini-player";
 import { useExternalPlaylistImportStore } from "@/store/external-playlist-import";
-import { usePlayList } from "@/store/play-list";
+import { audio, usePlayList } from "@/store/play-list";
 import { usePlayProgress } from "@/store/play-progress";
 import { useSettings } from "@/store/settings";
 import { warmupTranslationToken } from "@/tauri/translate";
@@ -21,16 +21,20 @@ import { StoreNameMap } from "@shared/store";
 import IconButton from "../icon-button";
 import LyricsSearchModal from "../lyrics-search-modal";
 import FontSizeControl from "./font-size-control";
-import { ensureLyricsTranslation, getExternalPlaylistBoundLyrics, getLyricsAuto } from "./get-lyrics";
+import {
+  ensureLyricsTranslation,
+  getExternalPlaylistBoundLyrics,
+  getLyricsAuto,
+  hasWordTiming,
+  parseLrcToLines,
+  serializeLrcToText,
+  setKugouKrcEnabled,
+  upgradeCachedLyricsToWords,
+} from "./get-lyrics";
 import { isJapaneseLyrics } from "./kana";
 import { fileUrlToPath, resolveLocalLyrics, songLyricsCacheKey } from "./local-lyrics";
 import OffsetControl from "./offset-control";
 import UtilityControls from "./utility-controls";
-
-type LyricLine = {
-  time: number; // milliseconds
-  text: string;
-};
 
 type PlayItem = ReturnType<ReturnType<typeof usePlayList.getState>["getPlayItem"]>;
 
@@ -44,10 +48,64 @@ const hasLyricsCacheTarget = (playItem: PlayItem) => {
 
 const activeTextBase = "text-white drop-shadow-[0_4px_24px_rgba(0,0,0,0.35)]";
 
-const timeTagPattern = /\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
-
 const DEFAULT_FONT_SIZE = 20;
 const DEFAULT_OFFSET = 0;
+
+/** 逐字扫光：未唱到的字的不透明度，唱到时从它过渡到 1 */
+const SWEEP_DIM_OPACITY = 0.4;
+const SWEEP_CJK_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+interface SweepUnit {
+  text: string;
+  start: number;
+  end: number;
+}
+
+/** 逐字扫光的渲染单元：CJK 按单字切，拉丁词保持整体，避免行内把单词拆开 */
+function splitSweepUnits(text: string) {
+  const chars = Array.from(text);
+  if (!chars.some(char => SWEEP_CJK_PATTERN.test(char))) return [text];
+  return chars;
+}
+
+/**
+ * 把一行歌词的词时间摊平成渲染单元的起止时间：
+ * 每个词的时长按字数分给它的单元；词与词重叠时截断到下一个词的开始，
+ * 只有这样唱到的位置才只会向前走，不会因为某个词的结束时间异常而倒退或提前亮。
+ */
+function buildSweepUnits(words: LyricWord[]): SweepUnit[] {
+  const units: SweepUnit[] = [];
+
+  words.forEach((word, wordIndex) => {
+    const nextStart = wordIndex + 1 < words.length ? words[wordIndex + 1].start : Number.POSITIVE_INFINITY;
+    let end = word.end > word.start ? word.end : nextStart;
+    if (Number.isFinite(nextStart)) end = Math.min(end, nextStart);
+    if (!Number.isFinite(end) || end <= word.start) {
+      end = word.start + Math.max(120, 60 * Array.from(word.text).length);
+    }
+
+    const parts = splitSweepUnits(word.text);
+    const weights = parts.map(part => Math.max(Array.from(part).length, 1));
+    const totalWeight = weights.reduce((sum, weight) => sum + weight, 0) || 1;
+    const span = Math.max(end - word.start, 1);
+    let cursor = word.start;
+
+    parts.forEach((part, partIndex) => {
+      const duration = span * (weights[partIndex] / totalWeight);
+      units.push({ text: part, start: cursor, end: cursor + duration });
+      cursor += duration;
+    });
+  });
+
+  // 行首/行尾空白去掉，与 line.text 的 trim 保持一致
+  if (units.length) {
+    units[0] = { ...units[0], text: units[0].text.trimStart() };
+    const last = units[units.length - 1];
+    units[units.length - 1] = { ...last, text: last.text.trimEnd() };
+  }
+
+  return units.filter(unit => unit.text.length > 0);
+}
 
 /** 检测字符是否为假名（平假名 / 片假名 / 半角片假名） */
 const Lyrics = ({
@@ -94,7 +152,12 @@ const Lyrics = ({
   const [fontSize, setFontSize] = useState<number>(DEFAULT_FONT_SIZE);
   const showTranslation = useSettings(s => s.showLyricsTranslation);
   const showFurigana = useSettings(s => s.showLyricsFurigana);
+  const kugouKrcLyrics = useSettings(s => s.kugouKrcLyrics);
   const updateSettings = useSettings(s => s.update);
+
+  useEffect(() => {
+    setKugouKrcEnabled(kugouKrcLyrics);
+  }, [kugouKrcLyrics]);
   const [isLoading, setIsLoading] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [isFontSizeOpen, setIsFontSizeOpen] = useState(false);
@@ -115,6 +178,8 @@ const Lyrics = ({
   const cancelLyricsLoad = useRef<(() => void) | null>(null);
   const lyricsRef = useRef<LyricLine[]>([]);
   const lyricsAttemptRef = useRef<{ key: string; completed: boolean; inBackground: boolean } | null>(null);
+  /** 本次会话已尝试过后台升级逐字的缓存 key，避免 effect 重跑时重复请求 */
+  const wordUpgradeRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     lyricsRef.current = lyrics;
@@ -200,33 +265,7 @@ const Lyrics = ({
     onSearchOpenChange?.(isSearchOpen);
   }, [isSearchOpen, onSearchOpenChange]);
 
-  const parseLrc = useCallback((raw?: string | null) => {
-    if (!raw) return [] as LyricLine[];
-
-    const result: LyricLine[] = [];
-    const lines = raw.split(/\r?\n/);
-
-    lines.forEach(line => {
-      const text = line.replace(timeTagPattern, "").trim();
-      if (!text) return;
-
-      let match: RegExpExecArray | null;
-      while ((match = timeTagPattern.exec(line)) !== null) {
-        const minutes = Number(match[1]);
-        const seconds = Number(match[2]);
-        const millis = match[3] ? Number(match[3].padEnd(3, "0")) : 0;
-
-        if (Number.isNaN(minutes) || Number.isNaN(seconds) || Number.isNaN(millis)) continue;
-
-        const time = Math.max(0, minutes * 60 * 1000 + seconds * 1000 + millis);
-        result.push({ time, text });
-      }
-
-      timeTagPattern.lastIndex = 0;
-    });
-
-    return result.toSorted((a, b) => a.time - b.time);
-  }, []);
+  const parseLrc = useCallback((raw?: string | null) => parseLrcToLines(raw), []);
 
   useEffect(() => {
     let canceled = false;
@@ -246,6 +285,59 @@ const Lyrics = ({
 
     const playItem = usePlayList.getState().getPlayItem();
     const songKey = songLyricsCacheKey(playItem);
+
+    /** 旧缓存只有行级歌词时，后台试着用网易云 YRC 升级成逐字歌词并回写缓存 */
+    const upgradeCachedWords = (
+      item: NonNullable<PlayItem>,
+      cacheKey: string,
+      cached: MusicLyrics,
+      lines: LyricLine[],
+      tLines: LyricLine[],
+    ) => {
+      if (
+        !cacheKey ||
+        cached.externalSource === "user" ||
+        cached.wordsChecked ||
+        hasWordTiming(lines) ||
+        wordUpgradeRef.current.has(cacheKey)
+      ) {
+        return;
+      }
+      wordUpgradeRef.current.add(cacheKey);
+      void (async () => {
+        try {
+          const upgraded = await upgradeCachedLyricsToWords(lines, tLines, {
+            artist: item.ownerName,
+            duration: item.duration,
+            title: item.pageTitle || item.title,
+          });
+          if (upgraded) {
+            await updateLyricsCacheByKey(cacheKey, previous =>
+              previous?.externalSource === "user"
+                ? previous
+                : {
+                    ...previous,
+                    lyrics: serializeLrcToText(upgraded.lyrics),
+                    tLyrics: serializeLrcToText(upgraded.tLyrics),
+                    wordsChecked: true,
+                  },
+            );
+            broadcastLyricsCacheRefresh(item.bvid, item.source === "local" ? cacheKey : undefined);
+            if (songLyricsCacheKey(usePlayList.getState().getPlayItem()) === cacheKey) {
+              setLyrics(upgraded.lyrics);
+              setTranslatedLyrics(upgraded.tLyrics);
+            }
+          } else {
+            await updateLyricsCacheByKey(cacheKey, previous =>
+              previous?.externalSource === "user" ? previous : { ...previous, wordsChecked: true },
+            );
+          }
+        } catch {
+          // 后台升级失败不影响当前歌词
+        }
+      })();
+    };
+
     const fetchLyrics = async () => {
       if (playItem?.source === "local" && playItem.id) {
         setIsLoading(true);
@@ -321,9 +413,12 @@ const Lyrics = ({
           const hasLyrics = Boolean(cached.lyrics);
           const hasTranslated = Boolean(cached.tLyrics);
           if (hasLyrics || hasTranslated) {
-            setLyrics(parseLrc(cached.lyrics));
-            setTranslatedLyrics(parseLrc(cached.tLyrics));
+            const cachedLines = parseLrc(cached.lyrics);
+            const cachedTLines = parseLrc(cached.tLyrics);
+            setLyrics(cachedLines);
+            setTranslatedLyrics(cachedTLines);
             setIsLoading(false);
+            if (playItem) upgradeCachedWords(playItem, songKey, cached, cachedLines, cachedTLines);
             return;
           }
         }
@@ -385,7 +480,7 @@ const Lyrics = ({
     void fetchLyrics();
 
     return cancel;
-  }, [parseLrc, playId, lyricsKey, reloadToken, externalLyricBindingKey]);
+  }, [parseLrc, playId, lyricsKey, reloadToken, externalLyricBindingKey, kugouKrcLyrics]);
 
   /**
    * 回到前台时检查当前这首歌的歌词抓取账本：
@@ -476,6 +571,68 @@ const Lyrics = ({
       setActiveIndex(prev => (prev === next ? prev : next));
     });
   }, [lyrics, offset]);
+
+  // 当前行的逐字扫光单元：没有逐字时间的歌词为 null，仍按行级高亮
+  const activeSweep = useMemo(() => {
+    if (activeIndex < 0) return null;
+    const words = lyrics[activeIndex]?.words;
+    return words?.length ? buildSweepUnits(words) : null;
+  }, [activeIndex, lyrics]);
+
+  // 当前行开了假名注音时走 ruby HTML，不渲染逐字 span，rAF 循环也不必启动
+  const activeFuriganaHtml =
+    showFurigana && isJapanese && activeIndex >= 0 ? furiganaMap[lyrics[activeIndex]?.text] : undefined;
+  const sweepActive = Boolean(activeSweep?.length) && !activeFuriganaHtml;
+
+  const sweepRefs = useRef<Array<HTMLSpanElement | null>>([]);
+
+  /**
+   * 当前行逐字扫光：每帧按播放位置算每个字的进度，直接改 span 的 opacity，
+   * 不走 React 重渲染（和上面的行号订阅一样，避免 60fps 重绘整份歌词列表）。
+   * 播放位置直接读 audio.currentTime —— usePlayProgress 走 timeupdate，约 4Hz，不够平滑。
+   */
+  useEffect(() => {
+    if (!sweepActive || !activeSweep?.length) return;
+
+    let rafId = 0;
+    let disposed = false;
+    const applied: number[] = [];
+
+    const apply = () => {
+      const seconds =
+        typeof audio?.currentTime === "number" && Number.isFinite(audio.currentTime)
+          ? audio.currentTime
+          : usePlayProgress.getState().currentTime;
+      const posMs = seconds * 1000 + offset;
+
+      for (let i = 0; i < activeSweep.length; i += 1) {
+        const node = sweepRefs.current[i];
+        if (!node) continue;
+        const unit = activeSweep[i];
+        const raw = (posMs - unit.start) / Math.max(unit.end - unit.start, 1);
+        const progress = raw <= 0 ? 0 : raw >= 1 ? 1 : raw;
+        const opacity = SWEEP_DIM_OPACITY + (1 - SWEEP_DIM_OPACITY) * progress;
+        if (applied[i] === undefined || Math.abs(applied[i] - opacity) >= 0.004) {
+          node.style.opacity = opacity.toFixed(3);
+          applied[i] = opacity;
+        }
+      }
+    };
+
+    const tick = () => {
+      if (disposed) return;
+      apply();
+      rafId = requestAnimationFrame(tick);
+    };
+
+    apply();
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [activeSweep, offset, sweepActive]);
 
   const persistLyricsCache = useMemo(
     () =>
@@ -713,6 +870,19 @@ const Lyrics = ({
               dangerouslySetInnerHTML={{ __html: furiganaHtml }}
               className="[&_rt]:text-[0.55em] [&_rt]:font-normal [&_rt]:text-white/60"
             />
+          ) : isActive && sweepActive && activeSweep ? (
+            // 逐字扫光：每个字/词一个 span，opacity 由上面的 rAF 按播放位置直接更新
+            activeSweep.map((unit, unitIndex) => (
+              <span
+                key={unitIndex}
+                ref={node => {
+                  sweepRefs.current[unitIndex] = node;
+                }}
+                style={{ opacity: SWEEP_DIM_OPACITY }}
+              >
+                {unit.text}
+              </span>
+            ))
           ) : (
             line.text
           )}

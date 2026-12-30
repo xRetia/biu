@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import axios from "axios";
 
+import { decodeKrcText } from "@/common/utils/lyric-words";
 import { tauriAdapter } from "@/tauri/axios-adapter";
 import { translateTextsToZh } from "@/tauri/translate";
 
@@ -76,7 +77,7 @@ interface HttpJsonOptions {
   body?: unknown;
 }
 
-async function httpText(url: string, options?: HttpJsonOptions): Promise<string> {
+async function httpRequestRaw(url: string, options?: HttpJsonOptions): Promise<RawHttpResponse> {
   const headers: Array<[string, string]> = Object.entries(options?.headers ?? {});
   let body: string | null = null;
   if (options?.body !== undefined) {
@@ -85,9 +86,13 @@ async function httpText(url: string, options?: HttpJsonOptions): Promise<string>
       headers.push(["Content-Type", "application/json"]);
     }
   }
-  const response = await invoke<RawHttpResponse>("http_request", {
+  return invoke<RawHttpResponse>("http_request", {
     request: { method: options?.method ?? "GET", url, headers, body },
   });
+}
+
+async function httpText(url: string, options?: HttpJsonOptions): Promise<string> {
+  const response = await httpRequestRaw(url, options);
   if (response.status < 200 || response.status >= 300) {
     throw new Error(`HTTP ${response.status}`);
   }
@@ -98,10 +103,74 @@ async function httpJson<T>(url: string, options?: HttpJsonOptions): Promise<T> {
   return JSON.parse(await httpText(url, options)) as T;
 }
 
+const PLAYLIST_OUT_API_BASE = "https://playlistout-api.lengxiqwq.com/api/v1";
+const PLAYLIST_OUT_CLIENT_ID = "biumusic";
+let playlistOutVersionPromise: Promise<string> | null = null;
+
+function getPlaylistOutVersion(): Promise<string> {
+  if (!playlistOutVersionPromise) {
+    playlistOutVersionPromise = invoke<string>("app_version")
+      .then(version => {
+        const cleaned = String(version ?? "")
+          .trim()
+          .replace(/^v/i, "");
+        return /^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$/.test(cleaned) ? cleaned : "0.0.0";
+      })
+      .catch(() => "0.0.0");
+  }
+  return playlistOutVersionPromise;
+}
+
+/** PlaylistOut 第三方客户端归因头（见 PlaylistOut API 文档 §3.1） */
+async function buildPlaylistOutHeaders(): Promise<Record<string, string>> {
+  const platform = detectPlatform();
+  const host = platform === "windows" || platform === "macos" ? platform : "linux";
+  const version = await getPlaylistOutVersion();
+  return {
+    Accept: "application/json, text/plain, */*",
+    "User-Agent": `PlaylistOut-BiuMusic/${version} (desktop; ${host})`,
+    "X-PlaylistOut-Client-Type": "app",
+    "X-PlaylistOut-Client-Id": PLAYLIST_OUT_CLIENT_ID,
+    "X-PlaylistOut-Client-Version": version,
+    "X-PlaylistOut-Device-Class": "desktop",
+    "X-PlaylistOut-Host": host,
+  };
+}
+
 const NETEASE_HEADERS = {
   Referer: "https://music.163.com/",
   Origin: "https://music.163.com",
 };
+
+/** AMLL TTML 逐字歌词库（公开数据）的在线镜像，按网易云歌曲 ID 取 `{id}.ttml` */
+const AMLL_TTML_SOURCES: Array<(id: number) => string> = [
+  id => `https://amll-ttml-db.stevexmh.net/ncm/${id}`,
+  id => `https://api.amllhub.bikonoo.com/api/v1/lyrics/ncm-lyrics/${id}.ttml`,
+  id => `https://amll.mirror.dimeta.top/api/db/ncm-lyrics/${id}.ttml`,
+  id => `https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/ncm-lyrics/${id}.ttml`,
+  id => `https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/ncm-lyrics/${id}.ttml`,
+];
+
+async function fetchAmllTtml(id: number): Promise<string | null> {
+  if (!Number.isFinite(id) || id <= 0) return null;
+  for (let index = 0; index < AMLL_TTML_SOURCES.length; index += 1) {
+    try {
+      const response = await httpRequestRaw(AMLL_TTML_SOURCES[index](id), {
+        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+      });
+      if (response.status === 200) {
+        return response.body.trimStart().startsWith("<tt") || response.body.trimStart().startsWith("<?xml")
+          ? response.body
+          : null;
+      }
+      // 第一个是作者镜像：返回 404 说明库里没有这首歌，不再逐个镜像试错
+      if (index === 0 && response.status === 404) return null;
+    } catch {
+      // 单个镜像不可达时换下一个
+    }
+  }
+  return null;
+}
 
 const QQ_MUSIC_HEADERS = {
   Referer: "https://y.qq.com/",
@@ -125,7 +194,48 @@ function decodeBase64Utf8(value: string) {
 }
 
 interface KugouLyricSearchResponse {
-  candidates?: Array<{ accesskey?: string; id?: string }>;
+  candidates?: Array<{
+    accesskey?: string;
+    id?: string;
+    song?: string;
+    singer?: string;
+    duration?: number;
+  }>;
+}
+
+/** 酷狗歌词候选的歌名比较：小写、去括号后缀（Live/伴奏等靠时长区分）与标点 */
+function foldKugouName(value: string) {
+  let text = value.trim().toLowerCase();
+  const bracket = text.search(/[(（[【]/);
+  if (bracket > 0) text = text.slice(0, bracket);
+  return text.replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+/** 从酷狗歌词候选里挑出与参数相符的一首；没有核对信息（LRC 老调用）时沿用第一条 */
+function pickKugouLyricCandidate(candidates: KugouLyricSearchResponse["candidates"], params: GetLyricsByKugouParams) {
+  const list = (candidates ?? []).filter(item => item?.id && item?.accesskey);
+  if (!list.length) return undefined;
+  const title = params.title?.trim();
+  if (!title) return list[0];
+
+  const name = foldKugouName(title);
+  const artists = (params.artist ?? "")
+    .split(/[、/／&＆,，;；]/)
+    .map(foldKugouName)
+    .filter(Boolean);
+
+  return list.find(item => {
+    if (item.song && foldKugouName(item.song) !== name) return false;
+    if (params.duration && item.duration) {
+      const gap = item.duration - params.duration * 1000;
+      if (gap < -3000 || gap > 3000) return false;
+    }
+    if (artists.length && item.singer) {
+      const singer = foldKugouName(item.singer);
+      if (!artists.some(artist => singer.includes(artist))) return false;
+    }
+    return true;
+  });
 }
 
 interface KugouLyricDownloadResponse {
@@ -326,10 +436,12 @@ const tauriElectron = {
         lv: -1,
         rv: -1,
         kv: -1,
+        yv: -1,
         _nmclfl: 1,
       })}`,
       { headers: NETEASE_HEADERS },
     ),
+  getAmllTtml: (params: { id: number }) => fetchAmllTtml(params.id),
   getNeteaseSongDetail: (params: GetSongDetailByNeteaseParams) =>
     httpJson<GetSongDetailByNeteaseResponse>(
       `https://music.163.com/api/song/detail${buildQuery({ ...params, ids: `[${params.id}]` })}`,
@@ -383,21 +495,32 @@ const tauriElectron = {
       })}`,
       { headers: KUGOU_HEADERS },
     );
-    const candidate = (search.candidates ?? []).find(item => item.id && item.accesskey);
+    const candidate = pickKugouLyricCandidate(search.candidates, params);
     if (!candidate?.id || !candidate.accesskey) return {};
 
-    const download = await httpJson<KugouLyricDownloadResponse>(
-      `https://lyrics.kugou.com/download${buildQuery({
-        ver: 1,
-        client: "pc",
-        id: candidate.id,
-        accesskey: candidate.accesskey,
-        fmt: "lrc",
-        charset: "utf8",
-      })}`,
-      { headers: KUGOU_HEADERS },
-    );
-    const lyric = decodeBase64Utf8(download.content ?? "").replace(/^\uFEFF/, "");
+    const download = async (fmt: "krc" | "lrc") =>
+      httpJson<KugouLyricDownloadResponse>(
+        `https://lyrics.kugou.com/download${buildQuery({
+          ver: 1,
+          client: "pc",
+          id: candidate.id,
+          accesskey: candidate.accesskey,
+          fmt,
+          charset: "utf8",
+        })}`,
+        { headers: KUGOU_HEADERS },
+      );
+
+    if (params.allowKrc) {
+      try {
+        const krc = await decodeKrcText((await download("krc")).content ?? "");
+        if (krc) return { krc };
+      } catch {
+        // KRC 不可用时回退到普通 LRC
+      }
+    }
+
+    const lyric = decodeBase64Utf8((await download("lrc")).content ?? "").replace(/^\uFEFF/, "");
 
     return lyric ? { lyric } : {};
   },
@@ -461,6 +584,18 @@ const tauriElectron = {
     httpText(`https://m.kugou.com/songlist/${encodeURIComponent(gcid)}/`, {
       headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)" },
     }),
+  /** 调用 PlaylistOut Public API 解析歌单链接、短链或分享文本（非 2xx 错误响应体也按统一信封解析） */
+  fetchPlaylistOutPlaylist: async (input: string) => {
+    const response = await httpRequestRaw(
+      `${PLAYLIST_OUT_API_BASE}/resolve${buildQuery({ q: input, type: "playlist" })}`,
+      { headers: await buildPlaylistOutHeaders() },
+    );
+    try {
+      return JSON.parse(response.body) as PlaylistOutResolveResponse;
+    } catch {
+      throw new Error(`HTTP ${response.status}`);
+    }
+  },
   translateLyrics: (texts: string[]) => translateTextsToZh(texts),
   addFurigana: (text: string) => invoke<string>("add_furigana", { text }).catch(() => escapeHtml(text)),
   prepareFurigana: () => invoke("prepare_furigana").then(() => undefined),

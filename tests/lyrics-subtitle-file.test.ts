@@ -91,11 +91,21 @@ describe("歌词文件解析", () => {
     expect(decodeLyricFile(utf16.buffer)).toBe(text);
   });
 
-  test("还原 HTML 实体，去掉增强型 LRC 的逐字时间", () => {
+  test("还原 HTML 实体；增强型 LRC 的逐字时间解析成词时间", () => {
     expect(parseSrtToLines("1\n00:00:01,000 --> 00:00:02,000\nRock &amp; Roll &lt;3\n")).toEqual([
       { time: 1000, text: "Rock & Roll <3" },
     ]);
-    expect(parseLyricFile("a.lrc", "[00:01.00]<00:01.00>逐<00:01.50>字")).toEqual([{ time: 1000, text: "逐字" }]);
+    expect(parseLyricFile("a.lrc", "[00:01.00]<00:01.00>逐<00:01.50>字")).toEqual([
+      {
+        time: 1000,
+        text: "逐字",
+        words: [
+          { start: 1000, end: 1500, text: "逐" },
+          // 最后一个词没有结束标签，顺延到行尾（没有下一行时最多 6 秒）
+          { start: 1500, end: 7000, text: "字" },
+        ],
+      },
+    ]);
   });
 
   test("未闭合的尖括号很长时也能很快解析完", () => {

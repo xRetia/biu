@@ -1,3 +1,4 @@
+import { parseKrc, parseYrc } from "@/common/utils/lyric-words";
 import { getLyricBindingKey } from "@/common/utils/lyrics-binding";
 import {
   broadcastLyricsCacheRefresh,
@@ -5,6 +6,7 @@ import {
   updateLyricsCacheByKey,
   updateLyricsCacheEntry,
 } from "@/common/utils/lyrics-cache";
+import { parseTtml } from "@/common/utils/ttml";
 import { getLyric } from "@/service/ai-lyrics";
 import { getWebPlayerInfo, type WebPlayerParams } from "@/service/web-player";
 
@@ -28,18 +30,64 @@ import {
 import { getSubtitleTrackUrl, pickAutoSubtitleTrack } from "./subtitle-tracks";
 
 const timeTagPattern = /\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+const wordTimeTagPattern = /<(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?>/g;
 const hanCharPattern = /\p{Script=Han}/u;
+const lyricKeyCharPattern = /[\p{L}\p{N}]/u;
 
+/** 酷狗 KRC（客户端未公开接口 + 逆向格式）逐字歌词开关，由设置项驱动，默认关闭 */
+let kugouKrcEnabled = false;
+
+export function setKugouKrcEnabled(enabled: boolean) {
+  kugouKrcEnabled = enabled;
+}
+
+function clockToMs(minutes: string, seconds: string, fraction?: string) {
+  const min = Number(minutes);
+  const sec = Number(seconds);
+  const millis = fraction ? Number(fraction.padEnd(3, "0")) : 0;
+  if (!Number.isFinite(min) || !Number.isFinite(sec) || !Number.isFinite(millis)) return null;
+  return Math.max(0, min * 60 * 1000 + sec * 1000 + millis);
+}
+
+function padClock(value: number, width: number) {
+  return String(value).padStart(width, "0");
+}
+
+function formatLrcClock(ms: number) {
+  const total = Math.max(0, Math.round(ms));
+  const minutes = Math.floor(total / 60000);
+  const seconds = Math.floor(total / 1000) % 60;
+  const millis = total % 1000;
+  return `${padClock(minutes, 2)}:${padClock(seconds, 2)}.${padClock(millis, 3)}`;
+}
+
+/** 转义增强 LRC 文本里的 XML 实体字符，避免歌词里的字面 `<00:01>` 被当成词时间标签 */
+function escapeLrcText(text: string) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** 还原 escapeLrcText 的转义（在词/行文本切分之后调用，不能先还原再解析标签） */
+function decodeLrcText(text: string) {
+  return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+
+/**
+ * 序列化成 LRC 文本；带逐字时间的行写成增强 LRC（`[行时间]<词起>词<词止>…`），
+ * 这样缓存、桌面歌词和手动选词都只需存一份字符串，解析回来逐字时间不丢。
+ */
 export function serializeLrcToText(lines: LyricLine[]) {
   return lines
     .map(line => {
-      const totalSeconds = line.time / 1000;
-      const minutes = Math.floor(totalSeconds / 60);
-      const seconds = Math.floor(totalSeconds % 60);
-      const millis = Math.floor(line.time % 1000);
-      const tag = `[${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}]`;
+      const tag = `[${formatLrcClock(line.time)}]`;
+      if (!line.words?.length) return `${tag}${escapeLrcText(line.text)}`;
 
-      return `${tag}${line.text}`;
+      const body = line.words
+        .map(word => {
+          const close = word.end > word.start ? `<${formatLrcClock(word.end)}>` : "";
+          return `<${formatLrcClock(word.start)}>${escapeLrcText(word.text)}${close}`;
+        })
+        .join("");
+      return `${tag}${body}`;
     })
     .join("\n");
 }
@@ -393,29 +441,105 @@ export function getBiliMusicRatio(body: BiliSubtitleLine[] | undefined) {
   return effectiveTotal ? effectiveMusic / effectiveTotal : 0;
 }
 
+/** 解析增强 LRC 的逐字时间标签；没有逐字标签返回 null */
+function parseWordTimes(body: string, lineTime: number): LyricWord[] | null {
+  const marks: Array<{ start: number; end: number; time: number }> = [];
+  wordTimeTagPattern.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = wordTimeTagPattern.exec(body)) !== null) {
+    const time = clockToMs(match[1], match[2], match[3]);
+    if (time !== null) marks.push({ start: match.index, end: match.index + match[0].length, time });
+  }
+  if (!marks.length) return null;
+
+  const words: LyricWord[] = [];
+  const lead = body.slice(0, marks[0].start);
+  if (lead.trim()) words.push({ start: lineTime, end: 0, text: lead });
+
+  marks.forEach((mark, index) => {
+    const nextStart = index + 1 < marks.length ? marks[index + 1].start : body.length;
+    const text = body.slice(mark.end, nextStart);
+    const prev = words[words.length - 1];
+
+    if (!text) {
+      // 单独的结束时间标签：闭合前一个词
+      if (prev && prev.end <= prev.start) prev.end = Math.max(mark.time, prev.start);
+      return;
+    }
+    if (!text.trim() && prev) {
+      // 纯空白归给前一个词（与 YRC 的约定一致）
+      if (prev.end <= prev.start) prev.end = Math.max(mark.time, prev.start);
+      prev.text += " ";
+      return;
+    }
+    if (prev && prev.end <= prev.start) prev.end = Math.max(mark.time, prev.start);
+    words.push({ start: mark.time, end: 0, text });
+  });
+
+  return words.length ? words : null;
+}
+
+/** 补全逐字行的词尾时间：未闭合的词结束在下个词（或下一行）开始处，最多顺延 6 秒 */
+function finalizeWordEnds(lines: LyricLine[]) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const words = line.words;
+    if (!words?.length) continue;
+
+    words.sort((a, b) => a.start - b.start);
+    let lineEnd = line.time + 6000;
+    if (i + 1 < lines.length) lineEnd = Math.min(lineEnd, lines[i + 1].time);
+    lineEnd = Math.max(lineEnd, words[0].start);
+
+    words.forEach((word, index) => {
+      if (word.end > word.start) return;
+      const nextStart = index + 1 < words.length ? words[index + 1].start : lineEnd;
+      word.end = Math.max(nextStart, word.start);
+    });
+  }
+}
+
 export function parseLrcToLines(raw?: string | null) {
   if (!raw) return [] as LyricLine[];
 
   const result: LyricLine[] = [];
-  const lines = raw.split(/\r?\n/);
+  for (const line of raw.split(/\r?\n/)) {
+    timeTagPattern.lastIndex = 0;
+    const stamps: Array<{ time: number; end: number }> = [];
+    let match: RegExpExecArray | null;
+    while ((match = timeTagPattern.exec(line)) !== null) {
+      const time = clockToMs(match[1], match[2], match[3]);
+      if (time !== null) stamps.push({ time, end: match.index + match[0].length });
+    }
+    if (!stamps.length) continue;
 
-  for (const line of lines) {
-    const text = line.replace(timeTagPattern, "").trim();
+    const body = line.slice(stamps[stamps.length - 1].end);
+    const wordTemplate = parseWordTimes(body, stamps[0].time);
+    const words = wordTemplate?.map(word => ({ ...word, text: decodeLrcText(word.text) }));
+    const text = words
+      ? words
+          .map(word => word.text)
+          .join("")
+          .trim()
+      : decodeLrcText(body).trim();
     if (!text) continue;
 
-    let match: RegExpExecArray | null;
-    timeTagPattern.lastIndex = 0;
-    while ((match = timeTagPattern.exec(line)) !== null) {
-      const minutes = Number(match[1]);
-      const seconds = Number(match[2]);
-      const millis = match[3] ? Number(match[3].padEnd(3, "0")) : 0;
-      if (Number.isNaN(minutes) || Number.isNaN(seconds) || Number.isNaN(millis)) continue;
-      const time = Math.max(0, minutes * 60 * 1000 + seconds * 1000 + millis);
-      result.push({ time, text });
+    for (const stamp of stamps) {
+      if (words) {
+        result.push({
+          time: stamp.time,
+          text,
+          words: words.map(word => ({ ...word })),
+        });
+      } else {
+        result.push({ time: stamp.time, text });
+      }
     }
   }
 
-  return result.toSorted((a, b) => a.time - b.time);
+  result.sort((a, b) => a.time - b.time);
+  finalizeWordEnds(result);
+  return result;
 }
 
 function mapNeteaseCandidates(songs: NeteaseSong[] | undefined, query: SearchQuery): LyricsCandidate[] {
@@ -619,7 +743,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | typeof TIM
   });
 }
 
-interface ResolvedLyricText {
+export interface ResolvedLyricText {
   lyrics: string;
   tLyrics: string;
 }
@@ -641,14 +765,290 @@ export function decodeLyricEntities(text: string) {
     .replace(/&(?:amp|#38|#x26);/gi, "&");
 }
 
+/** 歌词是否已带逐字时间 */
+export function hasWordTiming(lines: LyricLine[]) {
+  return lines.some(line => Boolean(line.words?.length));
+}
+
+/** 歌词文本用于跨来源比较：小写、全角转半角、去掉空白和标点 */
+function lyricTextKey(text: string) {
+  let out = "";
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    const folded = code >= 0xff01 && code <= 0xff5e ? String.fromCodePoint(code - 0xfee0) : char;
+    const lower = folded.toLowerCase();
+    if (lyricKeyCharPattern.test(lower)) out += lower;
+  }
+  return out;
+}
+
+/** 逐字歌词与已有歌词是否在唱同一首：行多时至少三分之一的行文字相同，行少时至少一半 */
+function lyricsAgree(wordLines: LyricLine[], baseLines: LyricLine[]) {
+  if (!baseLines.length) return true;
+  const keys = new Set(baseLines.map(line => lyricTextKey(line.text)).filter(Boolean));
+  let worded = 0;
+  let matched = 0;
+  for (const line of wordLines) {
+    const key = lyricTextKey(line.text);
+    if (!key) continue;
+    worded += 1;
+    if (keys.has(key)) matched += 1;
+  }
+  if (!worded) return false;
+  return worded < 6 ? matched * 2 >= worded : matched * 3 >= worded;
+}
+
+/**
+ * 把已有翻译对齐到逐字歌词行上：先按相同文字配对，用配对的时间差中位数校正两个来源的偏移，
+ * 文字对不上的再按校正后的时间就近取（1.5 秒内）。返回的时间是逐字歌词行的时间。
+ */
+function alignTranslations(wordLines: LyricLine[], baseLines: LyricLine[], tLyrics: LyricLine[]): LyricLine[] {
+  if (!wordLines.length || !baseLines.length || !tLyrics.length) return [];
+
+  const translationAt = new Map<number, string>();
+  for (const item of tLyrics) {
+    if (item.text.trim()) translationAt.set(item.time, item.text.trim());
+  }
+  const baseTranslations = baseLines.map(line => translationAt.get(line.time) ?? "");
+  const baseKeys = baseLines.map(line => lyricTextKey(line.text));
+
+  const paired = new Map<number, number>();
+  const offsets: number[] = [];
+  const used = new Set<number>();
+  wordLines.forEach((line, wordIndex) => {
+    const key = lyricTextKey(line.text);
+    if (!key) return;
+    const baseIndex = baseKeys.findIndex((baseKey, index) => baseKey === key && !used.has(index));
+    if (baseIndex < 0) return;
+    used.add(baseIndex);
+    paired.set(wordIndex, baseIndex);
+    offsets.push(line.time - baseLines[baseIndex].time);
+  });
+  offsets.sort((a, b) => a - b);
+  const offset = offsets.length ? offsets[Math.floor(offsets.length / 2)] : 0;
+
+  const result: LyricLine[] = [];
+  wordLines.forEach((line, wordIndex) => {
+    const baseIndex = paired.get(wordIndex);
+    let text = baseIndex !== undefined ? baseTranslations[baseIndex] : "";
+    if (!text) {
+      let best = -1;
+      let bestGap = 1500;
+      baseLines.forEach((base, index) => {
+        if (!baseTranslations[index]) return;
+        const gap = Math.abs(base.time - (line.time - offset));
+        if (gap < bestGap) {
+          best = index;
+          bestGap = gap;
+        }
+      });
+      if (best >= 0) text = baseTranslations[best];
+    }
+    if (text) result.push({ time: line.time, text });
+  });
+  return result;
+}
+
+/** 网易云歌词里若有 YRC 逐字歌词，转成内部行结构，并把翻译对齐到逐字行的时间上 */
+function neteaseWordLyrics(res?: GetLyricsByNeteaseResponse): ResolvedLyricText | null {
+  const yrc = res?.yrc?.lyric?.trim() || "";
+  if (!yrc) return null;
+
+  const lines = parseYrc(yrc);
+  if (!lines.length || !hasWordTiming(lines)) return null;
+
+  const baseLines = parseLrcToLines(res?.lrc?.lyric?.trim() || "");
+  const tLines = parseLrcToLines(res?.tlyric?.lyric?.trim() || "");
+  const aligned = alignTranslations(lines, baseLines, tLines);
+
+  return {
+    lyrics: serializeLrcToText(lines),
+    tLyrics: aligned.length ? serializeLrcToText(aligned) : res?.tlyric?.lyric?.trim() || "",
+  };
+}
+
+/** 网易云歌词响应转内部文本：优先 YRC 逐字歌词，否则普通 LRC */
+export function resolveNeteaseLyricsResponse(res?: GetLyricsByNeteaseResponse): ResolvedLyricText | null {
+  const worded = neteaseWordLyrics(res);
+  if (worded) return worded;
+
+  const lyrics = res?.lrc?.lyric?.trim() || res?.klyric?.lyric?.trim() || "";
+  if (!lyrics) return null;
+
+  return { lyrics, tLyrics: res?.tlyric?.lyric?.trim() || "" };
+}
+
+/** 酷狗 KRC 逐字歌词转成内部行结构 */
+function kugouWordLyrics(res?: GetLyricsByKugouResponse): ResolvedLyricText | null {
+  const krc = res?.krc?.trim() || "";
+  if (!krc) return null;
+
+  const parsed = parseKrc(krc);
+  if (!parsed.lines.length || !hasWordTiming(parsed.lines)) return null;
+
+  return {
+    lyrics: serializeLrcToText(parsed.lines),
+    tLyrics: parsed.tLines.length ? serializeLrcToText(parsed.tLines) : "",
+  };
+}
+
+/** 逐字歌词升级时单次请求超时：找不到就保持原歌词，不拖慢显示 */
+const WORD_LOOKUP_TIMEOUT_MS = 3000;
+const TTML_LOOKUP_TIMEOUT_MS = 3000;
+const KRC_LOOKUP_TIMEOUT_MS = 3000;
+
+/** 按网易云歌曲 ID 取 AMLL TTML 逐字歌词（公开数据），校验文字一致后对齐翻译 */
+async function ttmlWordLyrics(
+  id: number,
+  baseLines: LyricLine[],
+  tLyrics: LyricLine[],
+): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
+  if (!Number.isFinite(id) || id <= 0 || !window.electron.getAmllTtml) return null;
+  try {
+    const xml = await withTimeout(window.electron.getAmllTtml({ id }), TTML_LOOKUP_TIMEOUT_MS);
+    if (xml === TIMEOUT || !xml) return null;
+
+    const parsed = parseTtml(xml);
+    if (!parsed.lines.length || !hasWordTiming(parsed.lines)) return null;
+    if (baseLines.length && !lyricsAgree(parsed.lines, baseLines)) return null;
+
+    let tLines = parsed.tLines;
+    if (!tLines.length && baseLines.length && tLyrics.length) {
+      const aligned = alignTranslations(parsed.lines, baseLines, tLyrics);
+      if (aligned.length) tLines = aligned;
+    }
+    return { lyrics: parsed.lines, tLyrics: tLines };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 行级歌词尝试用酷狗 KRC 升级为逐字歌词（仅在设置开启时可用）：
+ * 先试「歌手 - 歌名」，再试歌名；文字对不上（别的歌或版本）就不要。
+ */
+async function findKugouWordLyrics(
+  lines: LyricLine[],
+  tLyrics: LyricLine[],
+  options: { artist?: string; duration?: number; title?: string },
+): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
+  const title = options.title?.trim();
+  if (!title || !kugouKrcEnabled || hasWordTiming(lines)) return null;
+
+  const artist = options.artist?.trim();
+  // 酷狗搜索对带括号/斜杠的完整 B 站标题也能命中；多试几种写法，候选由后面的文字一致性校验兜底
+  const keywords = [...new Set(buildSearchQueries(title, artist).map(query => query.query))];
+  for (const keyword of keywords) {
+    try {
+      const res = await withTimeout(
+        window.electron.getKugouLyrics({
+          allowKrc: true,
+          duration: options.duration,
+          hash: "",
+          keyword,
+        }),
+        KRC_LOOKUP_TIMEOUT_MS,
+      );
+      if (res === TIMEOUT) continue;
+
+      const krcText = res?.krc?.trim() || "";
+      if (!krcText) continue;
+
+      const parsed = parseKrc(krcText);
+      if (!parsed.lines.length || !hasWordTiming(parsed.lines) || !lyricsAgree(parsed.lines, lines)) continue;
+
+      const aligned = alignTranslations(parsed.lines, lines, tLyrics);
+      return { lyrics: parsed.lines, tLyrics: aligned.length ? aligned : parsed.tLines };
+    } catch {
+      // 网络失败时保持原歌词
+    }
+  }
+  return null;
+}
+
+/**
+ * 行级歌词升级为逐字歌词：
+ * 1. 搜索网易候选，逐个尝试 YRC 与 AMLL TTML（公开数据，按网易云 ID 取）；
+ * 2. 仍没有且设置允许时，再尝试酷狗 KRC（非官方逆向接口）。
+ * 所有来源都要求与现有歌词文字足够一致才采用，已有翻译按文字/时间对齐。
+ */
+async function findWordLyricsUpgrade(
+  lines: LyricLine[],
+  tLyrics: LyricLine[],
+  options: { artist?: string; duration?: number; title?: string },
+): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
+  const title = options.title?.trim();
+  if (!title || hasWordTiming(lines)) return null;
+
+  const artist = options.artist?.trim() || undefined;
+  const hints: LyricsMatchHints = { artist, duration: options.duration, title };
+  const queries = buildSearchQueries(title, artist);
+
+  if (queries.length) {
+    try {
+      const candidates = await withTimeout(searchNeteaseCandidates(queries), WORD_LOOKUP_TIMEOUT_MS);
+      if (candidates !== TIMEOUT && candidates.length) {
+        const ordered = orderCandidates(rankCandidates(candidates, hints), hints.duration).slice(0, 3);
+        for (const scored of ordered) {
+          const id = Number(scored.candidate.id);
+          if (!Number.isFinite(id) || id <= 0) continue;
+
+          try {
+            const res = await withTimeout(window.electron.getNeteaseLyrics({ id }), WORD_LOOKUP_TIMEOUT_MS);
+            if (res !== TIMEOUT) {
+              const worded = neteaseWordLyrics(res);
+              if (worded) {
+                const wordLines = parseLrcToLines(worded.lyrics);
+                if (wordLines.length && hasWordTiming(wordLines) && lyricsAgree(wordLines, lines)) {
+                  const aligned = alignTranslations(wordLines, lines, tLyrics);
+                  const tLines = aligned.length ? aligned : parseLrcToLines(worded.tLyrics);
+                  return { lyrics: wordLines, tLyrics: tLines };
+                }
+              }
+            }
+          } catch {
+            // 继续尝试该候选的 AMLL / 下一个候选
+          }
+
+          const ttml = await ttmlWordLyrics(id, lines, tLyrics);
+          if (ttml) return ttml;
+        }
+      }
+    } catch {
+      // 网络失败时继续尝试酷狗 KRC
+    }
+  }
+
+  return findKugouWordLyrics(lines, tLyrics, options);
+}
+
+/** 旧缓存里的行级歌词尝试升级为逐字歌词（歌词缓存后台升级复用） */
+export function upgradeCachedLyricsToWords(
+  lines: LyricLine[],
+  tLyrics: LyricLine[],
+  options: { artist?: string; duration?: number; title?: string },
+): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
+  return findWordLyricsUpgrade(lines, tLyrics, options);
+}
+
 async function resolveCandidateLyrics(candidate: LyricsCandidate): Promise<ResolvedLyricText | null> {
   try {
     if (candidate.source === "netease") {
-      const res = await window.electron.getNeteaseLyrics({ id: Number(candidate.id) });
-      const lyrics = res?.lrc?.lyric?.trim() || res?.klyric?.lyric?.trim() || "";
-      if (!lyrics) return null;
+      const id = Number(candidate.id);
+      const res = await window.electron.getNeteaseLyrics({ id });
+      const base = resolveNeteaseLyricsResponse(res);
+      const baseLines = base ? parseLrcToLines(base.lyrics) : [];
 
-      return { lyrics, tLyrics: res?.tlyric?.lyric?.trim() || "" };
+      if (!baseLines.length || !hasWordTiming(baseLines)) {
+        const ttml = await ttmlWordLyrics(id, baseLines, base ? parseLrcToLines(base.tLyrics) : []);
+        if (ttml) {
+          return {
+            lyrics: serializeLrcToText(ttml.lyrics),
+            tLyrics: ttml.tLyrics.length ? serializeLrcToText(ttml.tLyrics) : base?.tLyrics || "",
+          };
+        }
+      }
+      return base;
     }
 
     if (candidate.source === "qqmusic") {
@@ -663,7 +1063,12 @@ async function resolveCandidateLyrics(candidate: LyricsCandidate): Promise<Resol
       duration: candidate.duration,
       hash: String(candidate.id),
       keyword: candidate.name,
+      ...(kugouKrcEnabled ? { allowKrc: true } : {}),
     });
+    if (kugouKrcEnabled) {
+      const worded = kugouWordLyrics(res);
+      if (worded) return worded;
+    }
     const lyrics = res?.lyric?.trim() || "";
 
     return lyrics ? { lyrics, tLyrics: "" } : null;
@@ -917,6 +1322,7 @@ async function cacheLyrics(
   tLyrics: string,
   source?: MusicLyrics["externalSource"],
   externalBindingKey?: string,
+  wordsChecked?: boolean,
 ) {
   try {
     await updateLyricsCacheEntry(bvid, cid, previous => {
@@ -933,6 +1339,7 @@ async function cacheLyrics(
         tLyrics: tLyrics.trim() ? tLyrics : sameLyricIdentity ? (previous?.tLyrics ?? "") : "",
         externalSource: source,
         externalBindingKey,
+        ...(wordsChecked ? { wordsChecked: true } : {}),
       };
     });
   } catch {
@@ -953,21 +1360,39 @@ async function finalizeLyrics(
 ): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
   if (!picked) return null;
 
+  let lyrics = picked.parsed;
+  let lyricsText = picked.lyrics.lyrics;
   let tLyrics = parseLrcToLines(picked.lyrics.tLyrics);
-  if (!tLyrics.length && options.translate !== false) tLyrics = await translateLyricLines(picked.parsed);
+
+  // 酷狗 / QQ 等行级歌词：再试着用网易 YRC / AMLL（以及开启时的酷狗 KRC）升级成逐字歌词
+  if (options.translate !== false && picked.candidate.source !== "netease" && !hasWordTiming(lyrics)) {
+    const more = await findWordLyricsUpgrade(lyrics, tLyrics, {
+      artist: picked.candidate.artists[0],
+      duration: picked.candidate.duration,
+      title: picked.candidate.name,
+    });
+    if (more) {
+      lyrics = more.lyrics;
+      lyricsText = serializeLrcToText(more.lyrics);
+      if (more.tLyrics.length) tLyrics = more.tLyrics;
+    }
+  }
+
+  if (!tLyrics.length && options.translate !== false) tLyrics = await translateLyricLines(lyrics);
 
   if (options.cache !== false && cacheKey.bvid && cacheKey.cid) {
     await cacheLyrics(
       cacheKey.bvid,
       cacheKey.cid,
-      picked.lyrics.lyrics,
+      lyricsText,
       serializeLrcToText(tLyrics),
       picked.candidate.source,
       cacheKey.externalBindingKey,
+      !hasWordTiming(lyrics),
     );
   }
 
-  return { lyrics: picked.parsed, tLyrics };
+  return { lyrics, tLyrics };
 }
 
 /**
@@ -1153,9 +1578,20 @@ export async function getLyricsAuto({
     ? searchAndPickStage(stage1Queries, hints, "阶段1", true, resolveCache, fallbackPool, placeholders)
     : Promise.resolve(null);
 
-  // 1. B 站字幕：有字幕就最优先返回
+  // 1. B 站字幕：有字幕就最优先返回；字幕只有行级时间，再试着用网易 YRC / AMLL / 酷狗 KRC 升级逐字歌词
   const biliResult = await biliPromise;
-  if (biliResult?.length) return { lyrics: biliResult, tLyrics: await translateLyricLines(biliResult) };
+  if (biliResult?.length) {
+    const more = await findWordLyricsUpgrade(biliResult, [], {
+      artist,
+      duration,
+      title,
+    });
+    if (more) {
+      const tLyrics = more.tLyrics.length ? more.tLyrics : await translateLyricLines(more.lyrics);
+      return { lyrics: more.lyrics, tLyrics };
+    }
+    return { lyrics: biliResult, tLyrics: await translateLyricLines(biliResult) };
+  }
 
   // 2. 阶段顺序回退。第一阶段已经和 B 站字幕并行跑完，先记录结果；
   // 高置信命中（歌名完全命中 + 歌手匹配）直接采用，低置信命中继续跑后续阶段再择优，
@@ -1257,9 +1693,8 @@ async function resolveExactBoundLyrics(binding: ExternalPlaylistLyricBinding): P
       const id = Number(binding.sourceId);
       if (!Number.isFinite(id)) return null;
       const res = await window.electron.getNeteaseLyrics({ id });
-      const lyrics = res?.lrc?.lyric?.trim() || res?.klyric?.lyric?.trim() || "";
-      if (!lyrics) return null;
-      return { lyrics, tLyrics: res?.tlyric?.lyric?.trim() || "" };
+
+      return resolveNeteaseLyricsResponse(res);
     }
 
     if (binding.source === "qqmusic") {
@@ -1269,13 +1704,22 @@ async function resolveExactBoundLyrics(binding: ExternalPlaylistLyricBinding): P
       return { lyrics, tLyrics: decodeLyricEntities(res?.trans?.trim() || "") };
     }
 
-    const res = await window.electron.getKugouLyrics({
-      duration: binding.duration,
-      hash: binding.sourceId,
-      keyword: binding.title,
-    });
-    const lyrics = res?.lyric?.trim() || "";
-    return lyrics ? { lyrics, tLyrics: "" } : null;
+    if (binding.source === "kugou") {
+      const res = await window.electron.getKugouLyrics({
+        duration: binding.duration,
+        hash: binding.sourceId,
+        keyword: binding.title,
+        ...(kugouKrcEnabled ? { allowKrc: true } : {}),
+      });
+      if (kugouKrcEnabled) {
+        const worded = kugouWordLyrics(res);
+        if (worded) return worded;
+      }
+      const lyrics = res?.lyric?.trim() || "";
+      return lyrics ? { lyrics, tLyrics: "" } : null;
+    }
+
+    return null;
   } catch (error) {
     console.warn("[lyrics] 获取外部歌单绑定歌词失败：", binding.title, error);
     return null;

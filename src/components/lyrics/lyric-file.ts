@@ -31,9 +31,6 @@ function stripSubtitleMarkup(text: string) {
     .trim();
 }
 
-/** 增强型 LRC 的逐字时间标签，如 `<00:12.34>`，显示时不需要 */
-const wordTimeTagPattern = /<\d{1,2}:\d{2}(?:[.:]\d{1,3})?>/g;
-
 /**
  * 解析 SRT / WebVTT 字幕为歌词行：每个字幕块取开始时间，多行文字用空格合并
  */
@@ -67,7 +64,7 @@ export function parseLyricFile(fileName: string, raw: string): LyricLine[] {
   const ext = fileName.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
   if (ext === "srt" || ext === "vtt") return parseSrtToLines(raw);
 
-  const lrcLines = parseLrcToLines(raw.replace(wordTimeTagPattern, ""));
+  const lrcLines = parseLrcToLines(raw);
   if (lrcLines.length || ext === "lrc") return lrcLines;
 
   return parseSrtToLines(raw);

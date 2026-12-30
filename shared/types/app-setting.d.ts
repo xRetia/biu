@@ -44,6 +44,8 @@ interface AppSettings {
   showLyricsTranslation: boolean;
   /** 歌词假名注音开关 */
   showLyricsFurigana: boolean;
+  /** 是否允许使用酷狗 KRC 逐字歌词（客户端未公开接口 + 逆向格式，默认关闭） */
+  kugouKrcLyrics: boolean;
   /** 播放栏折叠状态 */
   playbarCollapsed: boolean;
   /** 侧边栏收起时垂直居中 */

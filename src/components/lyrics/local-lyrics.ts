@@ -1,7 +1,13 @@
-import { updateLyricsCacheByKey } from "@/common/utils/lyrics-cache";
+import { broadcastLyricsCacheRefresh, updateLyricsCacheByKey } from "@/common/utils/lyrics-cache";
 import { StoreNameMap } from "@shared/store";
 
-import { getLyricsAuto, parseLrcToLines, serializeLrcToText } from "./get-lyrics";
+import {
+  getLyricsAuto,
+  hasWordTiming,
+  parseLrcToLines,
+  serializeLrcToText,
+  upgradeCachedLyricsToWords,
+} from "./get-lyrics";
 
 /** 本地歌曲的歌词缓存 key：复用 MusicLyrics 缓存结构，id 是本地路径的稳定 md5 */
 export function localLyricsCacheKey(id: string) {
@@ -78,8 +84,41 @@ export async function resolveLocalLyrics(
   const store = await window.electron.getStore(StoreNameMap.LyricsCache);
   const cached = store?.[key];
   if (cached?.lyrics) {
-    const lyrics = parseLrcToLines(cached.lyrics);
-    if (lyrics.length) return { lyrics, tLyrics: parseLrcToLines(cached.tLyrics) };
+    let lyrics = parseLrcToLines(cached.lyrics);
+    if (lyrics.length) {
+      let tLyrics = parseLrcToLines(cached.tLyrics);
+      if (!hasWordTiming(lyrics) && cached.externalSource !== "user" && !cached.wordsChecked) {
+        try {
+          const upgraded = await upgradeCachedLyricsToWords(lyrics, tLyrics, {
+            artist: query.artist,
+            duration: query.duration,
+            title: query.title,
+          });
+          if (upgraded) {
+            lyrics = upgraded.lyrics;
+            tLyrics = upgraded.tLyrics;
+            await updateLyricsCacheByKey(key, previous =>
+              previous?.externalSource === "user"
+                ? previous
+                : {
+                    ...previous,
+                    lyrics: serializeLrcToText(lyrics),
+                    tLyrics: serializeLrcToText(tLyrics),
+                    wordsChecked: true,
+                  },
+            );
+            broadcastLyricsCacheRefresh(undefined, key);
+          } else {
+            await updateLyricsCacheByKey(key, previous =>
+              previous?.externalSource === "user" ? previous : { ...previous, wordsChecked: true },
+            );
+          }
+        } catch {
+          // 后台升级失败不影响当前歌词
+        }
+      }
+      return { lyrics, tLyrics };
+    }
   }
 
   if (query.audioPath) {

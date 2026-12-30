@@ -3,6 +3,7 @@ import { useCallback, useState } from "react";
 import { Spinner, Table, TableBody, TableCell, TableColumn, TableHeader, TableRow, addToast } from "@heroui/react";
 
 import { formatDuration } from "@/common/utils/time";
+import { resolveNeteaseLyricsResponse } from "@/components/lyrics/get-lyrics";
 
 import LyricsPreviewModal from "./lyrics-preview-modal";
 
@@ -49,8 +50,9 @@ const NeteaseTab = ({ songs, loading, onAdoptLyrics }: NeteaseTabProps) => {
 
     try {
       const res = await window.electron.getNeteaseLyrics({ id });
-      const text = res?.lrc?.lyric?.trim() || res?.klyric?.lyric?.trim() || "";
-      const translation = res?.tlyric?.lyric?.trim() || "";
+      const resolved = resolveNeteaseLyricsResponse(res);
+      const text = resolved?.lyrics.trim() || "";
+      const translation = resolved?.tLyrics.trim() || "";
 
       if (!text) {
         addToast({ title: "未找到歌词内容", color: "warning" });
