@@ -475,10 +475,16 @@ button[data-slot="trigger"][aria-haspopup="listbox"]:not([aria-expanded="true"])
 
 /* ============================================================
  * UI 兼容模式（#40）：部分 AMD 显卡 + WebView2 组合下 Tooltip 的
- * 缩放、淡入淡出动画会出现闪屏。开启后由 CSS 强行禁用 Tooltip 动画。
- * HeroUI Tooltip 的缩放/淡入淡出由 framer-motion 写在内层包装 div 的内联
- * style 上，所以必须 !important 才能盖掉，直接钉死在静止终态。
- * DOM：div[role="tooltip"][data-slot="base"] > div(动画包装) > div[data-slot="content"]
+ * 缩放、淡入淡出动画会出现闪屏。开启后分两层处理：
+ * 1. src/app.tsx 把 MotionGlobalConfig.skipAnimations 置为 true，framer-motion 的动画
+ *    直接落到末帧、不再逐帧合成 —— 从根源关掉动画，且不改组件 DOM 结构；
+ * 2. 这里做 CSS 兜底：把 framer-motion 写在 Tooltip 动画节点内联 style 上的
+ *    transform/opacity 用 !important 钉死在静止终态（framer 写的是无 !important 的
+ *    内联样式，CSS !important 能盖住）。
+ * 动画分支 DOM：div(定位层) > div[role="tooltip"][data-slot="base"](m.div，内联 transform/opacity)
+ *                > div[data-slot="content"]；无动画分支（组件自身 disableAnimation，如音量条）
+ *                role="tooltip" 则落在定位层本身。
+ * 选择器只命中 role="tooltip" 这一层，不碰定位层的 top/left，也不改任何布局尺寸。
  * ============================================================ */
 .ui-compat-mode [role="tooltip"],
 .ui-compat-mode [role="tooltip"] * {
@@ -486,7 +492,9 @@ button[data-slot="trigger"][aria-haspopup="listbox"]:not([aria-expanded="true"])
   transition: none !important;
 }
 
-.ui-compat-mode [role="tooltip"] > div:not([data-slot]) {
+.ui-compat-mode [role="tooltip"][data-slot="base"] {
+  animation: none !important;
+  transition: none !important;
   transform: none !important;
   opacity: 1 !important;
 }

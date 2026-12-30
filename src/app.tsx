@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useHref, useNavigate, useRoutes } from "react-router";
 
 import { HeroUIProvider, ToastProvider } from "@heroui/react";
+import { MotionGlobalConfig } from "framer-motion";
 import moment from "moment";
 
 import { TERMS_VERSION } from "@shared/settings/app-settings";
@@ -250,6 +251,15 @@ export function App() {
   const [settingsHydrated, setSettingsHydrated] = useState(() => overlayWindow || useSettings.persist.hasHydrated());
   const termsAcceptedVersion = useSettings(s => s.termsAcceptedVersion);
   const loginGuideCompleted = useSettings(s => s.loginGuideCompleted);
+  const uiCompatMode = useSettings(s => s.uiCompatMode);
+
+  // UI 兼容模式：让 framer-motion 的动画直接落到末帧、不再逐帧合成，从根源消除
+  // 部分 AMD 显卡 + WebView2 下 Tooltip 缩放/淡入的闪屏。只影响动画本身，
+  // 不切换任何 HeroUI 组件的 DOM 结构（早期写法给 HeroUIProvider 传 disableAnimation
+  // 会改掉 Tooltip/Popover/Modal 的包装层与类名，导致布局错乱，不能用）。
+  useEffect(() => {
+    MotionGlobalConfig.skipAnimations = Boolean(uiCompatMode);
+  }, [uiCompatMode]);
 
   // 主窗口设置异步从本地存储水合：完成后才能判断是否展示首次启动条款页，避免已同意用户看到闪屏
   useEffect(() => {
