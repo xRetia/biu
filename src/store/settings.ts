@@ -97,6 +97,7 @@ export const useSettings = create<AppSettings & SettingsActions>()(
           desktopLyricsActiveColor: state.desktopLyricsActiveColor,
           desktopLyricsLineMode: state.desktopLyricsLineMode,
           desktopLyricsWidth: state.desktopLyricsWidth,
+          desktopLyricsShowTranslation: state.desktopLyricsShowTranslation,
           termsAcceptedVersion: state.termsAcceptedVersion,
           loginGuideCompleted: state.loginGuideCompleted,
         };

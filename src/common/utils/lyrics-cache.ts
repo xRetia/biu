@@ -20,8 +20,13 @@ export function broadcastLyricsCacheRefresh(bvid?: string, localKey?: string) {
 }
 
 export async function readLyricsCacheEntry(bvid: string, cid: string): Promise<MusicLyrics | undefined> {
+  return readLyricsCacheByKey(`${bvid}-${cid}`);
+}
+
+export async function readLyricsCacheByKey(key: string): Promise<MusicLyrics | undefined> {
+  if (!key) return undefined;
   const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-  return store?.[`${bvid}-${cid}`];
+  return store?.[key];
 }
 
 let pendingUpdate: Promise<unknown> = Promise.resolve();
@@ -39,16 +44,24 @@ async function runSerialized<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /** 歌词缓存按整份 store 写盘；串行/加锁合并单条更新，避免偏移调整覆盖刚写入的歌词。 */
-export async function updateLyricsCacheEntry(
-  bvid: string,
-  cid: string,
+export function updateLyricsCacheByKey(
+  key: string,
   update: (previous?: MusicLyrics) => MusicLyrics | undefined,
 ): Promise<MusicLyrics | undefined> {
+  if (!key) return Promise.resolve(undefined);
+
   return runSerialized(async () => {
     const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-    const key = `${bvid}-${cid}`;
     const next = update(store?.[key]);
     if (next) await window.electron.setStore(StoreNameMap.LyricsCache, { ...store, [key]: next });
     return next;
   });
+}
+
+export function updateLyricsCacheEntry(
+  bvid: string,
+  cid: string,
+  update: (previous?: MusicLyrics) => MusicLyrics | undefined,
+): Promise<MusicLyrics | undefined> {
+  return updateLyricsCacheByKey(`${bvid}-${cid}`, update);
 }

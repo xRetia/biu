@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 
 import { Tab, Tabs } from "@heroui/react";
 import { useShallow } from "zustand/react/shallow";
+import { shallow } from "zustand/shallow";
 
 import ScrollContainer from "@/components/scroll-container";
 import { useAppUpdateStore } from "@/store/app-update";
@@ -44,6 +45,7 @@ const useSystemSettingsForm = () => {
     desktopLyricsActiveColor,
     desktopLyricsLineMode,
     desktopLyricsWidth,
+    desktopLyricsShowTranslation,
   } = useSettings(
     useShallow(s => ({
       fontFamily: s.fontFamily,
@@ -72,6 +74,7 @@ const useSystemSettingsForm = () => {
       desktopLyricsActiveColor: s.desktopLyricsActiveColor,
       desktopLyricsLineMode: s.desktopLyricsLineMode,
       desktopLyricsWidth: s.desktopLyricsWidth,
+      desktopLyricsShowTranslation: s.desktopLyricsShowTranslation,
     })),
   );
   const updateSettings = useSettings(s => s.update);
@@ -82,8 +85,8 @@ const useSystemSettingsForm = () => {
     })),
   );
 
-  const { control, watch, setValue } = useForm<AppSettings>({
-    defaultValues: {
+  const formDefaults = useMemo(
+    () => ({
       fontFamily,
       primaryColor,
       backgroundColor,
@@ -116,13 +119,60 @@ const useSystemSettingsForm = () => {
       desktopLyricsActiveColor,
       desktopLyricsLineMode,
       desktopLyricsWidth,
-    },
+      desktopLyricsShowTranslation,
+    }),
+    [
+      fontFamily,
+      primaryColor,
+      backgroundColor,
+      borderRadius,
+      downloadPath,
+      closeWindowOption,
+      autoStart,
+      audioQuality,
+      hiddenMenuKeys,
+      displayMode,
+      ffmpegPath,
+      themeMode,
+      pageTransition,
+      showSearchHistory,
+      proxySettings,
+      reportPlayHistory,
+      sideMenuCollapsedCenter,
+      marqueeEnabled,
+      desktopLyricsEnabled,
+      desktopLyricsLocked,
+      desktopLyricsFontSize,
+      desktopLyricsFontFamily,
+      desktopLyricsColor,
+      desktopLyricsActiveColor,
+      desktopLyricsLineMode,
+      desktopLyricsWidth,
+      desktopLyricsShowTranslation,
+    ],
+  );
+
+  const { control, watch, setValue, getValues } = useForm<AppSettings>({
+    defaultValues: formDefaults,
   });
+
+  // 外部改动（如桌面歌词工具条改锁定/译文开关）后把最新 store 值回填进表单；
+  // 只回填与表单当前值不同的字段，不覆盖用户正在表单内操作的其他项。
+  useEffect(() => {
+    for (const key of Object.keys(formDefaults) as Array<keyof typeof formDefaults>) {
+      if (!shallow(getValues(key), formDefaults[key])) {
+        setValue(key, formDefaults[key] as any, { shouldDirty: false, shouldTouch: false });
+      }
+    }
+  }, [formDefaults, getValues, setValue]);
 
   useEffect(() => {
     const subscription = watch((values, { name }) => {
       if (!name) return;
-      const patch = { [name]: (values as any)[name] } as Partial<AppSettings>;
+      const nextValue = (values as any)[name];
+      // 上面 setValue 回填外部变更也会触发 watch：与 store 值一致时跳过，避免回写循环
+      if (shallow(useSettings.getState()[name as keyof AppSettings], nextValue)) return;
+      const patch = { [name]: nextValue } as Partial<AppSettings>;
       updateSettings(patch);
       if (name === "proxySettings" && values.proxySettings && window.electron?.setProxySettings) {
         window.electron.setProxySettings(values.proxySettings as ProxySettings);

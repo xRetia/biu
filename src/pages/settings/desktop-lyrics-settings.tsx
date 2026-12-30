@@ -33,7 +33,14 @@ export const DesktopLyricsSettingsTab = ({ control }: DesktopLyricsSettingsTabPr
         <Controller
           control={control}
           name="desktopLyricsEnabled"
-          render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
+          render={({ field }) => (
+            <Switch
+              aria-label="显示桌面歌词"
+              disableAnimation
+              isSelected={field.value}
+              onValueChange={field.onChange}
+            />
+          )}
         />
       </div>
       {/* 桌面歌词锁定 */}
@@ -45,7 +52,35 @@ export const DesktopLyricsSettingsTab = ({ control }: DesktopLyricsSettingsTabPr
         <Controller
           control={control}
           name="desktopLyricsLocked"
-          render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
+          render={({ field }) => (
+            <Switch
+              aria-label="锁定桌面歌词"
+              disableAnimation
+              isSelected={field.value}
+              onValueChange={field.onChange}
+            />
+          )}
+        />
+      </div>
+      {/* 桌面歌词译文开关：与歌词条工具栏「译」按钮共用同一设置 */}
+      <div className="flex w-full items-center justify-between">
+        <div className="mr-6 space-y-1">
+          <div className="text-medium font-medium">桌面歌词显示译文</div>
+          <div className="text-sm text-zinc-500">
+            开启后在歌词条每句原文下方加一行译文（保留原文），与歌词条工具栏「译」按钮同步
+          </div>
+        </div>
+        <Controller
+          control={control}
+          name="desktopLyricsShowTranslation"
+          render={({ field }) => (
+            <Switch
+              aria-label="桌面歌词显示译文"
+              disableAnimation
+              isSelected={field.value}
+              onValueChange={field.onChange}
+            />
+          )}
         />
       </div>
       {/* 桌面歌词显示模式 */}

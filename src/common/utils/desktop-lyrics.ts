@@ -33,6 +33,8 @@ export interface DesktopLyricsViewSettings {
   lineMode: "single" | "double";
   /** 假名注音开关，来自主界面（同一个设置） */
   furigana: boolean;
+  /** 原文下方显示译文副行开关（点击歌词条「译」按钮切换），原文始终保留 */
+  showTranslation: boolean;
 }
 
 /** 歌词条自身不写设置（多窗口各持一份内存 store，写盘会互相覆盖），所有改动都交给主窗口落盘 */
@@ -40,6 +42,7 @@ export type DesktopLyricsCommand =
   | { type: "init" }
   | { type: "close" }
   | { type: "toggleLock" }
+  | { type: "toggleTranslation" }
   | { type: "fontSize"; value: number }
   | { type: "togglePlay" }
   | { type: "prev" }
@@ -83,6 +86,7 @@ function pickDesktopLyricsView(state: AppSettings): DesktopLyricsViewSettings {
     lineMode: state.desktopLyricsLineMode,
     /** 假名注音跟主界面同一个开关；歌词条自己还要判一遍是不是日语歌词 */
     furigana: state.showLyricsFurigana,
+    showTranslation: state.desktopLyricsShowTranslation,
   };
 }
 
@@ -116,6 +120,10 @@ function handleMessageFromLyrics(command: DesktopLyricsCommand) {
     }
     case "toggleLock": {
       updateSettings({ desktopLyricsLocked: !useSettings.getState().desktopLyricsLocked });
+      break;
+    }
+    case "toggleTranslation": {
+      updateSettings({ desktopLyricsShowTranslation: !useSettings.getState().desktopLyricsShowTranslation });
       break;
     }
     case "fontSize": {

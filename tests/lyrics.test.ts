@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
   decodeLyricEntities,
+  ensureLyricsTranslation,
   getBiliMusicRatio,
   getExternalPlaylistBoundLyrics,
   getLyricsAuto,
@@ -2171,6 +2172,80 @@ describe("机器翻译兜底", () => {
     expect(result?.lyrics).toEqual([{ time: 1000, text: "Hello world" }]);
     expect(result?.tLyrics).toEqual([]);
   });
+
+  test("日语歌词含大量汉字也触发机器翻译，不被误判为中文", async () => {
+    electronMock.getNeteaseLyrics.mockResolvedValue({
+      lrc: {
+        lyric: "[00:01.00]早い早い早い早い早い\n[00:03.00]憎い憎い憎い憎い憎い\n[00:05.00]追いつけないよ",
+      },
+    });
+    electronMock.translateLyrics.mockResolvedValue(["快 快 快 快 快", "讨厌 讨厌 讨厌 讨厌 讨厌", "追不上啊"]);
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+    });
+
+    expect(electronMock.translateLyrics).toHaveBeenCalledWith([
+      "早い早い早い早い早い",
+      "憎い憎い憎い憎い憎い",
+      "追いつけないよ",
+    ]);
+    expect(result?.tLyrics).toEqual([
+      { time: 1000, text: "快 快 快 快 快" },
+      { time: 3000, text: "讨厌 讨厌 讨厌 讨厌 讨厌" },
+      { time: 5000, text: "追不上啊" },
+    ]);
+  });
+
+  test("B 站日语字幕原文没有自带翻译时走机器翻译兜底", async () => {
+    vi.mocked(getWebPlayerInfo).mockResolvedValue({
+      data: {
+        subtitle: { subtitles: [{ lan: "ai-ja", type: 1, ai_type: 0, subtitle_url: "//subtitle.test/ja.json" }] },
+      },
+    } as any);
+    const { getLyric } = await import("@/service/ai-lyrics");
+    vi.mocked(getLyric).mockResolvedValue({
+      body: [
+        { content: "あぁ 遠い夢を追いかけてさ", from: 1, to: 3 },
+        { content: "許されないの", from: 3, to: 5 },
+      ],
+    } as any);
+    electronMock.translateLyrics.mockResolvedValue(["啊啊 追逐遥远的梦想吧", "无法被原谅啊"]);
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "少女A",
+      bvid: "BV1",
+      cid: "1",
+      duration: 242,
+    });
+
+    expect(result?.tLyrics).toEqual([
+      { time: 1000, text: "啊啊 追逐遥远的梦想吧" },
+      { time: 3000, text: "无法被原谅啊" },
+    ]);
+  });
+
+  test("中文为主的歌词（含少量英文/标点）仍不触发机器翻译", async () => {
+    electronMock.getNeteaseLyrics.mockResolvedValue({
+      lrc: { lyric: "[00:01.00]早知如此，何必当初（oh baby）\n[00:03.00]把回忆留在昨天" },
+    });
+
+    const result = await getLyricsAuto({
+      params: { cid: 1 },
+      keyword: "歌姬失格",
+      bvid: "BV1",
+      cid: "1",
+      duration: 301,
+    });
+
+    expect(electronMock.translateLyrics).not.toHaveBeenCalled();
+    expect(result?.tLyrics).toEqual([]);
+  });
 });
 
 describe("外部歌单歌词绑定", () => {
@@ -2271,5 +2346,70 @@ describe("外部歌单歌词绑定", () => {
 
     expect(store["BV8-8"].lyrics).toBe(LRC);
     expect(store["BV8-8"].externalSource).toBe("user");
+  });
+});
+
+describe("跨窗口单飞补翻 ensureLyricsTranslation", () => {
+  const lines: LyricLine[] = [
+    { time: 1000, text: "早い早い早い早い" },
+    { time: 3000, text: "追いつけないよ" },
+  ];
+
+  test("两个窗口同时请求同一首补翻时只调一次翻译接口，结果写回缓存并广播刷新", async () => {
+    const store: Record<string, any> = {
+      "BV1-1": { lyrics: "[00:01.000]早い早い早い早い\n[00:03.000]追いつけないよ", externalSource: "netease" },
+    };
+    electronMock.getStore.mockImplementation(async () => store);
+    electronMock.setStore.mockImplementation(async (_name: string, value: Record<string, any>) => {
+      Object.assign(store, value);
+    });
+    electronMock.translateLyrics.mockImplementation(async (texts: string[]) => {
+      await new Promise(r => setTimeout(r, 20));
+      return texts.map(t => `译:${t}`);
+    });
+
+    const [a, b] = await Promise.all([
+      ensureLyricsTranslation("BV1-1", lines, { bvid: "BV1" }),
+      ensureLyricsTranslation("BV1-1", lines, { bvid: "BV1" }),
+    ]);
+
+    expect(a).toHaveLength(2);
+    expect(b).toEqual(a);
+    expect(electronMock.translateLyrics).toHaveBeenCalledTimes(1);
+    expect(store["BV1-1"].tLyrics).toContain("译:早い早い早い早い");
+    expect(store["BV1-1"].lyrics).toBe("[00:01.000]早い早い早い早い\n[00:03.000]追いつけないよ");
+
+    // 之后再来请求直接命中缓存里的译文，不再请求翻译接口
+    const again = await ensureLyricsTranslation("BV1-1", lines, { bvid: "BV1" });
+    expect(again).toEqual(a);
+    expect(electronMock.translateLyrics).toHaveBeenCalledTimes(1);
+  });
+
+  test("缓存已有官方译文时直接返回缓存译文，不调用机器翻译", async () => {
+    const store: Record<string, any> = {
+      "BV1-2": {
+        lyrics: "[00:01.000]早い早い早い早い\n[00:03.000]追いつけないよ",
+        tLyrics: "[00:01.000]官方快\n[00:03.000]官方追不上",
+      },
+    };
+    electronMock.getStore.mockImplementation(async () => store);
+    electronMock.translateLyrics.mockResolvedValue(["机翻不应出现"]);
+
+    const result = await ensureLyricsTranslation("BV1-2", lines, { bvid: "BV1" });
+
+    expect(result).toEqual([
+      { time: 1000, text: "官方快" },
+      { time: 3000, text: "官方追不上" },
+    ]);
+    expect(electronMock.translateLyrics).not.toHaveBeenCalled();
+  });
+
+  test("中文歌词直接返回空数组，不请求也不写缓存", async () => {
+    const chinese: LyricLine[] = [{ time: 1000, text: "歌姬失格" }];
+    const result = await ensureLyricsTranslation("BV1-3", chinese, { bvid: "BV1" });
+
+    expect(result).toEqual([]);
+    expect(electronMock.translateLyrics).not.toHaveBeenCalled();
+    expect(electronMock.setStore).not.toHaveBeenCalled();
   });
 });

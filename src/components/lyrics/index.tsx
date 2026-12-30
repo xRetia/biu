@@ -15,12 +15,13 @@ import { useExternalPlaylistImportStore } from "@/store/external-playlist-import
 import { usePlayList } from "@/store/play-list";
 import { usePlayProgress } from "@/store/play-progress";
 import { useSettings } from "@/store/settings";
+import { warmupTranslationToken } from "@/tauri/translate";
 import { StoreNameMap } from "@shared/store";
 
 import IconButton from "../icon-button";
 import LyricsSearchModal from "../lyrics-search-modal";
 import FontSizeControl from "./font-size-control";
-import { getLyricsAuto, getExternalPlaylistBoundLyrics } from "./get-lyrics";
+import { ensureLyricsTranslation, getExternalPlaylistBoundLyrics, getLyricsAuto } from "./get-lyrics";
 import { isJapaneseLyrics } from "./kana";
 import { fileUrlToPath, resolveLocalLyrics, songLyricsCacheKey } from "./local-lyrics";
 import OffsetControl from "./offset-control";
@@ -98,6 +99,8 @@ const Lyrics = ({
   const [activeIndex, setActiveIndex] = useState(-1);
   const [isFontSizeOpen, setIsFontSizeOpen] = useState(false);
   const [isOffsetOpen, setIsOffsetOpen] = useState(false);
+  const [translationRetryToken, setTranslationRetryToken] = useState(0);
+  const translationAttemptRef = useRef<{ signature: string; retryToken: number } | null>(null);
 
   /**
    * 后台恢复用的歌词抓取账本。
@@ -372,6 +375,8 @@ const Lyrics = ({
       }
     };
 
+    // 与缓存读取/平台搜歌并行预热翻译令牌，避免搜到歌词后再串行等一轮令牌请求
+    warmupTranslationToken();
     void fetchLyrics();
 
     return () => {
@@ -407,6 +412,32 @@ const Lyrics = ({
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
   }, []);
+
+  const lyricsSignature = useMemo(() => lyrics.map(line => `${line.time}:${line.text}`).join("\n"), [lyrics]);
+
+  /**
+   * 开启翻译但当前歌词没有译文（旧缓存只存了原文、手动采用无译文歌词、上次机翻失败）时，
+   * 经跨窗口单飞补翻并按原行时间戳对齐展示（写回缓存并广播给桌面歌词）。失败不循环重试，重新开关翻译或切歌时再试。
+   */
+  useEffect(() => {
+    if (!showTranslation || isLoading || !lyrics.length || translatedLyrics.length) return;
+
+    const attempted = translationAttemptRef.current;
+    if (attempted?.signature === lyricsSignature && attempted.retryToken === translationRetryToken) return;
+    translationAttemptRef.current = { signature: lyricsSignature, retryToken: translationRetryToken };
+
+    let disposed = false;
+    const playItem = usePlayList.getState().getPlayItem();
+    const localKey = playItem?.source === "local" ? lyricsKey : undefined;
+    void ensureLyricsTranslation(lyricsKey, lyrics, { bvid: playItem?.bvid, localKey }).then(result => {
+      if (disposed || !result.length) return;
+      setTranslatedLyrics(prev => (prev.length ? prev : result));
+    });
+
+    return () => {
+      disposed = true;
+    };
+  }, [showTranslation, isLoading, lyrics, translatedLyrics.length, lyricsSignature, lyricsKey, translationRetryToken]);
 
   const translationMap = useMemo(() => {
     if (!translatedLyrics?.length) return new Map<number, string>();
@@ -505,8 +536,12 @@ const Lyrics = ({
   );
 
   const handleToggleTranslation = useCallback(() => {
-    updateSettings({ showLyricsTranslation: !showTranslation });
-  }, [showTranslation, updateSettings]);
+    const next = !showTranslation;
+    updateSettings({ showLyricsTranslation: next });
+    if (next && !translatedLyrics.length) {
+      setTranslationRetryToken(token => token + 1);
+    }
+  }, [showTranslation, translatedLyrics.length, updateSettings]);
 
   const handleToggleFurigana = useCallback(() => {
     if (!isJapanese) return;
@@ -578,6 +613,7 @@ const Lyrics = ({
       if (nextLyrics) {
         setLyrics(parseLrc(nextLyrics));
         setTranslatedLyrics(nextTLyrics ? parseLrc(nextTLyrics) : []);
+        if (!nextTLyrics) setTranslationRetryToken(token => token + 1);
       }
     },
     [onCloseSearch, parseLrc],

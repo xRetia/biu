@@ -1,8 +1,14 @@
 import { getLyricBindingKey } from "@/common/utils/lyrics-binding";
-import { updateLyricsCacheEntry } from "@/common/utils/lyrics-cache";
+import {
+  broadcastLyricsCacheRefresh,
+  readLyricsCacheByKey,
+  updateLyricsCacheByKey,
+  updateLyricsCacheEntry,
+} from "@/common/utils/lyrics-cache";
 import { getLyric } from "@/service/ai-lyrics";
 import { getWebPlayerInfo, type WebPlayerParams } from "@/service/web-player";
 
+import { isKana } from "./kana";
 import {
   buildSearchQueries,
   compareBySelection,
@@ -22,7 +28,7 @@ import {
 import { getSubtitleTrackUrl, pickAutoSubtitleTrack } from "./subtitle-tracks";
 
 const timeTagPattern = /\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
-const cjkPattern = /[\u2E80-\u9FFF\uF900-\uFAFF]/g;
+const hanCharPattern = /\p{Script=Han}/u;
 
 export function serializeLrcToText(lines: LyricLine[]) {
   return lines
@@ -39,21 +45,27 @@ export function serializeLrcToText(lines: LyricLine[]) {
 }
 
 /**
- * 歌词原文以汉字为主（中文歌）时跳过机器翻译，避免把歌词“翻译”成没意义的转述
+ * 歌词原文以汉字为主（中文歌）时跳过机器翻译，避免把歌词“翻译”成没意义的转述。
+ * 注意日语同样大量用汉字，且 CJK 区间包含平/片假名与日文标点：假名占比 ≥ 15% 必须按日语放行机翻，
+ * 汉字也只按 Script=Han 统计（不含假名、谚文、日文标点）。
  */
 function isMostlyChinese(text: string) {
-  const letters = text.replace(/\s/g, "");
-  if (!letters) return false;
-  const cjk = letters.match(cjkPattern)?.length ?? 0;
+  const chars = Array.from(text.replace(/\s/g, ""));
+  if (!chars.length) return false;
 
-  return cjk / letters.length > 0.3;
+  const kanaCount = chars.filter(char => isKana(char)).length;
+  if (kanaCount / chars.length >= 0.15) return false;
+
+  const hanCount = chars.filter(char => hanCharPattern.test(char)).length;
+
+  return hanCount / chars.length > 0.3;
 }
 
 /**
  * 歌词源没有自带翻译时，用 Bing 机器翻译兜底生成一行对一行的译文；
  * 失败或结果过少时返回空数组，不影响原歌词展示
  */
-async function translateLyricLines(lines: LyricLine[]): Promise<LyricLine[]> {
+export async function translateLyricLines(lines: LyricLine[]): Promise<LyricLine[]> {
   if (!lines.length || isMostlyChinese(lines.map(line => line.text).join(""))) return [];
 
   try {
@@ -69,6 +81,70 @@ async function translateLyricLines(lines: LyricLine[]): Promise<LyricLine[]> {
 
     return [];
   }
+}
+
+/** 同上下文无 Web Locks 时的兜底串行队列 */
+const pendingCacheKeyTasks = new Map<string, Promise<unknown>>();
+
+function withLyricsTranslationLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.locks?.request) {
+    return navigator.locks.request(`biu:translate:${key}`, task) as Promise<T>;
+  }
+
+  const prev = pendingCacheKeyTasks.get(key) ?? Promise.resolve();
+  const next = prev.then(task, task);
+  pendingCacheKeyTasks.set(key, next);
+  const cleanup = () => {
+    if (pendingCacheKeyTasks.get(key) === next) pendingCacheKeyTasks.delete(key);
+  };
+  next.then(cleanup, cleanup);
+  return next;
+}
+
+/**
+ * 为已有原文但缺译文的歌词补齐机器翻译并写回缓存（跨窗口单飞）：
+ * 用 Web Locks 串行化同一缓存 key 的补翻，第一个窗口翻完写盘后，其他窗口进锁先读缓存直接拿结果，
+ * 不会重复打机器翻译接口；写盘后广播 `lyricsCacheRefresh` 通知歌词条/覆盖窗刷新。
+ */
+export function ensureLyricsTranslation(
+  key: string,
+  lines: LyricLine[],
+  options?: { bvid?: string; localKey?: string },
+): Promise<LyricLine[]> {
+  if (!key || !lines.length || isMostlyChinese(lines.map(line => line.text).join(""))) {
+    return Promise.resolve([]);
+  }
+
+  return withLyricsTranslationLock(key, async () => {
+    const cached = await readLyricsCacheByKey(key).catch(() => undefined);
+    const cachedT = cached?.tLyrics ? parseLrcToLines(cached.tLyrics) : [];
+    const timeSet = new Set(lines.map(line => line.time));
+    if (cachedT.length && cachedT.every(item => timeSet.has(item.time))) {
+      return cachedT;
+    }
+
+    const translated = await translateLyricLines(lines);
+    if (!translated.length) return [];
+
+    const tLyricsText = serializeLrcToText(translated);
+    const stored = await updateLyricsCacheByKey(key, previous => {
+      if (previous?.tLyrics) return previous;
+      if (previous?.lyrics) {
+        const prevLines = parseLrcToLines(previous.lyrics);
+        const sameLyrics =
+          prevLines.length === lines.length &&
+          prevLines.every((line, index) => line.time === lines[index].time && line.text === lines[index].text);
+        if (!sameLyrics) return previous;
+        return { ...previous, tLyrics: tLyricsText };
+      }
+
+      return { ...previous, lyrics: serializeLrcToText(lines), tLyrics: tLyricsText };
+    }).catch(() => undefined);
+
+    if (stored?.tLyrics) broadcastLyricsCacheRefresh(options?.bvid, options?.localKey);
+
+    return translated;
+  });
 }
 
 /** 音乐占位内容（时长）最多允许占 40%，超过就判定为 AI 生成的空字幕 */

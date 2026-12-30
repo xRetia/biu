@@ -160,7 +160,7 @@
         <ul>
           <li><strong>哔哩哔哩</strong>：登录、搜索、播放地址、字幕、收藏、评论、历史记录等接口，请求会携带本机保存的登录 Cookie 与匿名设备标识。开启「上报播放历史」（默认开启，可在设置中关闭）时，会向 B 站上报播放的视频与进度，用于同步 B 站观看记录。</li>
           <li><strong>网易云音乐、QQ 音乐、酷狗音乐</strong>：导入外部歌单、搜索与获取歌词时，会发送歌单链接 ID、歌曲标识、歌名 / 歌手等搜索关键词。</li>
-          <li><strong>微软翻译</strong>：开启歌词翻译时，会将歌词文本发送至 <code>edge.microsoft.com</code> 进行机器翻译。</li>
+          <li><strong>微软 Bing 翻译</strong>：开启歌词翻译且歌词没有自带译文时，会将歌词文本发送至 <code>cn.bing.com</code>（必要时为 <code>www.bing.com</code>）进行机器翻译。</li>
           <li><strong>一起听（BiuRoom）</strong>：连接你选择的房间服务器（默认为 <code>wss://biumusic.xyz</code>，也可自建）后，房间内的昵称、聊天消息、播放队列与播放状态会在房间成员之间同步。</li>
           <li><strong>GitHub</strong>：检查应用更新时，会请求 <code>api.github.com</code> 上的 Releases 列表。</li>
           <li><strong>图片与媒体 CDN</strong>：加载封面、头像与音频流时，会访问对应平台的 CDN。</li>

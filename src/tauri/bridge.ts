@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import axios from "axios";
 
 import { tauriAdapter } from "@/tauri/axios-adapter";
+import { translateTextsToZh } from "@/tauri/translate";
 
 function detectPlatform(): AppPlatForm {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
@@ -130,53 +131,6 @@ interface KugouLyricSearchResponse {
 interface KugouLyricDownloadResponse {
   content?: string;
   status?: number;
-}
-
-interface TranslateTextResponseItem {
-  translations?: Array<{ text?: string }>;
-}
-
-const TRANSLATE_MAX_ITEMS = 20;
-const TRANSLATE_MAX_CHARS = 3000;
-
-function splitChunks(texts: string[]): string[][] {
-  const chunks: string[][] = [];
-  let current: string[] = [];
-  let chars = 0;
-
-  for (const text of texts) {
-    if (current.length >= TRANSLATE_MAX_ITEMS || (current.length && chars + text.length > TRANSLATE_MAX_CHARS)) {
-      chunks.push(current);
-      current = [];
-      chars = 0;
-    }
-    current.push(text);
-    chars += text.length;
-  }
-  if (current.length) chunks.push(current);
-
-  return chunks;
-}
-
-async function translateTextsToZh(texts: string[]): Promise<string[]> {
-  const results: string[] = [];
-
-  for (const chunk of splitChunks(texts)) {
-    const responses = await httpJson<TranslateTextResponseItem[]>(
-      "https://edge.microsoft.com/translate/translatetext?from=&to=zh-Hans&isEnterpriseClient=false",
-      { method: "POST", headers: { "Content-Type": "application/json" }, body: chunk },
-    );
-
-    if (!Array.isArray(responses) || responses.length !== chunk.length) {
-      throw new Error(`翻译结果数量不匹配：期望 ${chunk.length}，实际 ${responses?.length ?? 0}`);
-    }
-
-    for (const response of responses) {
-      results.push(response.translations?.[0]?.text ?? "");
-    }
-  }
-
-  return results;
 }
 
 let systemVersion = "";

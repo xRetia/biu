@@ -168,6 +168,7 @@ pnpm knip             # 检查未使用的代码
 - 状态：走独立通道 `BroadcastChannel("desktop-lyrics-sync-channel")`，不与小窗共用，避免同一状态被推送两次
 - 归属：主窗口是设置的唯一写入方（多窗口各持一份内存 settings，歌词条直接写盘会互相覆盖）；歌词条只发命令 + 乐观更新本地 UI
 - 控制器：`startDesktopLyricsController()`（`src/common/utils/desktop-lyrics.ts`）在主窗口按 `desktopLyricsEnabled/Locked` 驱动窗口创建、销毁与穿透切换
+- 译文显示：设置项 `desktopLyricsShowTranslation` 控制歌词条在原文下方显示译文副行（原文保留），歌词条工具栏「译」按钮发 `toggleTranslation` 命令由主窗口统一落盘；译文与主界面共用 `ensureLyricsTranslation`（Web Locks 单飞补翻 + 写回缓存 + `lyricsCacheRefresh` 广播同步）
 
 ## 开发注意事项
 

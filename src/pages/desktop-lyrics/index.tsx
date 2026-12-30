@@ -24,11 +24,17 @@ import {
 } from "@/common/utils/desktop-lyrics";
 import { canReuseCachedLyrics, getLyricBindingKey } from "@/common/utils/lyrics-binding";
 import { readLyricsCacheEntry } from "@/common/utils/lyrics-cache";
-import { getExternalPlaylistBoundLyrics, getLyricsAuto, parseLrcToLines } from "@/components/lyrics/get-lyrics";
+import {
+  ensureLyricsTranslation,
+  getExternalPlaylistBoundLyrics,
+  getLyricsAuto,
+  parseLrcToLines,
+} from "@/components/lyrics/get-lyrics";
 import { isJapaneseLyrics } from "@/components/lyrics/kana";
 import { localLyricsCacheKey, resolveLocalLyrics } from "@/components/lyrics/local-lyrics";
 import MarqueeText from "@/components/marquee-text";
 import { useSettings } from "@/store/settings";
+import { warmupTranslationToken } from "@/tauri/translate";
 import { StoreNameMap } from "@shared/store";
 
 import { useTransparentDocument } from "./use-style";
@@ -41,6 +47,14 @@ const TOOLBAR_RESERVE = 32;
 
 /** 没有下一行时间戳时的兜底行时长（ms），用于逐行进度擦除 */
 const FALLBACK_LINE_DURATION = 4000;
+
+/** 译文副行颜色：跟随未唱色但降到 0.78 透明度，和原文拉开层次（非 #RRGGBB 时退回半透明白） */
+const secondaryColor = (value: string) => {
+  const match = value.trim().match(/^#([0-9a-f]{6})$/i);
+  if (!match) return "rgba(255, 255, 255, 0.78)";
+  const n = Number.parseInt(match[1], 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, 0.78)`;
+};
 
 /**
  * 裁切框与文字之间的横向留白：`0 8px 22px` 那层柔光向左右各铺约 24px，
@@ -177,6 +191,7 @@ const LyricLineView = ({
   activeColor,
   current,
   html,
+  className,
 }: {
   text: string;
   fontSize: number;
@@ -185,6 +200,7 @@ const LyricLineView = ({
   activeColor: string;
   current: boolean;
   html?: string;
+  className?: string;
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [textWidth, setTextWidth] = useState(0);
@@ -223,6 +239,7 @@ const LyricLineView = ({
         // 几个字的歌词会贴在这大条的左边。要滚起来时反过来必须顶到左边
         overflowW > 0 ? "justify-start" : "justify-center",
         current && "desktop-lyrics-row--current",
+        className,
       )}
     >
       {/* 一份文案，位移由已唱比例给（见 app.css .desktop-lyrics-track）：
@@ -249,6 +266,7 @@ const DesktopLyrics = () => {
       activeColor: s.desktopLyricsActiveColor,
       lineMode: s.desktopLyricsLineMode,
       furigana: s.showLyricsFurigana,
+      showTranslation: s.desktopLyricsShowTranslation,
     })),
   );
 
@@ -256,16 +274,18 @@ const DesktopLyrics = () => {
   // 两个窗口各持一份内存 settings，歌词条直接写盘会把主窗口的旧值覆盖回去
   const [local, setLocal] = useState<DesktopLyricsViewSettings | null>(null);
   const view = local ?? persisted;
-  const { fontFamily, fontSize, locked, color, activeColor, lineMode, furigana } = view;
+  const { fontFamily, fontSize, locked, color, activeColor, lineMode, furigana, showTranslation } = view;
 
   const [snapshot, setSnapshot] = useState<MiniPlayerMainStateSnapshot | null>(null);
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
+  const [translatedLyrics, setTranslatedLyrics] = useState<LyricLine[]>([]);
   const [activeLyricIndex, setActiveLyricIndex] = useState(-1);
   const [isPointerInside, setIsPointerInside] = useState(false);
 
   const bcRef = useRef<BroadcastChannel | null>(null);
   const pillRef = useRef<HTMLDivElement | null>(null);
   const loadedKeyRef = useRef("");
+  const lyricsCacheKeyRef = useRef("");
   const lyricsRequestIdRef = useRef(0);
   const snapshotRef = useRef<MiniPlayerMainStateSnapshot | null>(null);
   const hitRectKeyRef = useRef("");
@@ -346,13 +366,26 @@ const DesktopLyrics = () => {
   }, []);
 
   const send = (
-    type: "close" | "toggleLock" | "fontSize" | "togglePlay" | "prev" | "next",
+    type: "close" | "toggleLock" | "toggleTranslation" | "fontSize" | "togglePlay" | "prev" | "next",
     payload?: Record<string, number>,
   ) => {
     bcRef.current?.postMessage({
       from: "desktop-lyrics",
       data: payload ? { type, ...payload } : { type },
       ts: Date.now(),
+    });
+  };
+
+  const backfillMissingTranslation = (
+    cacheKey: string,
+    lines: LyricLine[],
+    requestId: number,
+    refresh: { bvid?: string; localKey?: string },
+  ) => {
+    if (!cacheKey || !lines.length) return;
+    void ensureLyricsTranslation(cacheKey, lines, refresh).then(translated => {
+      if (requestId !== lyricsRequestIdRef.current || !translated.length) return;
+      setTranslatedLyrics(prev => (prev.length ? prev : translated));
     });
   };
 
@@ -370,10 +403,15 @@ const DesktopLyrics = () => {
     if (!force && loadedKeyRef.current === key) return;
     loadedKeyRef.current = key;
     const requestId = ++lyricsRequestIdRef.current;
+    lyricsCacheKeyRef.current = `${bvid}-${cid}`;
+    warmupTranslationToken();
 
-    // 切歌或切换绑定瞬间先清空上一首的歌词，避免读缓存/搜索期间继续显示旧歌词
-    lyricsRef.current = [];
-    setLyrics([]);
+    // 切歌或切换绑定瞬间先清空上一首的歌词；缓存刷新（如补翻完成）保留当前行避免闪一下标题
+    if (!force) {
+      lyricsRef.current = [];
+      setLyrics([]);
+      setTranslatedLyrics([]);
+    }
 
     try {
       const cached = await readLyricsCacheEntry(bvid, cid);
@@ -381,6 +419,7 @@ const DesktopLyrics = () => {
       offsetRef.current = typeof cached?.offset === "number" ? cached.offset : 0;
       const cachedUsable = canReuseCachedLyrics(cached, binding ? getLyricBindingKey(binding) : undefined);
       let lines = cachedUsable ? parseLrcToLines(cached.lyrics) : [];
+      let tLines = cachedUsable && cached?.tLyrics ? parseLrcToLines(cached.tLyrics) : [];
       if (!lines.length) {
         const params: WebPlayerParams = { cid: Number(cid) };
         if (bvid) params.bvid = bvid;
@@ -395,13 +434,18 @@ const DesktopLyrics = () => {
               artist: binding.artist || artist,
             })
           : await getLyricsAuto({ params, keyword: songTitle || "", bvid, cid, duration, artist });
-        if (result?.lyrics.length) lines = result.lyrics;
+        if (result?.lyrics.length) {
+          lines = result.lyrics;
+          tLines = result.tLyrics ?? [];
+        }
       }
 
       if (requestId !== lyricsRequestIdRef.current) return;
       lyricsRef.current = lines;
       setLyrics(lines);
+      setTranslatedLyrics(tLines);
       syncLyricClock(performance.now());
+      if (!tLines.length) backfillMissingTranslation(`${bvid}-${cid}`, lines, requestId, { bvid });
     } catch {
       if (requestId !== lyricsRequestIdRef.current) return;
       // 静默失败：歌词条无歌词时回落到标题
@@ -410,13 +454,18 @@ const DesktopLyrics = () => {
   };
 
   // 本地歌曲：无 bvid/cid，走 local-<playId> 缓存 + 同目录 .lrc + 互联网搜索链
-  const loadLocalLyrics = async (key: string, state: MiniPlayerMainStateSnapshot) => {
+  const loadLocalLyrics = async (key: string, state: MiniPlayerMainStateSnapshot, force = false) => {
     if (!state.playId) return;
     loadedKeyRef.current = key;
     const requestId = ++lyricsRequestIdRef.current;
+    lyricsCacheKeyRef.current = key;
+    warmupTranslationToken();
 
-    lyricsRef.current = [];
-    setLyrics([]);
+    if (!force) {
+      lyricsRef.current = [];
+      setLyrics([]);
+      setTranslatedLyrics([]);
+    }
 
     try {
       const result = await resolveLocalLyrics({
@@ -434,9 +483,12 @@ const DesktopLyrics = () => {
       offsetRef.current = typeof cached?.offset === "number" ? cached.offset : 0;
 
       const lines = result?.lyrics ?? [];
+      const tLines = result?.tLyrics?.length ? result.tLyrics : cached?.tLyrics ? parseLrcToLines(cached.tLyrics) : [];
       lyricsRef.current = lines;
       setLyrics(lines);
+      setTranslatedLyrics(tLines);
       syncLyricClock(performance.now());
+      if (!tLines.length) backfillMissingTranslation(key, lines, requestId, { localKey: key });
     } catch {
       if (requestId !== lyricsRequestIdRef.current) return;
       // 静默失败：歌词条无歌词时回落到标题
@@ -481,7 +533,7 @@ const DesktopLyrics = () => {
           current.playId &&
           ev.data.localKey === localLyricsCacheKey(current.playId)
         ) {
-          void loadLocalLyrics(ev.data.localKey, current);
+          void loadLocalLyrics(ev.data.localKey, current, true);
         }
         return;
       }
@@ -513,8 +565,10 @@ const DesktopLyrics = () => {
       } else if (loadedKeyRef.current) {
         lyricsRequestIdRef.current += 1;
         loadedKeyRef.current = "";
+        lyricsCacheKeyRef.current = "";
         lyricsRef.current = [];
         setLyrics([]);
+        setTranslatedLyrics([]);
       }
     };
 
@@ -563,10 +617,22 @@ const DesktopLyrics = () => {
     return window.electron.onDesktopLyricsHit?.(hit => setIsPointerInside(hit));
   }, [locked]);
 
+  const translationMap = useMemo(() => {
+    const map = new Map<number, string>();
+    translatedLyrics.forEach(item => {
+      if (item.text.trim()) map.set(item.time, item.text.trim());
+    });
+    return map;
+  }, [translatedLyrics]);
+
   const title = snapshot?.title;
   const activeLine = activeLyricIndex >= 0 ? (lyrics[activeLyricIndex]?.text.trim() ?? "") : "";
   const nextLine = activeLyricIndex >= 0 ? (lyrics[activeLyricIndex + 1]?.text.trim() ?? "") : "";
+  // 原文始终作为主行；开启「译」时在原文下方按同一时间戳补一行译文副行，无译文则不占空行
+  const activeTranslation = activeLyricIndex >= 0 ? (translationMap.get(lyrics[activeLyricIndex]?.time) ?? "") : "";
+  const nextTranslation = activeLyricIndex >= 0 ? (translationMap.get(lyrics[activeLyricIndex + 1]?.time) ?? "") : "";
   const text = activeLine || title || "";
+  const translationColor = secondaryColor(color);
   const isPlaying = snapshot?.isPlaying ?? false;
   const ownerName = snapshot?.ownerName;
   const titleLabel = title ? (ownerName ? `${title} - ${ownerName}` : title) : "";
@@ -645,6 +711,26 @@ const DesktopLyrics = () => {
     };
   }, [furigana, isJapanese, activeLine, nextLine, furiganaDictStatus, furiganaReadyToken]);
 
+  const handleToggleTranslation = () => {
+    const next = !showTranslation;
+    setLocal({ ...view, showTranslation: next });
+    send("toggleTranslation");
+
+    // 译文还没就绪时主动补一次（跨窗口单飞，已翻过的直接读缓存立即返回）
+    if (next && !translatedLyrics.length && lyrics.length) {
+      const requestId = lyricsRequestIdRef.current;
+      const key = lyricsCacheKeyRef.current;
+      const isLocal = snapshotRef.current?.source === "local";
+      void ensureLyricsTranslation(key, lyrics, {
+        bvid: isLocal ? undefined : snapshotRef.current?.bvid,
+        localKey: isLocal ? key : undefined,
+      }).then(result => {
+        if (requestId !== lyricsRequestIdRef.current || !result.length) return;
+        setTranslatedLyrics(result);
+      });
+    }
+  };
+
   // 双行：当前句与下一句各占一行，行位置由当前句序号的奇偶决定。
   // 换行时高亮只是从一行移到另一行，下一句原地变成当前句，文字不会上下跳动。
   const isDouble = lineMode === "double" && Boolean(activeLine) && Boolean(nextLine);
@@ -652,14 +738,14 @@ const DesktopLyrics = () => {
     isDouble
       ? activeLyricIndex % 2 === 0
         ? [
-            { line: activeLine, current: true },
-            { line: nextLine, current: false },
+            { line: activeLine, translation: activeTranslation, current: true },
+            { line: nextLine, translation: nextTranslation, current: false },
           ]
         : [
-            { line: nextLine, current: false },
-            { line: activeLine, current: true },
+            { line: nextLine, translation: nextTranslation, current: false },
+            { line: activeLine, translation: activeTranslation, current: true },
           ]
-      : [{ line: text, current: true }]
+      : [{ line: text, translation: activeTranslation, current: true }]
   ).map(row => ({ ...row, html: furiganaMap[row.line] || undefined }));
 
   // 无播放内容时整条留空，不画出可见矩形
@@ -675,7 +761,8 @@ const DesktopLyrics = () => {
         className={clx(
           // mb-10：给文字下那圈柔光投影（约 30px）留出窗口内的绘制空间，贴边会被窗口边缘切掉
           // w-fit：短歌词时这条只包住字，命中判定不摊满整屏；min-w-0 才允许被裁切框夹住
-          "mb-10 flex w-fit min-w-0 flex-col items-center gap-1",
+          "mb-10 flex w-fit min-w-0 flex-col items-center",
+          isDouble && showTranslation ? "gap-3" : "gap-1",
           !locked && isPointerInside && "window-drag",
         )}
       >
@@ -714,6 +801,19 @@ const DesktopLyrics = () => {
               {locked ? <RiLockLine size={14} /> : <RiLockUnlockLine size={14} />}
             </ToolbarButton>
             <ToolbarButton
+              label={showTranslation ? "隐藏译文副行（当前：原文 + 译文）" : "显示译文（原文下方）"}
+              onPress={handleToggleTranslation}
+            >
+              <span
+                className={clx(
+                  "flex size-5 items-center justify-center rounded-full text-[11px] leading-none font-bold",
+                  showTranslation ? "bg-white text-black" : "text-white/80",
+                )}
+              >
+                译
+              </span>
+            </ToolbarButton>
+            <ToolbarButton
               label="减小字号"
               onPress={() => {
                 const next = Math.max(DESKTOP_LYRICS_FONT_SIZE_MIN, fontSize - DESKTOP_LYRICS_FONT_SIZE_STEP);
@@ -745,16 +845,31 @@ const DesktopLyrics = () => {
         )}
 
         {rows.map(row => (
-          <LyricLineView
+          <div
             key={`${row.current ? "c" : "n"}-${row.line}`}
-            text={row.line}
-            fontSize={fontSize}
-            fontFamily={fontFamily}
-            color={color}
-            activeColor={activeColor}
-            current={row.current}
-            html={row.html}
-          />
+            className={clx("flex w-full flex-col items-center", showTranslation && row.translation && "gap-1")}
+          >
+            <LyricLineView
+              text={row.line}
+              fontSize={fontSize}
+              fontFamily={fontFamily}
+              color={color}
+              activeColor={activeColor}
+              current={row.current}
+              html={row.html}
+            />
+            {showTranslation && row.translation ? (
+              <LyricLineView
+                text={row.translation}
+                fontSize={Math.max(13, Math.round(fontSize * 0.62))}
+                fontFamily={fontFamily}
+                color={translationColor}
+                activeColor={activeColor}
+                current={row.current}
+                className="desktop-lyrics-translation"
+              />
+            ) : null}
+          </div>
         ))}
       </div>
     </div>
