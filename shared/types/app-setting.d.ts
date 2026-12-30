@@ -27,6 +27,8 @@ interface AppSettings {
   ffmpegPath?: string;
   themeMode: ThemeMode;
   pageTransition: PageTransition;
+  /** UI 兼容模式：停用 Tooltip 等组件动画，避免部分显卡/WebView2 环境下闪烁 */
+  uiCompatMode: boolean;
   showSearchHistory: boolean;
   proxySettings: ProxySettings;
   sideMenuCollapsed: boolean;

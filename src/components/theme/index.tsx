@@ -14,13 +14,14 @@ interface Props {
 }
 
 const Theme = ({ children }: Props) => {
-  const { themeMode, fontFamily, primaryColor, borderRadius, backgroundColor } = useSettings(
+  const { themeMode, fontFamily, primaryColor, borderRadius, backgroundColor, uiCompatMode } = useSettings(
     useShallow(s => ({
       themeMode: s.themeMode,
       fontFamily: s.fontFamily,
       primaryColor: s.primaryColor,
       borderRadius: s.borderRadius,
       backgroundColor: s.backgroundColor,
+      uiCompatMode: s.uiCompatMode,
     })),
   );
 
@@ -64,6 +65,8 @@ const Theme = ({ children }: Props) => {
 
     root.classList.remove("light", "dark");
     root.classList.add(themeName);
+    // UI 兼容模式：根节点挂类名，由 app.css 里的覆盖规则停用 Tooltip 动画
+    root.classList.toggle("ui-compat-mode", Boolean(uiCompatMode));
     root.style.colorScheme = themeName;
 
     const rootStyle = root.style;
@@ -87,7 +90,7 @@ const Theme = ({ children }: Props) => {
 
     const validFontFamily = fontFamily === "system-default" ? "system-ui" : fontFamily;
     rootStyle.fontFamily = validFontFamily || rootStyle.fontFamily;
-  }, [fontFamily, primaryColor, borderRadius, themeMode, systemTheme, backgroundColor]);
+  }, [fontFamily, primaryColor, borderRadius, themeMode, systemTheme, backgroundColor, uiCompatMode]);
 
   const contextValue = useMemo(() => ({ theme: resolveTheme(themeMode, systemTheme) }), [themeMode, systemTheme]);
 
