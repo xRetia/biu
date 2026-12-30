@@ -24,7 +24,7 @@ import { joinSyncplayRoom, leaveSyncplayRoom } from "@/common/utils/syncplay-con
 import { encodeSyncplayFile } from "@/common/utils/syncplay-file";
 import { getSyncplayHooks } from "@/common/utils/syncplay-hooks";
 import { encodeRoomControl } from "@/common/utils/syncplay-room-control";
-import { audio, usePlayList } from "@/store/play-list";
+import { audio, getQueueRevision, usePlayList } from "@/store/play-list";
 import { useSyncplayStore } from "@/store/syncplay";
 
 class FakeWebSocket {
@@ -164,8 +164,43 @@ describe("一起听同曲恢复", () => {
       State: { playstate: { position: audio.duration, paused: false }, ignoringOnTheFly: { client: 1 } },
     });
     audio.pause();
+    const revision = getQueueRevision();
     audio.onended?.call(audio, new Event("ended"));
     expect(usePlayList.getState().playId).toBe(next.id);
+    expect(getQueueRevision()).toBe(revision);
+    await usePlayList.getState().next();
+    expect(getQueueRevision()).not.toBe(revision);
+  });
+
+  it("房间列表回声不会中止加载，但成员真实添加歌曲会保护新队列", async () => {
+    const socket = await joinHostRoom();
+    const before = getQueueRevision();
+    const files = useSyncplayStore.getState().playlist;
+    socket.serverSend({ Set: { playlistChange: { user: "me", files } } });
+    socket.serverSend({ Set: { playlistChange: { user: "guest", files } } });
+    expect(getQueueRevision()).toBe(before);
+    const added = encodeSyncplayFile({ type: "audio", sid: 53, title: "C" })!;
+    socket.serverSend({ Set: { playlistChange: { user: "guest", files: [...files, added] } } });
+    expect(usePlayList.getState().list.map(track => track.sid)).toEqual([51, 52, 53]);
+    expect(getQueueRevision()).not.toBe(before);
+  });
+
+  it("房主自动展开同一 BV 的分 P 不会覆盖听众的排队意图，新增不同视频会", async () => {
+    const socket = await joinHostRoom();
+    useSyncplayStore.getState().setHostName("host");
+    const mv = { type: "mv" as const, bvid: "BV1xx411c7mD", title: "A" };
+    const b = encodeSyncplayFile(trackB)!;
+    const original = [encodeSyncplayFile(mv)!, b];
+    socket.serverSend({ Set: { playlistChange: { user: "host", files: original } } });
+    expect(usePlayList.getState().list).toMatchObject([{ bvid: mv.bvid }, { sid: trackB.sid }]);
+    const revision = getQueueRevision();
+    const parts = [1, 2, 3].map(pageIndex => encodeSyncplayFile({ ...mv, pageIndex, cid: String(pageIndex) })!);
+    socket.serverSend({ Set: { playlistChange: { user: "host", files: [...parts, b] } } });
+    expect(usePlayList.getState().list).toHaveLength(4);
+    expect(getQueueRevision()).toBe(revision);
+    const other = encodeSyncplayFile({ ...mv, bvid: "BV1xx411c7mE" })!;
+    socket.serverSend({ Set: { playlistChange: { user: "host", files: [...parts, b, other] } } });
+    expect(getQueueRevision()).not.toBe(revision);
   });
 
   it("切歌时不会把旧曲残留进度当成新曲进度上报", async () => {

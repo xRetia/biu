@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, beforeEach, vi } from "vitest";
 import type { PlayItem } from "@/store/play-list";
 
 import { PlayMode } from "@/common/constants/audio";
-import { usePlayList } from "@/store/play-list";
+import { getQueueRevision, usePlayList } from "@/store/play-list";
 
 vi.mock("@/common/utils/audio", () => ({
   getAudioUrl: vi.fn(async () => ({ audioUrl: "https://audio.test/a.mp3", isLossless: false })),
@@ -976,8 +976,10 @@ describe("切歌时拿不到播放链接", () => {
     const { getDashUrl } = await import("@/common/utils/audio");
     const play = vi.spyOn(usePlayList.getState().getAudio(), "play");
     switchTo([mvItem("a", { cid: undefined }), mvItem("b")], "a");
+    const revision = getQueueRevision();
     await vi.advanceTimersByTimeAsync(10);
     expect(usePlayList.getState().list.map(item => item.cid)).toEqual(["11", "12", "cid_b"]);
+    expect(getQueueRevision()).toBe(revision);
     expect(play).toHaveBeenCalledTimes(1);
     await usePlayList.getState().play({ type: "mv", bvid: "BV_b", title: "b" });
     await vi.advanceTimersByTimeAsync(10);
@@ -1086,8 +1088,10 @@ describe("切歌时拿不到播放链接", () => {
       .mockResolvedValueOnce({ isLossless: false } as any);
 
     switchTo([mvItem("a"), mvItem("b")], "a");
+    const revision = getQueueRevision();
     await vi.advanceTimersByTimeAsync(1100 + 1600);
 
+    expect(getQueueRevision()).toBe(revision);
     expect(usePlayList.getState().playId).toBe("b");
     expect(await toastTitles()).toContain("《a》无法播放，已跳到下一首");
   });

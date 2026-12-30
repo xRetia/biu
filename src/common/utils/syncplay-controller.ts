@@ -46,7 +46,15 @@ import { formatUrlProtocol } from "@/common/utils/url";
 import { getAudioSongInfo } from "@/service/audio-song-info";
 import { getWebInterfaceView } from "@/service/web-interface-view";
 import { useBBPTokenStore } from "@/store/bbp-token";
-import { audio, isSame, restorePlaybackSession, usePlayList, type PlayData, type PlayItem } from "@/store/play-list";
+import {
+  audio,
+  isSame,
+  markQueueEdit,
+  restorePlaybackSession,
+  usePlayList,
+  type PlayData,
+  type PlayItem,
+} from "@/store/play-list";
 import { usePlayProgress } from "@/store/play-progress";
 import { persistSyncplayConnection, useSyncplayStore } from "@/store/syncplay";
 import { useUser } from "@/store/user";
@@ -967,6 +975,23 @@ function handleRoomControl(sender: string, message: RoomControlMessage) {
   }
 }
 
+/** 房主端解析分 P 时可能把 [A, B] 补成 [A1, A2, B]。原条目仍须按原顺序全部保留。 */
+function onlyExpandedParts(before: PlayData[], after: PlayData[]) {
+  if (after.length <= before.length) return false;
+  let cursor = 0;
+  for (const [index, track] of after.entries()) {
+    if (before[cursor]?.id === track.id) {
+      cursor++;
+      continue;
+    }
+    const previous = after[index - 1];
+    if (!previous?.bvid || previous.bvid !== track.bvid || track.pageIndex !== (previous.pageIndex ?? 1) + 1) {
+      return false;
+    }
+  }
+  return cursor === before.length;
+}
+
 function mirrorRoomPlaylist(tracks: string[]) {
   const current = usePlayList.getState().list;
   const next: PlayData[] = [];
@@ -996,7 +1021,7 @@ function mirrorRoomPlaylist(tracks: string[]) {
   const same = current.length === next.length && current.every((item, index) => item.id === next[index].id);
   if (same) {
     hydrateRoomTrackMeta(tracks);
-    return;
+    return false;
   }
   withSyncplayBypass(() => {
     usePlayList.setState(state => {
@@ -1006,6 +1031,7 @@ function mirrorRoomPlaylist(tracks: string[]) {
     });
   });
   hydrateRoomTrackMeta(tracks);
+  return !onlyExpandedParts(current, next);
 }
 
 function playLocalRoomFile(index: number) {
@@ -1291,10 +1317,10 @@ async function switchToRemoteTrack(track: SyncplayTrack, targetKey: string) {
     const existing = findPlayDataByTrack(track);
     if (existing) {
       // playListItem 在曲目已存在时会设置 playId 并记录随机历史；同一首但音频未加载/暂停时会 resume 起播
-      await withSyncplayBypass(() => usePlayList.getState().playListItem(existing.id));
+      await withSyncplayBypass(() => usePlayList.getState().playListItem(existing.id, "room-sync"));
     } else {
       await withSyncplayBypass(async () => {
-        await usePlayList.getState().play(toPlayItem(track));
+        await usePlayList.getState().play(toPlayItem(track), "room-sync");
       });
     }
     if (seq === switchSeq) await waitForPrepared(track, seq);
@@ -1594,10 +1620,11 @@ function handleMessage(message: SyncplayIncoming) {
     if (tracks.length > 0) awaitingRoomSync = false;
     // 刚进房间/重连时服务器会先推一份空列表 / 房主自己发出的空队列回声：保留本地列表
     if (!(tracks.length === 0 && (roomPublishTimer || awaitingRoomSync || selfIsHostNow))) {
-      mirrorRoomPlaylist(tracks);
-    }
-    if (user && user !== store.username && !same) {
-      addToast({ title: `${user} 更新了播放列表`, color: "default" });
+      const edited = mirrorRoomPlaylist(tracks);
+      if (edited && user && user !== store.username && !same) {
+        markQueueEdit();
+        addToast({ title: `${user} 更新了播放列表`, color: "default" });
+      }
     }
     if (!same) applyRoomState();
     // 房主状态条目被其他客户端（旧版/未同步状态的成员）的队列更新覆盖时，房主自动补发
@@ -2035,7 +2062,7 @@ function installHooks() {
       // 放行软件本身的切歌逻辑（随机/顺序/历史记录），再把新曲目同步给房间
       prepareLocalTimelineForPlayback(0);
       void (async () => {
-        await withSyncplayBypass(() => usePlayList.getState().next());
+        await withSyncplayBypass(() => usePlayList.getState().advanceQueue());
         syncRoomFromLocal(true);
       })();
       return true;

@@ -9,7 +9,7 @@ import type { WebPlayerParams } from "@/service/web-player";
 
 import { postDesktopLyricsOffset } from "@/common/utils/desktop-lyrics";
 import { canReuseCachedLyrics, getLyricBindingKey } from "@/common/utils/lyrics-binding";
-import { readLyricsCacheEntry, updateLyricsCacheEntry } from "@/common/utils/lyrics-cache";
+import { readLyricsCacheEntry, updateLyricsCacheByKey } from "@/common/utils/lyrics-cache";
 import { postLyricsOffset } from "@/common/utils/mini-player";
 import { useExternalPlaylistImportStore } from "@/store/external-playlist-import";
 import { usePlayList } from "@/store/play-list";
@@ -112,6 +112,7 @@ const Lyrics = ({
    * 据此决定要不要再拉一次。
    */
   const [reloadToken, setReloadToken] = useState(0);
+  const cancelLyricsLoad = useRef<(() => void) | null>(null);
   const lyricsRef = useRef<LyricLine[]>([]);
   const lyricsAttemptRef = useRef<{ key: string; completed: boolean; inBackground: boolean } | null>(null);
 
@@ -229,6 +230,10 @@ const Lyrics = ({
 
   useEffect(() => {
     let canceled = false;
+    const cancel = () => {
+      canceled = true;
+    };
+    cancelLyricsLoad.current = cancel;
     // 切歌瞬间先清空上一首的歌词：歌词抓取要 100ms~2s（缓存命中除外），
     // 这段空窗期如果继续渲染旧歌词，会按新歌的进度高亮，看起来像"前几秒还是上一首的歌词"。
     setLyrics([]);
@@ -379,9 +384,7 @@ const Lyrics = ({
     warmupTranslationToken();
     void fetchLyrics();
 
-    return () => {
-      canceled = true;
-    };
+    return cancel;
   }, [parseLrc, playId, lyricsKey, reloadToken, externalLyricBindingKey]);
 
   /**
@@ -478,23 +481,9 @@ const Lyrics = ({
     () =>
       debounce(async (playItem: PlayItem, nextOffset?: number, nextFontSize?: number) => {
         try {
-          if (playItem?.source === "local") {
-            const key = songLyricsCacheKey(playItem);
-            if (!key) return;
-            const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-            const prev = store?.[key] || {};
-            await window.electron.setStore(StoreNameMap.LyricsCache, {
-              ...(store || {}),
-              [key]: {
-                ...prev,
-                offset: nextOffset ?? 0,
-                fontSize: nextFontSize ?? 0,
-              },
-            });
-            return;
-          }
-          if (!playItem?.bvid || !playItem?.cid) return;
-          await updateLyricsCacheEntry(playItem.bvid, String(playItem.cid), previous => ({
+          const key = songLyricsCacheKey(playItem);
+          if (!key) return;
+          await updateLyricsCacheByKey(key, previous => ({
             ...previous,
             offset: nextOffset ?? 0,
             fontSize: nextFontSize ?? 0,
@@ -609,6 +598,9 @@ const Lyrics = ({
 
   const handleLyricsAdopted = useCallback(
     (nextLyrics?: string, nextTLyrics?: string) => {
+      // 手动采用不会改变 playId，显式作废仍在等待的自动请求（包含空结果和失败）。
+      cancelLyricsLoad.current?.();
+      setIsLoading(false);
       onCloseSearch();
       if (nextLyrics) {
         setLyrics(parseLrc(nextLyrics));

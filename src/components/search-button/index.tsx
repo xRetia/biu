@@ -7,9 +7,10 @@ import { motion, AnimatePresence } from "framer-motion";
 
 interface Props {
   onSearch?: (value: string) => void;
+  immediate?: boolean;
 }
 
-const SearchButton = ({ onSearch }: Props) => {
+const SearchButton = ({ onSearch, immediate = false }: Props) => {
   const [isExpanded, setIsExpanded] = useState(false);
   const [value, setValue] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
@@ -70,13 +71,12 @@ const SearchButton = ({ onSearch }: Props) => {
               value={value}
               onValueChange={val => {
                 setValue(val);
-                handleSearch(val);
+                if (immediate) onSearch?.(val);
+                else handleSearch(val);
               }}
-              onClear={() => {
-                handleSearch("");
-              }}
+              onClear={immediate ? undefined : () => handleSearch("")}
               onKeyDown={e => {
-                if (e.key === "Enter" && value?.trim()) {
+                if (!immediate && e.key === "Enter" && value?.trim()) {
                   handleSearch(value);
                 }
               }}
