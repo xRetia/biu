@@ -45,7 +45,7 @@ const MARQUEE_PX_PER_SECOND = 40;
 /** 一圈的时长下限（秒），短句滚得太快反而看不清 */
 const MARQUEE_MIN_DURATION = 6;
 /** 溢出后先静止展示句首的时间（ms） */
-const MARQUEE_START_DELAY = 1000;
+const MARQUEE_START_DELAY = 1400;
 
 /**
  * 条件滚动文字：文字宽度 > 容器宽度时无缝滚动，否则居中静止。
@@ -99,8 +99,12 @@ const MarqueeText = memo(({ text, className }: { text: string; className?: strin
   const isScrolling = isOverflow && canScroll;
 
   // 容器节点在两个分支之间保持不变，探针和 ResizeObserver 才一直挂在同一个元素上
+  // 溢出但尚未起滚时左对齐，保证停顿期间能看到句首；未溢出保持居中
   return (
-    <div ref={containerRef} className={clx("overflow-hidden", !isScrolling && "flex justify-center")}>
+    <div
+      ref={containerRef}
+      className={clx("overflow-hidden", !isScrolling && (isOverflow ? "flex justify-start" : "flex justify-center"))}
+    >
       {isScrolling ? (
         // key 让换句时动画从头开始，否则新句子从上一句的位移中间冒出来
         <div key={text} className="flex w-max" style={{ animation: `marquee-scroll ${duration}s linear infinite` }}>
@@ -185,7 +189,7 @@ const InfoView = memo(
 
     if (lyric) {
       return (
-        <div key={lyric} className="animate-[lyric-rise_260ms_ease-out]">
+        <div key={`${activeLyricIndex}:${lyric}`} className="animate-[lyric-rise_260ms_ease-out]">
           <MarqueeText text={lyric} className={lyricStyle} />
         </div>
       );
