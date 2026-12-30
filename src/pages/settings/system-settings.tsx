@@ -139,6 +139,18 @@ export const SystemSettingsTab = ({
           )}
         />
       </div>
+      {/* UI 兼容模式 */}
+      <div className="flex w-full items-center justify-between">
+        <div className="mr-6 space-y-1">
+          <div className="text-medium font-medium">启用 UI 兼容模式</div>
+          <div className="text-sm text-zinc-500">停用部分动画以换取兼容性，避免部分组件闪烁</div>
+        </div>
+        <Controller
+          control={control}
+          name="uiCompatMode"
+          render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
+        />
+      </div>
       {/* color 自定义 */}
       <div className="w-full">
         <ColorSettings control={control} />

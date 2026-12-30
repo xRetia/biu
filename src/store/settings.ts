@@ -77,6 +77,7 @@ export const useSettings = create<AppSettings & SettingsActions>()(
           ffmpegPath: state.ffmpegPath,
           themeMode: state.themeMode,
           pageTransition: state.pageTransition,
+          uiCompatMode: state.uiCompatMode,
           showSearchHistory: state.showSearchHistory,
           proxySettings: state.proxySettings,
           sideMenuCollapsed: state.sideMenuCollapsed,

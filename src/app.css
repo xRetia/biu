@@ -472,3 +472,21 @@ button[data-slot="trigger"][aria-haspopup="listbox"]:not([aria-expanded="true"])
     inset 0 1px 0 0 rgb(255 255 255 / 18%),
     0 8px 20px -8px rgb(0 0 0 / 60%);
 }
+
+/* ============================================================
+ * UI 兼容模式（#40）：部分 AMD 显卡 + WebView2 组合下 Tooltip 的
+ * 缩放、淡入淡出动画会出现闪屏。开启后由 CSS 强行禁用 Tooltip 动画。
+ * HeroUI Tooltip 的缩放/淡入淡出由 framer-motion 写在内层包装 div 的内联
+ * style 上，所以必须 !important 才能盖掉，直接钉死在静止终态。
+ * DOM：div[role="tooltip"][data-slot="base"] > div(动画包装) > div[data-slot="content"]
+ * ============================================================ */
+.ui-compat-mode [role="tooltip"],
+.ui-compat-mode [role="tooltip"] * {
+  animation: none !important;
+  transition: none !important;
+}
+
+.ui-compat-mode [role="tooltip"] > div:not([data-slot]) {
+  transform: none !important;
+  opacity: 1 !important;
+}

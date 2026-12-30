@@ -31,6 +31,7 @@ const useSystemSettingsForm = () => {
     ffmpegPath,
     themeMode,
     pageTransition,
+    uiCompatMode,
     showSearchHistory,
     proxySettings,
     reportPlayHistory,
@@ -59,6 +60,7 @@ const useSystemSettingsForm = () => {
       ffmpegPath: s.ffmpegPath,
       themeMode: s.themeMode,
       pageTransition: s.pageTransition,
+      uiCompatMode: s.uiCompatMode,
       showSearchHistory: s.showSearchHistory,
       proxySettings: s.proxySettings,
       reportPlayHistory: s.reportPlayHistory,
@@ -97,6 +99,7 @@ const useSystemSettingsForm = () => {
       ffmpegPath,
       themeMode,
       pageTransition,
+      uiCompatMode,
       showSearchHistory,
       proxySettings: proxySettings ?? {
         type: "none",
