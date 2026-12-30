@@ -133,6 +133,13 @@ const FullScreenPlayer = () => {
     }
   }, [isOpen]);
 
+  // 播放器折叠时关闭评论弹窗，避免再次展开时仍停留在上次打开的状态
+  useEffect(() => {
+    if (!isOpen) {
+      setIsCommentOpen(false);
+    }
+  }, [isOpen]);
+
   useEffect(() => {
     if (!isUiVisible && isSettingsOpen) {
       setIsSettingsOpen(false);

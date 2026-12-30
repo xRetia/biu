@@ -179,18 +179,20 @@ const CommentPanel = ({ ref, className, style, onClose }: Props & { ref?: React.
           评论
           {totalCount > 0 && <span className="ml-1 text-neutral-400">{totalCount}</span>}
         </span>
-        <IconButton
-          aria-label="在B站打开"
-          tooltip="在B站打开"
-          tooltipProps={{ placement: "top" }}
-          onPress={handleOpenInBilibili}
-          className="hover:text-primary mr-1 ml-auto text-neutral-600"
-        >
-          <RiExternalLinkLine size={18} />
-        </IconButton>
-        <IconButton aria-label="关闭评论" onPress={onClose} className="hover:text-danger mr-1 text-neutral-600">
-          <RiCloseLine size={22} />
-        </IconButton>
+        <div className="ml-auto flex items-center gap-1">
+          <IconButton
+            aria-label="在B站打开"
+            tooltip="在B站打开"
+            tooltipProps={{ placement: "top" }}
+            onPress={handleOpenInBilibili}
+            className="hover:text-primary text-neutral-600"
+          >
+            <RiExternalLinkLine size={18} />
+          </IconButton>
+          <IconButton aria-label="关闭评论" onPress={onClose} className="hover:text-danger text-neutral-600">
+            <RiCloseLine size={22} />
+          </IconButton>
+        </div>
       </div>
 
       {/* 评论列表 */}
