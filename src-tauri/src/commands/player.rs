@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Manager, State};
 
 use crate::services::player::PlayerStatus;
-use crate::services::{audio, bili};
+use crate::services::{audio, bili, cache};
 use crate::state::AppState;
 
 #[tauri::command]
@@ -30,6 +30,7 @@ pub async fn player_load(
     let effective_volume = if muted { 0.0 } else { volume };
 
     tauri::async_runtime::spawn_blocking(move || {
+        let _cache_usage = cache::track_audio_cache_path(&bili::cached_audio_path(&bvid, cid, &cache_dir));
         player.set_volume(effective_volume);
         let path = bili::prepare_audio(&bvid, cid, &cache_dir)?;
         if latest.load(Ordering::SeqCst) != token {

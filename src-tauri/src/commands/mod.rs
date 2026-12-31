@@ -1,4 +1,5 @@
 pub mod bili;
+pub mod cache;
 pub mod deep_link;
 pub mod download;
 pub mod local_music;

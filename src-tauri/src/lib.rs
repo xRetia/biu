@@ -125,6 +125,8 @@ pub fn run() {
             commands::window::desktop_lyrics_set_locked,
             commands::window::desktop_lyrics_set_width,
             commands::window::desktop_lyrics_set_hit_rect,
+            commands::cache::cache_info,
+            commands::cache::cache_clear,
             commands::system::app_version,
             commands::system::system_version,
             commands::system::is_dev,

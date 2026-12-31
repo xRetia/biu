@@ -1103,9 +1103,13 @@ fn download_to(url: &str, path: &str) -> Result<(), String> {
     }
 }
 
+pub fn cached_audio_path(bvid: &str, cid: i64, cache_dir: &str) -> String {
+    format!("{}/{}-{}.m4s", cache_dir.trim_end_matches('/'), bvid, cid)
+}
+
 pub fn prepare_audio(bvid: &str, cid: i64, cache_dir: &str) -> Result<String, String> {
     let _ = std::fs::create_dir_all(cache_dir);
-    let path = format!("{}/{}-{}.m4s", cache_dir.trim_end_matches('/'), bvid, cid);
+    let path = cached_audio_path(bvid, cid, cache_dir);
     if let Ok(metadata) = std::fs::metadata(&path) {
         if metadata.len() > 1024 {
             return Ok(path);
