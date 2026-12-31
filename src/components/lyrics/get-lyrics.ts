@@ -1,5 +1,5 @@
 import { parseKrc, parseYrc } from "@/common/utils/lyric-words";
-import { getLyricBindingKey } from "@/common/utils/lyrics-binding";
+import { canReuseCachedLyrics, getLyricBindingKey } from "@/common/utils/lyrics-binding";
 import {
   broadcastLyricsCacheRefresh,
   readLyricsCacheByKey,
@@ -915,6 +915,9 @@ export function resolveKugouLyricsResponse(res?: GetLyricsByKugouResponse): Reso
 const WORD_LOOKUP_TIMEOUT_MS = 3000;
 const TTML_LOOKUP_TIMEOUT_MS = 3000;
 const KRC_LOOKUP_TIMEOUT_MS = 3000;
+/** 逐字升级的总预算：只是锦上添花，不能把首屏歌词拖到十几秒 */
+const WORD_UPGRADE_TOTAL_TIMEOUT_MS = 6000;
+const KRC_UPGRADE_TOTAL_TIMEOUT_MS = 4000;
 
 /** 按网易云歌曲 ID 取 AMLL TTML 逐字歌词（公开数据），校验文字一致后对齐翻译 */
 async function ttmlWordLyrics(
@@ -955,9 +958,13 @@ async function findKugouWordLyrics(
   if (!title || !kugouKrcEnabled || hasWordTiming(lines)) return null;
 
   const artist = options.artist?.trim();
-  // 酷狗搜索对带括号/斜杠的完整 B 站标题也能命中；多试几种写法，候选由后面的文字一致性校验兜底
+  // 酷狗搜索对带括号/斜杠的完整 B 站标题也能命中；多试几种写法，候选由后面的文字一致性校验兜底。
+  // 每个关键词最多 3 秒，但整次升级有总预算：请求卡住时不能把首屏歌词一直挡在后面。
   const keywords = [...new Set(buildSearchQueries(title, artist).map(query => query.query))];
+  const deadline = Date.now() + KRC_UPGRADE_TOTAL_TIMEOUT_MS;
   for (const keyword of keywords) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
     try {
       const res = await withTimeout(
         window.electron.getKugouLyrics({
@@ -966,7 +973,7 @@ async function findKugouWordLyrics(
           hash: "",
           keyword,
         }),
-        KRC_LOOKUP_TIMEOUT_MS,
+        Math.min(KRC_LOOKUP_TIMEOUT_MS, remaining),
       );
       if (res === TIMEOUT) continue;
 
@@ -1002,6 +1009,7 @@ async function findWordLyricsUpgrade(
   const artist = options.artist?.trim() || undefined;
   const hints: LyricsMatchHints = { artist, duration: options.duration, title };
   const queries = buildSearchQueries(title, artist);
+  const deadline = Date.now() + WORD_UPGRADE_TOTAL_TIMEOUT_MS;
 
   if (queries.length) {
     try {
@@ -1009,11 +1017,16 @@ async function findWordLyricsUpgrade(
       if (candidates !== TIMEOUT && candidates.length) {
         const ordered = orderCandidates(rankCandidates(candidates, hints), hints.duration).slice(0, 3);
         for (const scored of ordered) {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
           const id = Number(scored.candidate.id);
           if (!Number.isFinite(id) || id <= 0) continue;
 
           try {
-            const res = await withTimeout(window.electron.getNeteaseLyrics({ id }), WORD_LOOKUP_TIMEOUT_MS);
+            const res = await withTimeout(
+              window.electron.getNeteaseLyrics({ id }),
+              Math.min(WORD_LOOKUP_TIMEOUT_MS, remaining),
+            );
             if (res !== TIMEOUT) {
               const worded = neteaseWordLyrics(res);
               if (worded) {
@@ -1029,8 +1042,10 @@ async function findWordLyricsUpgrade(
             // 继续尝试该候选的 AMLL / 下一个候选
           }
 
-          const ttml = await ttmlWordLyrics(id, lines, tLyrics);
-          if (ttml) return ttml;
+          const ttmlRemaining = deadline - Date.now();
+          if (ttmlRemaining <= 0) break;
+          const ttml = await withTimeout(ttmlWordLyrics(id, lines, tLyrics), ttmlRemaining);
+          if (ttml !== TIMEOUT && ttml) return ttml;
         }
       }
     } catch {
@@ -1344,7 +1359,7 @@ async function cacheLyrics(
   wordsChecked?: boolean,
 ) {
   try {
-    await updateLyricsCacheEntry(bvid, cid, previous => {
+    const next = await updateLyricsCacheEntry(bvid, cid, previous => {
       // 用户手动选择的版本比后台自动匹配更可信，自动刷新不得覆盖。
       if (previous?.externalSource === "user" && source !== "user") return previous;
       const sameLyricIdentity =
@@ -1361,6 +1376,8 @@ async function cacheLyrics(
         ...(wordsChecked ? { wordsChecked: true, wordsCheckedWith: wordUpgradeSourceKey() } : {}),
       };
     });
+    // 自动匹配的结果也要通知覆盖窗：桌面歌词可能已经先按自己的搜索结果上屏
+    if (next) broadcastLyricsCacheRefresh(bvid);
   } catch {
     // 缓存失败不阻塞
   }
@@ -1546,7 +1563,7 @@ function isConfidentPick(picked: PickedLyrics) {
   return scored.candidate.artists.length === 0;
 }
 
-export async function getLyricsAuto({
+async function runLyricsAuto({
   params,
   keyword,
   bvid,
@@ -1660,23 +1677,15 @@ export async function getLyricsAuto({
   considerPick(stage1Pick);
   if (bestPick && isConfidentPick(bestPick)) return finalizeLyrics(bestPick, { bvid, cid, externalBindingKey });
 
-  // 3. 第 2~4 阶段：按顺序回退。
-  for (let stage = 2; stage <= 4; stage += 1) {
-    const stageQueries = stages[stage - 1];
-    if (!stageQueries.length) continue;
-
-    const picked = await searchAndPickStage(
-      stageQueries,
-      hints,
-      `阶段${stage}`,
-      false,
-      resolveCache,
-      fallbackPool,
-      placeholders,
-    );
-    considerPick(picked);
-    if (bestPick && isConfidentPick(bestPick)) return finalizeLyrics(bestPick, { bvid, cid, externalBindingKey });
-  }
+  // 3. 第 2~4 阶段：并行回退。各阶段查询互不依赖，串行只会把 QQ 搜索的固定等待叠加三四次。
+  const laterStages = [2, 3, 4].filter(stage => stages[stage - 1].length);
+  const laterPicks = await Promise.all(
+    laterStages.map(stage =>
+      searchAndPickStage(stages[stage - 1], hints, `阶段${stage}`, false, resolveCache, fallbackPool, placeholders),
+    ),
+  );
+  for (const picked of laterPicks) considerPick(picked);
+  if (bestPick && isConfidentPick(bestPick)) return finalizeLyrics(bestPick, { bvid, cid, externalBindingKey });
 
   if (bestPick) return finalizeLyrics(bestPick, { bvid, cid, externalBindingKey });
 
@@ -1706,6 +1715,32 @@ export async function getLyricsAuto({
   console.info("[lyrics] 所有歌词源均未命中：", title);
 
   return null;
+}
+
+/**
+ * 跨窗口单飞：主窗口和桌面歌词可能同时开始取同一首歌的歌词。
+ * 用 Web Locks 把同一 bvid-cid 的加载串行化，后进入的窗口先重读缓存，
+ * 直接复用前一个窗口的结果，避免两边各自搜索、各自写缓存导致歌词不一致。
+ */
+export async function getLyricsAuto(
+  options: GetLyricsAutoOptions,
+): Promise<{ lyrics: LyricLine[]; tLyrics: LyricLine[] } | null> {
+  const { bvid, cid } = options;
+  const key = bvid && cid ? `${bvid}-${cid}|${options.externalBindingKey ?? ""}` : "";
+  const locks = globalThis.navigator?.locks;
+  if (!key || !locks) return runLyricsAuto(options);
+
+  const result = await locks.request(`biu:lyrics-fetch:${key}`, async () => {
+    const cached = await readLyricsCacheByKey(`${bvid}-${cid}`);
+    if (canReuseCachedLyrics(cached, options.externalBindingKey)) {
+      const lyrics = parseLrcToLines(cached.lyrics);
+      if (lyrics.length) {
+        return { lyrics, tLyrics: parseLrcToLines(cached.tLyrics) };
+      }
+    }
+    return runLyricsAuto(options);
+  });
+  return result as { lyrics: LyricLine[]; tLyrics: LyricLine[] } | null;
 }
 
 /** 按原平台歌曲 ID 直接拉取歌词（网易云 id / QQ mid / 酷狗 hash） */

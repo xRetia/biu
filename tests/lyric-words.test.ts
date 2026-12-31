@@ -335,6 +335,31 @@ describe("网易云 YRC 逐字歌词接入", () => {
     ]);
   });
 
+  test("跨窗口取词命中缓存时直接复用，不再重复搜索", async () => {
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: { request: async (_name: string, task: () => Promise<unknown>) => task() },
+    });
+    electronMock.getStore.mockResolvedValue({
+      "BV9-9": { externalSource: "netease", lyrics: "[00:01.00]缓存第一句" },
+    });
+
+    try {
+      const result = await getLyricsAuto({
+        bvid: "BV9",
+        cid: "9",
+        duration: 300,
+        keyword: "测试歌",
+        params: { cid: 9 },
+      });
+
+      expect(result?.lyrics).toEqual([{ time: 1000, text: "缓存第一句" }]);
+      expect(electronMock.searchNeteaseSongs).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(navigator, "locks");
+    }
+  });
+
   test("旧的行级歌词缓存能通过网易 YRC 升级为逐字歌词", async () => {
     electronMock.searchNeteaseSongs.mockResolvedValue({
       result: {

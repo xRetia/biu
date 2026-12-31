@@ -751,6 +751,13 @@ export function buildSearchQueries(title?: string, artist?: string): SearchQuery
     push(`${primaryTitle} ${cleanedArtist}`, "mainArtist");
   }
 
+  // B 站稿件的标题常常只写歌名，作者/曲名线索只在 UP 主名里
+  // （如 `Nemuinu_official` → `Nemuinu`）；带 B 站常见括号或分隔符时，
+  // 补一条 UP 主名查询，让《你听见了吗。？》这类平台条目能被找回。
+  if (cleanedArtist && primaryTitle && /[【】/／|｜]/.test(raw) && isQueryableText(normalizeText(cleanedArtist))) {
+    push(cleanedArtist, "mainArtist");
+  }
+
   // 歌名 + 歌手：歌名带 “/ 演唱者” 时，整串搜不到平台条目（`0好感度 /重音テト`），
   // 但 `0好感度 sasaki` 能搜到原曲；这里用拆出来的歌名再配一次歌手。
   const titleOnlyForArtist = splitSlashParts(outside)

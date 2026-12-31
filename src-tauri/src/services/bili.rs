@@ -1329,6 +1329,16 @@ fn collect_response_headers(
     response_headers
 }
 
+fn decode_response_body(bytes: &[u8]) -> String {
+    // 部分接口（酷狗歌词搜索）响应头写 charset=utf-8，正文实际是 GBK；
+    // 先按 UTF-8 校验，失败再按 GBK 解码，避免中文歌名变成乱码或直接读失败。
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    let (text, _, _) = encoding_rs::GBK.decode(bytes);
+    text.into_owned()
+}
+
 pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
     let is_bilibili = is_bilibili_url(&request.url);
     let domain_allows_cookies = can_use_bilibili_cookies(&request.url, false);
@@ -1423,9 +1433,9 @@ pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
         .body_mut()
         .with_config()
         .limit(64 * 1024 * 1024)
-        .read_to_string()
+        .read_to_vec()
     {
-        Ok(text) => text,
+        Ok(bytes) => decode_response_body(&bytes),
         Err(error) => return Err(format!("读取响应失败: {:?}", error)),
     };
 

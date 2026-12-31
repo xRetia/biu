@@ -358,6 +358,12 @@ describe("查询词生成", () => {
     expect(stageOfQuery("slashSplit")).toBe(4);
   });
 
+  test("B 站标题带括号时补一条 UP 主名查询，找回只有平台原名的歌曲", () => {
+    const queries = buildSearchQueries("【初音ミク】你听见了吗。？(ねえ。？) / 【本家投稿】", "Nemuinu_official");
+
+    expect(queries).toContainEqual({ query: "Nemuinu", type: "mainArtist" });
+  });
+
   test("“/” 分隔符两边生成第四阶段查询词", () => {
     // 歌手已知时，分隔符另一边是歌手名就跳过，避免搜出歌手全部作品
     const withArtist = buildSearchQueries("オーソドキシー / 無來【本家投稿】", "無來");

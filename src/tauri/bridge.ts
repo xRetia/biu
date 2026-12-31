@@ -203,6 +203,9 @@ interface QQMusicSmartboxResponse {
   };
 }
 
+/** QQ 音乐完整搜索的等待上限：接口被风控时实测要 5 秒才返回 500，不能让它拖住每个搜索阶段 */
+const QQ_RICH_SEARCH_TIMEOUT_MS = 1200;
+
 /** QQ 音乐搜索：client_search_cp 偶发 500 时用 smartbox 联想搜索兜底（至少能拿到可拉歌词的 mid） */
 async function searchQQMusicBySmartbox(keyword: string): Promise<SearchSongByQQMusicResponse> {
   try {
@@ -335,7 +338,12 @@ const tauriElectron = {
   isDev: () => invoke<boolean>("is_dev"),
   getFonts: () => invoke<IFontInfo[]>("get_fonts"),
   getAppCacheInfo: () => invoke<AppCacheInfo>("cache_info"),
-  clearAppCache: () => invoke<AppCacheInfo>("cache_clear"),
+  clearAppCache: () =>
+    invoke<{
+      info: AppCacheInfo;
+      freedBytes: number;
+      errors: string[];
+    }>("cache_clear"),
 
   getCookie: (key: string) => invoke<string | null>("cookie_get", { name: key }).then(value => value ?? undefined),
   setCookie: (name: string, value: string, expirationDate?: number) =>
@@ -508,23 +516,30 @@ const tauriElectron = {
       { headers: NETEASE_HEADERS },
     ),
   searchQQMusicSongs: async (params: SearchSongByQQMusicParams): Promise<SearchSongByQQMusicResponse> => {
+    const smartboxPromise = searchQQMusicBySmartbox(params.keyword);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const res = await httpJson<SearchSongByQQMusicResponse>(
-        `https://c.y.qq.com/soso/fcgi-bin/client_search_cp${buildQuery({
-          w: params.keyword,
-          format: "json",
-          p: params.page ?? 1,
-          n: params.limit ?? 20,
-          cr: 1,
-          new_json: 1,
-        })}`,
-        { headers: QQ_MUSIC_HEADERS },
-      );
+      const res = await Promise.race<SearchSongByQQMusicResponse | null>([
+        httpJson<SearchSongByQQMusicResponse>(
+          `https://c.y.qq.com/soso/fcgi-bin/client_search_cp${buildQuery({
+            w: params.keyword,
+            format: "json",
+            p: params.page ?? 1,
+            n: params.limit ?? 20,
+            cr: 1,
+            new_json: 1,
+          })}`,
+          { headers: QQ_MUSIC_HEADERS },
+        ).catch(() => null),
+        new Promise<null>(resolve => {
+          timer = setTimeout(() => resolve(null), QQ_RICH_SEARCH_TIMEOUT_MS);
+        }),
+      ]);
       if (res?.data?.song?.list?.length) return res;
-    } catch {
-      // client_search_cp 被风控/500 时走 smartbox 兜底
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    return searchQQMusicBySmartbox(params.keyword);
+    return smartboxPromise;
   },
   getQQMusicLyrics: (params: GetLyricsByQQMusicParams) =>
     httpJson<GetLyricsByQQMusicResponse>(

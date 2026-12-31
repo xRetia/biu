@@ -330,6 +330,7 @@ dependencies = [
  "cbc",
  "cc",
  "cookie",
+ "encoding_rs",
  "fontdb",
  "fs2",
  "hmac",
