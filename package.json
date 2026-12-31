@@ -125,5 +125,11 @@
     "*.json": "prettier --write"
   },
   "packageManager": "pnpm@10.24.0",
-  "productName": "Biu"
+  "productName": "Biu",
+  "pnpm": {
+    "overrides": {
+      "baseline-browser-mapping": "^2.11.46",
+      "caniuse-lite": "^1.0.30001835"
+    }
+  }
 }

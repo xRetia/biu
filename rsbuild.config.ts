@@ -17,6 +17,15 @@ export default defineConfig({
   },
   performance: {
     removeMomentLocale: true,
+    // 按体积拆分 chunk，避免单个 chunk 过大（gzip 超过 100 kB 构建输出会标黄/标红）
+    chunkSplit: {
+      strategy: "custom",
+      splitChunks: {
+        chunks: "all",
+        minSize: 30000,
+        maxSize: 250000,
+      },
+    },
   },
   html: {
     template: "./src/index.html",

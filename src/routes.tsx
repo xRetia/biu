@@ -1,23 +1,16 @@
+import { lazy, Suspense, type ComponentType } from "react";
 import type { RouteObject } from "react-router";
 
 import Layout from "./layout";
-import DesktopLyrics from "./pages/desktop-lyrics";
-import DownloadList from "./pages/download-list";
-import DynamicFeed from "./pages/dynamic-feed";
-import EmptyPage from "./pages/empty";
-import ExternalPlaylistSearch from "./pages/external-playlist-search";
-import FollowList from "./pages/follow-list";
-import History from "./pages/history";
-import Later from "./pages/later";
-import LocalMusicPage from "./pages/local-music";
-import MiniPlayer from "./pages/mini-player";
-import MusicRecommend from "./pages/music-recommend";
-import NotFound from "./pages/not-found";
-import Search from "./pages/search";
-import Settings from "./pages/settings";
-import TrayMenu from "./pages/tray-menu";
-import UserProfile from "./pages/user-profile";
-import Folder from "./pages/video-collection";
+
+const lazyPage = (loader: () => Promise<{ default: ComponentType }>) => {
+  const Page = lazy(loader);
+  return (
+    <Suspense fallback={null}>
+      <Page />
+    </Suspense>
+  );
+};
 
 const routes: RouteObject[] = [
   {
@@ -26,73 +19,73 @@ const routes: RouteObject[] = [
     children: [
       {
         index: true,
-        element: <MusicRecommend />,
+        element: lazyPage(() => import("./pages/music-recommend")),
       },
       {
         path: "later",
-        element: <Later />,
+        element: lazyPage(() => import("./pages/later")),
       },
       {
         path: "history",
-        element: <History />,
+        element: lazyPage(() => import("./pages/history")),
       },
       {
         path: "follow",
-        element: <FollowList />,
+        element: lazyPage(() => import("./pages/follow-list")),
       },
       {
         path: "collection/:id",
-        element: <Folder />,
+        element: lazyPage(() => import("./pages/video-collection")),
       },
       {
         path: "external-playlist/:mediaId",
-        element: <ExternalPlaylistSearch />,
+        element: lazyPage(() => import("./pages/external-playlist-search")),
       },
       {
         path: "user/:id",
-        element: <UserProfile />,
+        element: lazyPage(() => import("./pages/user-profile")),
       },
       {
         path: "settings",
-        element: <Settings />,
+        element: lazyPage(() => import("./pages/settings")),
       },
       {
         path: "download-list",
-        element: <DownloadList />,
+        element: lazyPage(() => import("./pages/download-list")),
       },
       {
         path: "dynamic-feed",
-        element: <DynamicFeed />,
+        element: lazyPage(() => import("./pages/dynamic-feed")),
       },
       {
         path: "local-music",
-        element: <LocalMusicPage />,
+        element: lazyPage(() => import("./pages/local-music")),
       },
       {
         path: "search",
-        element: <Search />,
+        element: lazyPage(() => import("./pages/search")),
       },
       {
         path: "empty",
-        element: <EmptyPage />,
+        element: lazyPage(() => import("./pages/empty")),
       },
     ],
   },
   {
     path: "mini-player",
-    element: <MiniPlayer />,
+    element: lazyPage(() => import("./pages/mini-player")),
   },
   {
     path: "desktop-lyrics",
-    element: <DesktopLyrics />,
+    element: lazyPage(() => import("./pages/desktop-lyrics")),
   },
   {
     path: "tray-menu",
-    element: <TrayMenu />,
+    element: lazyPage(() => import("./pages/tray-menu")),
   },
   {
     path: "*",
-    element: <NotFound />,
+    element: lazyPage(() => import("./pages/not-found")),
   },
 ];
 
