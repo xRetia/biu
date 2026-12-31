@@ -1,7 +1,7 @@
 import { deflateSync } from "node:zlib";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
-import { decodeKrcText, parseKrc, parseYrc } from "@/common/utils/lyric-words";
+import { decodeKrcText, parseKrc, parseYrc, wordSungFraction } from "@/common/utils/lyric-words";
 import { parseTtml } from "@/common/utils/ttml";
 import {
   getLyricsAuto,
@@ -141,6 +141,37 @@ describe("YRC 解析", () => {
         ],
       },
     ]);
+  });
+});
+
+describe("wordSungFraction（桌面歌词按字上色）", () => {
+  test("单行按词时间推进，行前后被夹在 0 与 1", () => {
+    const words = [{ start: 1000, end: 2000, text: "你好" }];
+    expect(wordSungFraction(words, 500)).toBe(0);
+    expect(wordSungFraction(words, 1500)).toBeCloseTo(0.5);
+    expect(wordSungFraction(words, 2500)).toBe(1);
+  });
+
+  test("词间空隙保持进度不变，按词字数加权", () => {
+    const words = [
+      { start: 0, end: 500, text: "A" },
+      { start: 1000, end: 1500, text: "BC" },
+    ];
+    expect(wordSungFraction(words, 750)).toBeCloseTo(1 / 3);
+    expect(wordSungFraction(words, 1250)).toBeCloseTo((1 + 0.5 * 2) / 3);
+    expect(wordSungFraction(words, 1500)).toBe(1);
+  });
+
+  test("与下一词重叠时截断到下一词开始，非法时长用兜底值", () => {
+    const overlap = [
+      { start: 0, end: 2000, text: "甲" },
+      { start: 1500, end: 2500, text: "乙" },
+    ];
+    // 甲被截断到 1500 处已唱完；乙在 1750 时唱了 1/4 → (1 + 0.25) / 2
+    expect(wordSungFraction(overlap, 1750)).toBeCloseTo(0.625);
+
+    const broken = [{ start: 1000, end: 1000, text: "你" }];
+    expect(wordSungFraction(broken, 1050)).toBeCloseTo(0.5);
   });
 });
 

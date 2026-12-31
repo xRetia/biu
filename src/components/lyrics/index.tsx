@@ -551,29 +551,42 @@ const Lyrics = ({
   }, [translatedLyrics]);
 
   /**
-   * 当前行号。
-   *
-   * 不要直接订阅 `currentTime`：进度约 4Hz 更新，每次都会重渲染整份歌词列表
-   * （几十行 × 4 次/秒）。这里用 subscribe 手动算行号，只有行号真的变了才
-   * setState —— 重渲染频率从 4Hz 降到换行频率，视觉完全不变。
+   * 当前行号：用 rAF 直接读 `audio.currentTime`，而不是等约 4Hz 的 timeupdate。
+   * 后者最多会让换行晚 250ms，表现为歌词总慢半拍；只有行号真的变化时才 setState，
+   * 重渲染频率仍保持在换行频率。
    */
   useEffect(() => {
-    const compute = (currentTime: number) => {
+    const compute = (seconds: number) => {
       if (!lyrics.length) return -1;
-      const currentMs = currentTime * 1000 + offset;
+      const currentMs = seconds * 1000 + offset;
       for (let i = lyrics.length - 1; i >= 0; i -= 1) {
         if (currentMs >= lyrics[i].time) return i;
       }
       return 0;
     };
 
-    // 立即按当前进度对齐一次（切歌/改偏移/歌词加载完成时）
-    setActiveIndex(compute(usePlayProgress.getState().currentTime));
+    let lastIndex = -2;
+    let rafId = 0;
+    const update = () => {
+      const seconds =
+        typeof audio?.currentTime === "number" && Number.isFinite(audio.currentTime)
+          ? audio.currentTime
+          : usePlayProgress.getState().currentTime;
+      const next = compute(seconds);
+      if (next !== lastIndex) {
+        lastIndex = next;
+        setActiveIndex(next);
+      }
+    };
 
-    return usePlayProgress.subscribe(state => {
-      const next = compute(state.currentTime);
-      setActiveIndex(prev => (prev === next ? prev : next));
-    });
+    update();
+    const tick = () => {
+      update();
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+
+    return () => cancelAnimationFrame(rafId);
   }, [lyrics, offset]);
 
   // 当前行的逐字扫光单元：没有逐字时间的歌词为 null，仍按行级高亮

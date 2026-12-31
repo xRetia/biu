@@ -183,3 +183,32 @@ export function parseYrc(text: string): LyricLine[] {
 
   return lines.sort((a, b) => a.time - b.time);
 }
+
+/**
+ * 一行歌词在 pos 时唱到的比例（按字符数加权，0~1）：
+ * 用于桌面歌词把渐变色带按每个字的真实时间推进，而不是按整行时间匀速铺满。
+ */
+export function wordSungFraction(words: LyricWord[], posMs: number): number {
+  let total = 0;
+  let sung = 0;
+
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i];
+    const count = Array.from(word.text).length;
+    if (!count) continue;
+
+    total += count;
+    const nextStart = i + 1 < words.length ? words[i + 1].start : Number.POSITIVE_INFINITY;
+    let end = word.end > word.start ? word.end : nextStart;
+    if (Number.isFinite(nextStart)) end = Math.min(end, nextStart);
+    if (!Number.isFinite(end) || end <= word.start) end = word.start + Math.max(100, 60 * count);
+
+    if (posMs >= end) {
+      sung += count;
+    } else if (posMs > word.start) {
+      sung += ((posMs - word.start) / (end - word.start)) * count;
+    }
+  }
+
+  return total > 0 ? Math.min(1, Math.max(0, sung / total)) : 0;
+}

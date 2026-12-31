@@ -95,6 +95,7 @@ afterEach(() => {
 async function mountAndPushState(
   cacheEntry: Record<string, unknown>,
   translateMock?: (texts: string[]) => Promise<string[]>,
+  stateOverrides?: Record<string, unknown>,
 ) {
   const store: Record<string, any> = { "BV1-1": { ...cacheEntry } };
   (globalThis as any).window.electron = {
@@ -129,6 +130,7 @@ async function mountAndPushState(
         currentTime: 4,
         duration: 242,
         rate: 1,
+        ...stateOverrides,
       },
       ts: Date.now(),
     });
@@ -164,6 +166,18 @@ test("歌词条点「译」在原文下方显示译文副行并通知主窗口�
   expect(container.querySelector(".desktop-lyrics-translation")).toBeNull();
   expect(container.querySelector(".desktop-lyrics-text--fill")?.textContent).toBe("早い早い早い");
   expect(receivedCommands).toHaveLength(2);
+});
+
+test("桌面歌词有逐字时间时按字推进上色比例，而不是整行匀速", async () => {
+  await mountAndPushState({ lyrics: "[00:01.000]<00:01.000>前<00:02.000>后\n[00:04.000]下一句" }, undefined, {
+    currentTime: 2.5,
+    isPlaying: false,
+  });
+
+  const fill = container.querySelector<HTMLElement>(".desktop-lyrics-text--fill")!;
+  expect(fill.textContent).toBe("前后");
+  // 逐字：前唱完(1/2) + 后唱了 1/4 → 0.625；整行匀速只会是 (2.5-1)/(4-1) ≈ 0.5
+  expect(fill.style.getPropertyValue("--lyric-active-frac")).toBe("0.6250");
 });
 
 test("缓存只有原文时桌面歌词走单飞补翻并写回缓存，开启译文后原文与译文副行同时显示", async () => {

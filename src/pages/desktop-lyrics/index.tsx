@@ -22,6 +22,7 @@ import {
   DESKTOP_LYRICS_FONT_SIZE_MIN,
   DESKTOP_LYRICS_FONT_SIZE_STEP,
 } from "@/common/utils/desktop-lyrics";
+import { wordSungFraction } from "@/common/utils/lyric-words";
 import { canReuseCachedLyrics, getLyricBindingKey } from "@/common/utils/lyrics-binding";
 import { readLyricsCacheEntry } from "@/common/utils/lyrics-cache";
 import {
@@ -343,7 +344,14 @@ const DesktopLyrics = () => {
       return;
     }
 
-    const start = lines[index].time;
+    const line = lines[index];
+    if (line.words?.length) {
+      // 有逐字时间时按每个字的真实时间推进渐变色带；否则退回整行匀速上色
+      writeProgress(wordSungFraction(line.words, currentMs));
+      return;
+    }
+
+    const start = line.time;
     const end = lines[index + 1]?.time ?? start + FALLBACK_LINE_DURATION;
     writeProgress(end <= start ? 1 : Math.min(1, Math.max(0, (currentMs - start) / (end - start))));
   };
@@ -541,18 +549,43 @@ const DesktopLyrics = () => {
       if (type !== "state" || !state) return;
 
       const next = state as MiniPlayerMainStateSnapshot;
+      const previousSnapshot = snapshotRef.current;
       snapshotRef.current = next;
       setSnapshot(next);
 
-      // 重新锚定时钟：进度、倍速、时长、播放状态都以主窗口这一包为准
+      // 主窗口进度约 4Hz，直接用每一包重设时钟会让边界来回跳。
+      // 只在切歌、暂停/恢复、倍速变化或明显 seek（>500ms）时重锚，其他情况按小误差平滑跟随。
       const now = performance.now();
-      clockRef.current = {
-        baseMs: (next.currentTime ?? 0) * 1000,
-        anchor: now,
-        playing: Boolean(next.isPlaying),
-        rate: next.rate > 0 ? next.rate : 1,
-        durationMs: (next.duration ?? 0) * 1000,
-      };
+      const previous = clockRef.current;
+      const incomingMs = (next.currentTime ?? 0) * 1000;
+      const rate = next.rate > 0 ? next.rate : 1;
+      const estimate = previous.anchor
+        ? previous.baseMs + (previous.playing ? (now - previous.anchor) * previous.rate : 0)
+        : incomingMs;
+      const diff = incomingMs - estimate;
+      const trackChanged = previousSnapshot?.playId !== next.playId;
+      const reset =
+        !previous.anchor ||
+        trackChanged ||
+        previous.playing !== Boolean(next.isPlaying) ||
+        previous.rate !== rate ||
+        Math.abs(diff) > 500;
+
+      clockRef.current = reset
+        ? {
+            baseMs: incomingMs,
+            anchor: now,
+            playing: Boolean(next.isPlaying),
+            rate,
+            durationMs: (next.duration ?? 0) * 1000,
+          }
+        : {
+            baseMs: estimate + diff * 0.15,
+            anchor: now,
+            playing: Boolean(next.isPlaying),
+            rate,
+            durationMs: (next.duration ?? 0) * 1000,
+          };
       syncLyricClock(now);
 
       if (next.bvid && next.cid) {
