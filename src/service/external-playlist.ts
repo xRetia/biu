@@ -1,6 +1,9 @@
 /** 拉取外部歌单：统一通过 PlaylistOut Public API 解析（支持 9 个平台的链接、短链、分享文本与歌单 ID） */
 import log from "@/common/utils/log";
 
+/** PlaylistOut 官网地址 */
+export const PLAYLIST_OUT_HOME_URL = "https://playlistout.lengxiqwq.com";
+
 /** PlaylistOut Public API 支持解析的平台标识 */
 const PLAYLIST_OUT_PLATFORMS = new Set<ExternalPlaylistPlatform>([
   "netease",

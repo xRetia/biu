@@ -13,7 +13,11 @@ import {
   scoreExternalSong,
   textSimilarity,
 } from "@/common/utils/external-match";
-import { getExternalSourceLabel, parseManualPlaylistText } from "@/common/utils/external-playlist";
+import {
+  getExternalSourceLabel,
+  parseManualPlaylistText,
+  parsePlaylistOutJson,
+} from "@/common/utils/external-playlist";
 import { checkKugouLoginQr, fetchExternalPlaylistFromLink, fetchKugouLoginQr } from "@/service/external-playlist";
 
 describe("parseManualPlaylistText", () => {
@@ -30,6 +34,80 @@ describe("parseManualPlaylistText", () => {
 
   test("无空格分隔符也能拆分", () => {
     expect(parseManualPlaylistText("夜曲—周杰伦")).toEqual([{ title: "夜曲", artist: "周杰伦" }]);
+  });
+});
+
+describe("parsePlaylistOutJson", () => {
+  const sample = {
+    generator: "PlaylistOut",
+    exportedFrom: "PlaylistOutWeb",
+    name: "华语流行经典精选",
+    creator: "音乐咖啡馆",
+    coverUrl: "https://example.com/cover.jpg",
+    platform: "qqmusic",
+    id: "773829104",
+    trackCount: 3,
+    description: "收录那些触动心灵的华语旋律",
+    retrieval: { mode: "full" },
+    tracks: [
+      { index: 1, title: "晴天", artist: "周杰伦", id: "0039MnYb0qxYAc", durationMs: 269000 },
+      { index: 2, title: "说好不哭", artist: "周杰伦, 阿信", id: 12345, durationMs: 222500 },
+    ],
+  };
+
+  test("解析 PlaylistOut Canonical JSON 并映射歌单与曲目", () => {
+    expect(parsePlaylistOutJson(JSON.stringify(sample))).toEqual({
+      source: "qqmusic",
+      id: "773829104",
+      title: "华语流行经典精选",
+      intro: "创建者：音乐咖啡馆",
+      coverUrl: "https://example.com/cover.jpg",
+      itemCount: 2,
+      totalCount: 3,
+      previewOnly: false,
+      notice: undefined,
+      items: [
+        { title: "晴天", artist: "周杰伦", duration: 269, sourceId: "0039MnYb0qxYAc" },
+        { title: "说好不哭", artist: "周杰伦, 阿信", duration: 223, sourceId: "12345" },
+      ],
+    });
+  });
+
+  test("兼容旧版 artists 数组与 duration 秒字段，未知平台回退手动来源", () => {
+    const playlist = parsePlaylistOutJson(
+      JSON.stringify({
+        name: "",
+        platform: "bilibili",
+        tracks: [{ title: "夜曲", artists: ["周杰伦", "费玉清"], duration: 226 }],
+      }),
+    );
+    expect(playlist.source).toBe("manual");
+    expect(playlist.title).toBe("未命名歌单");
+    expect(playlist.items).toEqual([{ title: "夜曲", artist: "周杰伦 / 费玉清", duration: 226, sourceId: undefined }]);
+  });
+
+  test("预览与部分导出标记透出提示", () => {
+    const playlist = parsePlaylistOutJson(
+      JSON.stringify({
+        ...sample,
+        isPartial: true,
+        retrieval: { mode: "preview", message: "未登录仅能获取前 10 首预览" },
+      }),
+    );
+    expect(playlist.previewOnly).toBe(true);
+    expect(playlist.notice).toBe("未登录仅能获取前 10 首预览");
+
+    const partial = parsePlaylistOutJson(JSON.stringify({ ...sample, isPartial: true, retrieval: undefined }));
+    expect(partial.notice).toBe("该歌单为部分导出，可能缺少部分曲目");
+  });
+
+  test("非法 JSON、缺少 tracks 或空曲目时抛错", () => {
+    expect(() => parsePlaylistOutJson("{oops")).toThrow("JSON 文件解析失败");
+    expect(() => parsePlaylistOutJson("[]")).toThrow("JSON 格式不正确");
+    expect(() => parsePlaylistOutJson(JSON.stringify({ name: "无曲目" }))).toThrow("缺少曲目列表");
+    expect(() => parsePlaylistOutJson(JSON.stringify({ name: "空歌单", tracks: [{ artist: "无歌名" }] }))).toThrow(
+      "没有可导入的歌曲",
+    );
   });
 });
 

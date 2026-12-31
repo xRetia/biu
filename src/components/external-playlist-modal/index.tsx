@@ -1,12 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ChangeEventHandler } from "react";
 
 import { Button, Chip, Input, Progress, Spinner, Tab, Tabs, Textarea, addToast } from "@heroui/react";
-import { RiCheckLine, RiCloseLine, RiErrorWarningLine, RiImportLine } from "@remixicon/react";
+import {
+  RiCheckLine,
+  RiCloseLine,
+  RiErrorWarningLine,
+  RiExternalLinkLine,
+  RiFileTextLine,
+  RiImportLine,
+} from "@remixicon/react";
 
-import { getExternalSourceLabel, parseManualPlaylistText } from "@/common/utils/external-playlist";
+import {
+  getExternalSourceLabel,
+  parseManualPlaylistText,
+  parsePlaylistOutJson,
+} from "@/common/utils/external-playlist";
 import ExternalImportResultTable, { type ExternalMatchRow } from "@/components/external-import-result-table";
 import Image from "@/components/image";
-import { checkKugouLoginQr, fetchExternalPlaylistFromLink, fetchKugouLoginQr } from "@/service/external-playlist";
+import {
+  checkKugouLoginQr,
+  fetchExternalPlaylistFromLink,
+  fetchKugouLoginQr,
+  PLAYLIST_OUT_HOME_URL,
+} from "@/service/external-playlist";
 import { startExternalPlaylistBackgroundSearch } from "@/service/external-playlist-background";
 import { createExternalBbpPlaylist } from "@/service/external-playlist-bbp";
 import { createExternalFavFolder } from "@/service/external-playlist-fav";
@@ -120,6 +136,7 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
   const [kugouQr, setKugouQr] = useState<KugouLoginQrSession | null>(null);
   const [kugouLoginStatus, setKugouLoginStatus] = useState<KugouLoginViewStatus>("idle");
   const [kugouLoginLoading, setKugouLoginLoading] = useState(false);
+  const jsonInputRef = useRef<HTMLInputElement>(null);
 
   const busy = matching || creating;
   const kugouQrCode = kugouQr?.qrcode;
@@ -272,6 +289,27 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
         return "获取二维码失败，请稍后重试";
       default:
         return "";
+    }
+  };
+
+  const handleJsonFileChange: ChangeEventHandler<HTMLInputElement> = async event => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    setLoading(true);
+    try {
+      const parsed = parsePlaylistOutJson(await file.text());
+      setPlaylist(parsed);
+      setPhase("preview");
+    } catch (error: any) {
+      addToast({
+        title: "导入 JSON 失败",
+        description: error?.message || "文件解析失败，请检查文件格式",
+        color: "danger",
+      });
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -571,21 +609,39 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
             fullWidth
           >
             <Tab key="link" title="歌单链接">
-              <Input
-                label="歌单链接"
-                labelPlacement="outside"
-                placeholder="粘贴外部歌单链接或分享文本"
-                value={linkValue}
-                onValueChange={setLinkValue}
-                onKeyDown={event => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void handleFetch();
-                  }
-                }}
-                startContent={<RiImportLine size={16} className="text-foreground-400" />}
-                isDisabled={loading}
-              />
+              <div className="flex items-end gap-2">
+                <Input
+                  className="flex-1"
+                  label="歌单链接"
+                  labelPlacement="outside"
+                  placeholder="粘贴外部歌单链接或分享文本"
+                  value={linkValue}
+                  onValueChange={setLinkValue}
+                  onKeyDown={event => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void handleFetch();
+                    }
+                  }}
+                  startContent={<RiImportLine size={16} className="text-foreground-400" />}
+                  isDisabled={loading}
+                />
+                <input
+                  ref={jsonInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  hidden
+                  onChange={handleJsonFileChange}
+                />
+                <Button
+                  variant="flat"
+                  startContent={<RiFileTextLine size={16} />}
+                  onPress={() => jsonInputRef.current?.click()}
+                  isDisabled={loading}
+                >
+                  导入 JSON
+                </Button>
+              </div>
               <p className="text-foreground-400 mt-2 text-xs">
                 支持网易云、QQ 音乐、酷狗、酷我、汽水、咪咕、Spotify、Apple Music、YouTube
                 音乐的歌单链接、分享短链或分享文本，统一由 PlaylistOut
@@ -605,6 +661,14 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
             </Tab>
           </Tabs>
           <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              size="sm"
+              variant="flat"
+              startContent={<RiExternalLinkLine size={16} />}
+              onPress={() => void window.electron.openExternal(PLAYLIST_OUT_HOME_URL)}
+            >
+              前往 PlaylistOut
+            </Button>
             {kugouLoggedIn ? (
               <>
                 <span className="text-success text-xs">酷狗已登录</span>
