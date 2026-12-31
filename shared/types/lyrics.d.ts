@@ -237,7 +237,7 @@ interface MusicLyrics {
   lyrics?: string;
   tLyrics?: string;
   /** 实际歌词来源；user 表示手动采用，不被自动结果覆盖 */
-  externalSource?: ExternalPlaylistPlatform | "kugou" | "manual" | "bilibili" | "user";
+  externalSource?: ExternalPlaylistPlatform | "manual" | "bilibili" | "user";
   /** 取得该自动结果时的外部歌曲绑定身份 */
   externalBindingKey?: string;
   /** 是否已尝试为行级歌词后台升级逐字歌词（避免每次播放重复请求） */

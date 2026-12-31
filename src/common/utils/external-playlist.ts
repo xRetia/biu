@@ -7,6 +7,8 @@ export function getExternalSourceLabel(source: ExternalPlaylist["source"]): stri
       return "网易云音乐";
     case "qqmusic":
       return "QQ 音乐";
+    case "kugou":
+      return "酷狗";
     case "kuwo":
       return "酷我音乐";
     case "qishui":

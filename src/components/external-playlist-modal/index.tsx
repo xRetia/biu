@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 
 import { Button, Chip, Input, Progress, Spinner, Tab, Tabs, Textarea, addToast } from "@heroui/react";
-import { RiCheckLine, RiErrorWarningLine, RiImportLine } from "@remixicon/react";
+import { RiCheckLine, RiCloseLine, RiErrorWarningLine, RiImportLine } from "@remixicon/react";
 
 import { getExternalSourceLabel, parseManualPlaylistText } from "@/common/utils/external-playlist";
 import ExternalImportResultTable, { type ExternalMatchRow } from "@/components/external-import-result-table";
 import Image from "@/components/image";
-import { fetchExternalPlaylistFromLink } from "@/service/external-playlist";
+import { checkKugouLoginQr, fetchExternalPlaylistFromLink, fetchKugouLoginQr } from "@/service/external-playlist";
 import { startExternalPlaylistBackgroundSearch } from "@/service/external-playlist-background";
 import { createExternalBbpPlaylist } from "@/service/external-playlist-bbp";
 import { createExternalFavFolder } from "@/service/external-playlist-fav";
@@ -20,6 +20,7 @@ import { hasValidTrustedSourceCache } from "@/service/trusted-sources";
 import { useBBPTokenStore } from "@/store/bbp-token";
 import { useExternalPlaylistImportStore } from "@/store/external-playlist-import";
 import { useFavoritesStore } from "@/store/favorite";
+import { useKugouAuthStore } from "@/store/kugou-auth";
 import { useUser } from "@/store/user";
 
 interface Props {
@@ -29,6 +30,7 @@ interface Props {
 
 type Phase = "input" | "preview" | "matching" | "result" | "done";
 type InputMode = "link" | "manual";
+type KugouLoginViewStatus = "idle" | "loading" | "waiting" | "scanned" | "success" | "expired" | "failed" | "error";
 
 interface ProgressState {
   done: number;
@@ -94,6 +96,11 @@ const buildResultRows = (result: {
 const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
   const user = useUser(state => state.user);
   const bbpToken = useBBPTokenStore(state => state.token);
+  const kugouToken = useKugouAuthStore(state => state.token);
+  const kugouUserId = useKugouAuthStore(state => state.userid);
+  const setKugouAuth = useKugouAuthStore(state => state.setAuth);
+  const clearKugouAuth = useKugouAuthStore(state => state.clear);
+  const kugouLoggedIn = Boolean(kugouToken && kugouUserId);
 
   const [phase, setPhase] = useState<Phase>("input");
   const [inputMode, setInputMode] = useState<InputMode>("link");
@@ -110,8 +117,12 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
   } | null>(null);
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<CreatedImportTarget | null>(null);
+  const [kugouQr, setKugouQr] = useState<KugouLoginQrSession | null>(null);
+  const [kugouLoginStatus, setKugouLoginStatus] = useState<KugouLoginViewStatus>("idle");
+  const [kugouLoginLoading, setKugouLoginLoading] = useState(false);
 
   const busy = matching || creating;
+  const kugouQrCode = kugouQr?.qrcode;
 
   useEffect(() => {
     onBusyChange?.(busy);
@@ -119,6 +130,61 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
       if (busy) onBusyChange?.(false);
     };
   }, [busy, onBusyChange]);
+
+  useEffect(() => {
+    if (!kugouQrCode) return;
+
+    let stopped = false;
+    let timer: number | undefined;
+
+    const poll = async () => {
+      try {
+        const result = await checkKugouLoginQr(kugouQrCode);
+        if (stopped) return;
+
+        if (result.status === "success") {
+          if (!result.token || !result.userid) {
+            setKugouLoginStatus("failed");
+            setKugouQr(null);
+            addToast({ title: "酷狗登录失败", description: "登录结果缺少凭证，请重新获取二维码", color: "danger" });
+            return;
+          }
+          setKugouAuth(result.token, result.userid);
+          setKugouQr(null);
+          setKugouLoginStatus("idle");
+          addToast({
+            title: "酷狗登录成功",
+            description: "重新获取酷狗歌单即可导入完整曲目",
+            color: "success",
+          });
+          return;
+        }
+
+        setKugouLoginStatus(result.status);
+        if (result.status === "expired" || result.status === "failed") {
+          setKugouQr(null);
+          addToast({
+            title: result.status === "expired" ? "酷狗二维码已过期" : "酷狗登录失败",
+            description: result.message || "请重新获取二维码",
+            color: "warning",
+          });
+          return;
+        }
+        timer = window.setTimeout(() => void poll(), 2000);
+      } catch (error: any) {
+        if (stopped) return;
+        setKugouQr(null);
+        setKugouLoginStatus("error");
+        addToast({ title: "酷狗登录失败", description: error?.message || "请稍后重试", color: "danger" });
+      }
+    };
+
+    void poll();
+    return () => {
+      stopped = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [kugouQrCode, setKugouAuth]);
 
   const resetState = () => {
     setPhase("input");
@@ -128,6 +194,9 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
     setMatchProgress(null);
     setMatchResult(null);
     setCreated(null);
+    setKugouQr(null);
+    setKugouLoginStatus("idle");
+    setKugouLoginLoading(false);
   };
 
   /** 完成导入流程：重置本地状态并通知父级关闭弹窗 */
@@ -157,6 +226,55 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
     setCreated(null);
   };
 
+  const openKugouLogin = async () => {
+    setKugouQr(null);
+    setKugouLoginLoading(true);
+    setKugouLoginStatus("loading");
+    try {
+      const session = await fetchKugouLoginQr();
+      setKugouQr(session);
+      setKugouLoginStatus("waiting");
+    } catch (error: any) {
+      setKugouQr(null);
+      setKugouLoginStatus("error");
+      addToast({ title: "获取酷狗二维码失败", description: error?.message || "请稍后重试", color: "danger" });
+    } finally {
+      setKugouLoginLoading(false);
+    }
+  };
+
+  const closeKugouLogin = () => {
+    setKugouQr(null);
+    setKugouLoginStatus("idle");
+  };
+
+  const handleKugouLogout = () => {
+    clearKugouAuth();
+    closeKugouLogin();
+    addToast({ title: "已退出酷狗", color: "success" });
+  };
+
+  const getKugouLoginStatusText = () => {
+    switch (kugouLoginStatus) {
+      case "loading":
+        return "正在获取二维码…";
+      case "waiting":
+        return "等待使用酷狗 App 扫码";
+      case "scanned":
+        return "已扫码，请在手机上确认";
+      case "success":
+        return "登录成功";
+      case "expired":
+        return "二维码已过期，请刷新后重试";
+      case "failed":
+        return "登录失败，请刷新后重试";
+      case "error":
+        return "获取二维码失败，请稍后重试";
+      default:
+        return "";
+    }
+  };
+
   const handleFetch = async () => {
     if (inputMode === "link") {
       if (!linkValue.trim()) {
@@ -166,7 +284,8 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
 
       setLoading(true);
       try {
-        const result = await fetchExternalPlaylistFromLink(linkValue);
+        const auth = kugouToken && kugouUserId ? { token: kugouToken, userid: kugouUserId } : undefined;
+        const result = await fetchExternalPlaylistFromLink(linkValue, auth);
         setPlaylist(result);
         setPhase("preview");
       } catch (error: any) {
@@ -198,6 +317,7 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
 
   const handleMatch = async () => {
     if (!playlist?.items.length || matching) return;
+    closeKugouLogin();
 
     setPhase("matching");
     setMatching(true);
@@ -392,6 +512,41 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
     );
   };
 
+  const renderKugouLoginPanel = () => {
+    if (!kugouQr && kugouLoginStatus === "idle") return null;
+
+    return (
+      <div className="border-divider rounded-medium space-y-3 border p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-sm font-medium">酷狗扫码登录</div>
+          <Button isIconOnly size="sm" variant="light" aria-label="关闭酷狗登录" onPress={closeKugouLogin}>
+            <RiCloseLine size={16} />
+          </Button>
+        </div>
+        <div className="flex gap-3">
+          <div className="bg-default-100 flex h-36 w-36 flex-none items-center justify-center overflow-hidden rounded-md">
+            {kugouQr?.qrcodeImg ? (
+              <img src={kugouQr.qrcodeImg} alt="酷狗登录二维码" className="h-36 w-36 object-contain" />
+            ) : kugouLoginStatus === "loading" ? (
+              <Spinner size="sm" color="primary" />
+            ) : (
+              <RiErrorWarningLine size={28} className="text-warning" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1 space-y-2">
+            <p className="text-foreground-400 text-xs leading-relaxed">
+              使用酷狗 App 扫码登录。登录后重新获取酷狗普通歌单，可拿全完整曲目；不登录只能获取前 10 首预览。
+            </p>
+            <p className="text-foreground-400 text-xs">{getKugouLoginStatusText()}</p>
+            <Button size="sm" variant="flat" onPress={() => void openKugouLogin()} isLoading={kugouLoginLoading}>
+              刷新二维码
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const pendingCount = matchResult?.unmatched.filter(item => item.pendingSearch && !item.searchFailed).length ?? 0;
   const searchFailedCount = matchResult?.unmatched.filter(item => item.searchFailed).length ?? 0;
   const lowScoreCount = matchResult?.unmatched.filter(item => !item.pendingSearch && !item.searchFailed).length ?? 0;
@@ -399,6 +554,7 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
 
   return (
     <div className="space-y-4">
+      {renderKugouLoginPanel()}
       {phase === "input" ? (
         <>
           <Tabs
@@ -431,8 +587,9 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
                 isDisabled={loading}
               />
               <p className="text-foreground-400 mt-2 text-xs">
-                支持网易云、QQ 音乐、酷我、汽水、咪咕、Spotify、Apple Music、YouTube
-                音乐的歌单链接、分享短链或分享文本，统一由 PlaylistOut 解析
+                支持网易云、QQ 音乐、酷狗、酷我、汽水、咪咕、Spotify、Apple Music、YouTube
+                音乐的歌单链接、分享短链或分享文本，统一由 PlaylistOut
+                解析。酷狗登录后可导入完整歌单；酷狗收藏列表分享链接（m.kugou.com/songlist/gcid_…）仅展示前 10 首预览
               </p>
             </Tab>
             <Tab key="manual" title="手动输入">
@@ -448,6 +605,24 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
             </Tab>
           </Tabs>
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {kugouLoggedIn ? (
+              <>
+                <span className="text-success text-xs">酷狗已登录</span>
+                <Button size="sm" variant="light" onPress={handleKugouLogout}>
+                  退出酷狗
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="sm"
+                variant="flat"
+                color="primary"
+                onPress={() => void openKugouLogin()}
+                isLoading={kugouLoginLoading}
+              >
+                登录酷狗（可选）
+              </Button>
+            )}
             <Button color="primary" onPress={handleFetch} isLoading={loading}>
               获取歌单
             </Button>
@@ -466,13 +641,40 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
               <div className="text-foreground-400 text-xs">
                 {getExternalSourceLabel(playlist.source)} · {playlist.itemCount} 首
                 {playlist.totalCount !== undefined && playlist.totalCount > playlist.itemCount
-                  ? `（歌单共 ${playlist.totalCount} 首，实际获取 ${playlist.itemCount} 首，部分可能已下架或无版权）`
+                  ? playlist.previewOnly
+                    ? `（仅展示前 ${playlist.itemCount} 首预览，歌单共 ${playlist.totalCount} 首）`
+                    : `（歌单共 ${playlist.totalCount} 首，实际获取 ${playlist.itemCount} 首，部分可能已下架或无版权）`
                   : ""}
               </div>
               {playlist.intro ? <div className="text-foreground-400 line-clamp-2 text-xs">{playlist.intro}</div> : null}
               {playlist.notice ? <div className="text-warning text-xs leading-relaxed">{playlist.notice}</div> : null}
             </div>
           </div>
+          {playlist.source === "kugou" && playlist.previewOnly ? (
+            <div className="border-warning-400/40 bg-warning-400/10 rounded-medium flex flex-wrap items-center justify-between gap-2 border p-2.5">
+              <div className="text-foreground-400 flex-1 basis-64 text-xs leading-relaxed">
+                {kugouLoggedIn
+                  ? "已登录酷狗，点击按钮重新获取完整歌单。"
+                  : `酷狗未登录只能获取前 ${playlist.itemCount} 首预览，登录后可导入完整歌单。`}
+              </div>
+              <Button
+                size="sm"
+                variant="flat"
+                color="warning"
+                isDisabled={loading}
+                isLoading={kugouLoginLoading}
+                onPress={() => {
+                  if (kugouLoggedIn) {
+                    void handleFetch();
+                  } else {
+                    void openKugouLogin();
+                  }
+                }}
+              >
+                {kugouLoggedIn ? "重新获取完整歌单" : "登录酷狗"}
+              </Button>
+            </div>
+          ) : null}
           <div className="text-foreground-400 text-xs">
             共 {playlist.items.length} 首
             {playlist.items.length >= DIRECT_SEARCH_PLAYLIST_LIMIT

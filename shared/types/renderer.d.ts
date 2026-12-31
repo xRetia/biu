@@ -100,7 +100,11 @@ declare global {
     /** 获取酷狗歌词 */
     getKugouLyrics: (params: GetLyricsByKugouParams) => Promise<GetLyricsByKugouResponse>;
     /** 调用 PlaylistOut Public API 解析歌单链接、短链或分享文本（支持更多平台与分享文本） */
-    fetchPlaylistOutPlaylist: (input: string) => Promise<PlaylistOutResolveResponse>;
+    fetchPlaylistOutPlaylist: (input: string, auth?: PlaylistOutKugouAuth) => Promise<PlaylistOutResolveResponse>;
+    /** 获取酷狗扫码登录二维码 */
+    fetchKugouLoginQr: () => Promise<KugouLoginQrResponse>;
+    /** 查询酷狗扫码登录状态 */
+    checkKugouLoginQr: (qrcode: string) => Promise<KugouLoginCheckResponse>;
     /** 为日文歌词添加假名注音（返回带 ruby 标记的 HTML 片段） */
     addFurigana: (text: string) => Promise<string>;
     /** 准备假名注音词典模块（缺失时后台下载） */

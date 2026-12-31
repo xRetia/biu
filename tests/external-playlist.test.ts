@@ -14,7 +14,7 @@ import {
   textSimilarity,
 } from "@/common/utils/external-match";
 import { getExternalSourceLabel, parseManualPlaylistText } from "@/common/utils/external-playlist";
-import { fetchExternalPlaylistFromLink } from "@/service/external-playlist";
+import { checkKugouLoginQr, fetchExternalPlaylistFromLink, fetchKugouLoginQr } from "@/service/external-playlist";
 
 describe("parseManualPlaylistText", () => {
   test("按「歌名 - 歌手」拆分并过滤空行", () => {
@@ -37,6 +37,7 @@ describe("getExternalSourceLabel", () => {
   test("各平台展示名", () => {
     expect(getExternalSourceLabel("netease")).toBe("网易云音乐");
     expect(getExternalSourceLabel("qqmusic")).toBe("QQ 音乐");
+    expect(getExternalSourceLabel("kugou")).toBe("酷狗");
     expect(getExternalSourceLabel("kuwo")).toBe("酷我音乐");
     expect(getExternalSourceLabel("qishui")).toBe("汽水音乐");
     expect(getExternalSourceLabel("migu")).toBe("咪咕音乐");
@@ -532,6 +533,7 @@ describe("fetchExternalPlaylistFromLink - PlaylistOut 解析", () => {
         coverUrl: "https://example.com/cover.jpg",
         itemCount: 2,
         totalCount: 2,
+        previewOnly: false,
         notice: undefined,
         items: [
           { title: "歌一", artist: "歌手一", duration: 186, sourceId: "t1" },
@@ -543,7 +545,7 @@ describe("fetchExternalPlaylistFromLink - PlaylistOut 解析", () => {
     }
   });
 
-  test("网易云 / QQ 音乐链接不再走本地接口，直接请求 PlaylistOut", async () => {
+  test("网易云 / QQ 音乐 / 酷狗链接不再走本地接口，直接请求 PlaylistOut", async () => {
     const playlistOutMock = vi.fn(async () =>
       resolvePlaylist(
         {
@@ -563,12 +565,54 @@ describe("fetchExternalPlaylistFromLink - PlaylistOut 解析", () => {
     }
   });
 
+  test("传入酷狗登录凭证时透传给 PlaylistOut", async () => {
+    const playlistOutMock = vi.fn(async () => resolvePlaylist({}, "kugou"));
+    const restore = withElectronMock({ fetchPlaylistOutPlaylist: playlistOutMock });
+    try {
+      await fetchExternalPlaylistFromLink("https://www.kugou.com/yy/special/single/2724766.html", {
+        token: "kugou-token",
+        userid: "123456",
+      });
+      expect(playlistOutMock).toHaveBeenCalledWith("https://www.kugou.com/yy/special/single/2724766.html", {
+        token: "kugou-token",
+        userid: "123456",
+      });
+    } finally {
+      restore();
+    }
+  });
+
   test("空输入不发请求", async () => {
     const playlistOutMock = vi.fn();
     const restore = withElectronMock({ fetchPlaylistOutPlaylist: playlistOutMock });
     try {
       await expect(fetchExternalPlaylistFromLink("   ")).rejects.toThrow("请输入歌单链接");
       expect(playlistOutMock).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  test("PlaylistOut 预览模式标记 previewOnly 并透出 retrieval.message", async () => {
+    const restore = withElectronMock({
+      fetchPlaylistOutPlaylist: vi.fn(async () =>
+        resolvePlaylist(
+          {
+            platform: "kugou",
+            trackCount: 417,
+            tracks: [{ title: "预览曲", artist: "歌手", id: "hash1", durationMs: 100000 }],
+            retrieval: { mode: "preview", reason: "auth_required", message: "未登录仅能获取前 10 首预览" },
+          },
+          "kugou",
+        ),
+      ),
+    });
+    try {
+      const playlist = await fetchExternalPlaylistFromLink("分享歌单 https://www.kugou.com/songlist/gcid_abc/ 快来听");
+      expect(playlist.source).toBe("kugou");
+      expect(playlist.previewOnly).toBe(true);
+      expect(playlist.totalCount).toBe(417);
+      expect(playlist.notice).toBe("未登录仅能获取前 10 首预览");
     } finally {
       restore();
     }
@@ -599,6 +643,54 @@ describe("fetchExternalPlaylistFromLink - PlaylistOut 解析", () => {
       await expect(fetchExternalPlaylistFromLink("https://example.com/user")).rejects.toThrow(
         "暂不支持导入用户全部歌单",
       );
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe("酷狗扫码登录", () => {
+  const withElectronMock = (mock: Record<string, unknown>) => {
+    const target = window as unknown as { electron: unknown };
+    const original = target.electron;
+    target.electron = mock;
+    return () => {
+      target.electron = original;
+    };
+  };
+
+  test("获取二维码并查询扫码状态", async () => {
+    const qrMock = vi.fn(async () => ({
+      success: true,
+      data: { qrcode: "qr-123", qrcodeImg: "data:image/png;base64,abc", loginUrl: "https://example.com" },
+    }));
+    const checkMock = vi.fn(async () => ({
+      success: true,
+      data: { status: "success", token: "kugou-token", userid: "123456" },
+    }));
+    const restore = withElectronMock({ fetchKugouLoginQr: qrMock, checkKugouLoginQr: checkMock });
+    try {
+      await expect(fetchKugouLoginQr()).resolves.toMatchObject({ qrcode: "qr-123" });
+      await expect(checkKugouLoginQr("qr-123")).resolves.toMatchObject({
+        status: "success",
+        token: "kugou-token",
+        userid: "123456",
+      });
+      expect(checkMock).toHaveBeenCalledWith("qr-123");
+    } finally {
+      restore();
+    }
+  });
+
+  test("二维码接口限流时转成中文提示", async () => {
+    const restore = withElectronMock({
+      fetchKugouLoginQr: vi.fn(async () => ({
+        success: false,
+        error: { code: "RATE_LIMITED", message: "Too many requests" },
+      })),
+    });
+    try {
+      await expect(fetchKugouLoginQr()).rejects.toThrow("请求过于频繁");
     } finally {
       restore();
     }
