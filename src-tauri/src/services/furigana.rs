@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -32,7 +32,6 @@ static DICT_DIR: OnceLock<PathBuf> = OnceLock::new();
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static TOKENIZER: Mutex<Option<Tokenizer>> = Mutex::new(None);
 static INSTALL_LOCK: Mutex<()> = Mutex::new(());
-static DICT_USE_LOCK: Mutex<()> = Mutex::new(());
 static PHASE: Mutex<Phase> = Mutex::new(Phase::Idle);
 static LAST_USED: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -50,7 +49,8 @@ fn mark_used() {
     *lock(&LAST_USED) = Some(Instant::now());
 }
 
-fn release_tokenizer() {
+/// 释放已加载的词典以回收内存，下次注音时按需重新加载。
+pub fn release() {
     let released = {
         let mut guard = lock(&TOKENIZER);
         guard.take().is_some()
@@ -59,30 +59,6 @@ fn release_tokenizer() {
     if released {
         crate::backend_log!("INFO", "[furigana] dictionary released");
     }
-}
-
-/// 释放已加载的词典以回收内存，下次注音时按需重新加载。
-pub fn release() {
-    let _use_guard = lock(&DICT_USE_LOCK);
-    release_tokenizer();
-}
-
-/// 停用已加载词典并删除下载的词典目录，下次注音时按需重新下载。
-/// 不广播状态：已持有内存结果的界面继续显示，下次实际注音时由转换流程触发重新下载。
-pub fn clear_cache() -> Result<(), String> {
-    let _use_guard = lock(&DICT_USE_LOCK);
-    let _guard = lock(&INSTALL_LOCK);
-    release_tokenizer();
-    let result = match dict_root() {
-        Ok(root) => match fs::remove_dir_all(root) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(format!("删除假名词典失败: {:?}", error)),
-        },
-        Err(error) => Err(error),
-    };
-    *lock(&PHASE) = Phase::Idle;
-    result
 }
 
 fn release_if_idle() {
@@ -95,8 +71,7 @@ fn release_if_idle() {
         None => false,
     };
     if reached && tokenizer_ready() {
-        let _use_guard = lock(&DICT_USE_LOCK);
-        release_tokenizer();
+        release();
     }
 }
 
@@ -228,12 +203,7 @@ fn prepare_sync(force: bool) -> Result<(), String> {
         if tokenizer_ready() {
             return Ok(());
         }
-        // 获取锁期间词典可能被清理，锁内重新判断是加载还是安装。
-        let result = if dict_files_ready() {
-            load_tokenizer_into_state()
-        } else {
-            install_dictionary().and_then(|_| load_tokenizer_into_state())
-        };
+        let result = load_tokenizer_into_state();
         match &result {
             Ok(()) => *lock(&PHASE) = Phase::Idle,
             Err(error) => *lock(&PHASE) = Phase::Failed(error.clone()),
@@ -270,11 +240,7 @@ fn prepare_sync(force: bool) -> Result<(), String> {
         }
     }
 
-    let result = if dict_files_ready() {
-        load_tokenizer_into_state()
-    } else {
-        install_dictionary().and_then(|_| load_tokenizer_into_state())
-    };
+    let result = install_dictionary().and_then(|_| load_tokenizer_into_state());
     match &result {
         Ok(()) => *lock(&PHASE) = Phase::Idle,
         Err(error) => *lock(&PHASE) = Phase::Failed(error.clone()),
@@ -772,7 +738,6 @@ fn convert_tokens(tokens: &mut Vec<AnalyzedToken>) -> String {
 }
 
 fn convert(text: &str) -> Result<String, String> {
-    let _use_guard = lock(&DICT_USE_LOCK);
     prepare_sync(false)?;
 
     let mut tokens: Vec<AnalyzedToken> = {

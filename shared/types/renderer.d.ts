@@ -14,12 +14,10 @@ declare global {
     error?: string | null;
   }
 
-  /** 可清理缓存占用与其中可重新生成部分（字节） */
+  /** 可清理缓存（播放音频与本地封面）的占用（字节） */
   interface AppCacheInfo {
     totalBytes: number;
     clearableBytes: number;
-    lyricsBytes: number;
-    furiganaBytes: number;
     audioBytes: number;
     coverBytes: number;
   }
@@ -71,7 +69,7 @@ declare global {
     takePendingDeepLinks?: () => Promise<string[]>;
     /** 获取本地安装的字体列表 */
     getFonts: () => Promise<IFontInfo[]>;
-    /** 获取可清理缓存（歌词、假名词典、音频、本地封面）的占用 */
+    /** 获取可清理缓存（音频、本地封面）的占用 */
     getAppCacheInfo?: () => Promise<AppCacheInfo>;
     /** 清理可重新生成的缓存，返回实际释放量、清理后的占用和错误 */
     clearAppCache?: () => Promise<{
