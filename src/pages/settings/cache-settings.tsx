@@ -4,10 +4,8 @@ import { Button, addToast } from "@heroui/react";
 import { RiDeleteBinLine } from "@remixicon/react";
 import { filesize } from "filesize";
 
-import { runLyricsCacheSerialized } from "@/common/utils/lyrics-cache";
-
 const CLEAR_CONTENT =
-  "清理内容：自动歌词缓存、假名注音下载数据、播放音频缓存、本地音乐封面缓存；保留手动选用的歌词与逐曲字号/偏移。清理后会按需重新获取，不会清理 Cookie、登录状态、个人设置或下载文件。";
+  "清理内容：播放音频缓存、本地音乐封面缓存；保留歌词缓存、假名注音词典、外部歌单导入数据、Cookie、登录状态、个人设置与下载文件。清理后会按需重新获取。";
 
 export const CacheSettings = () => {
   const [cacheInfo, setCacheInfo] = useState<AppCacheInfo | null>(null);
@@ -71,7 +69,7 @@ export const CacheSettings = () => {
     requestSeqRef.current += 1;
     setIsClearing(true);
     try {
-      const result = await runLyricsCacheSerialized(() => clearAppCache());
+      const result = await clearAppCache();
       setCacheInfo(result.info);
       setLoadFailed(false);
       setIsLoading(false);

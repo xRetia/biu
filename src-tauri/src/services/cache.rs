@@ -4,12 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tauri::{AppHandle, Manager};
 
-const STORE_DIR: &str = "store";
-const LYRICS_CACHE_FILE: &str = "lyrics-cache.json";
-const FURIGANA_DIR: &str = "furigana-dict";
 const COVER_CACHE_DIR: &str = "cover-cache";
 const AUDIO_CACHE_DIR: &str = "audio";
 const APP_SETTINGS_STORE: &str = "app-settings";
@@ -64,8 +61,6 @@ fn in_use_audio_paths() -> Vec<String> {
 pub struct CacheInfo {
     pub total_bytes: u64,
     pub clearable_bytes: u64,
-    pub lyrics_bytes: u64,
-    pub furigana_bytes: u64,
     pub audio_bytes: u64,
     pub cover_bytes: u64,
 }
@@ -98,14 +93,6 @@ impl CachePaths {
             data_dir,
             cache_dir,
         })
-    }
-
-    fn lyrics_file(&self) -> PathBuf {
-        self.data_dir.join(STORE_DIR).join(LYRICS_CACHE_FILE)
-    }
-
-    fn furigana_dir(&self) -> PathBuf {
-        self.data_dir.join(FURIGANA_DIR)
     }
 
     fn cover_dir(&self) -> PathBuf {
@@ -185,13 +172,6 @@ fn is_protected_key(path: &str, protected: &[String]) -> bool {
         .any(|ancestor| is_same_or_descendant(path, ancestor))
 }
 
-fn has_path_overlap(path: &Path, protected: &[String]) -> bool {
-    let key = path_key(path);
-    protected.iter().any(|candidate| {
-        is_same_or_descendant(&key, candidate) || is_same_or_descendant(candidate, &key)
-    })
-}
-
 fn add_protected_path(paths: &mut Vec<String>, value: Option<&str>) {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return;
@@ -246,88 +226,6 @@ fn protected_paths(app: &AppHandle) -> Result<Vec<String>, String> {
     Ok(paths)
 }
 
-#[cfg(test)]
-fn read_lyrics_cache(path: &Path) -> Result<Value, String> {
-    match fs::read(path) {
-        Ok(data) => serde_json::from_slice(&data)
-            .map_err(|error| format!("解析歌词缓存失败 {}: {}", path.display(), error)),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Value::Object(Map::new())),
-        Err(error) => Err(format!("读取歌词缓存失败 {}: {}", path.display(), error)),
-    }
-}
-
-fn retained_lyrics_cache(value: &Value) -> Value {
-    let Some(object) = value.as_object() else {
-        return Value::Object(Map::new());
-    };
-    let mut retained = Map::new();
-    for (key, entry) in object {
-        let Some(entry_object) = entry.as_object() else {
-            continue;
-        };
-        if entry_object.get("externalSource").and_then(Value::as_str) == Some("user") {
-            retained.insert(key.clone(), entry.clone());
-            continue;
-        }
-
-        let mut preferences = Map::new();
-        for field in ["fontSize", "offset"] {
-            if let Some(value) = entry_object.get(field) {
-                preferences.insert(String::from(field), value.clone());
-            }
-        }
-        if !preferences.is_empty() {
-            retained.insert(key.clone(), Value::Object(preferences));
-        }
-    }
-    Value::Object(retained)
-}
-
-fn serialized_size(value: &Value) -> Result<u64, String> {
-    serde_json::to_string_pretty(value)
-        .map(|text| text.len() as u64)
-        .map_err(|error| format!("序列化歌词缓存失败: {:?}", error))
-}
-
-fn lyrics_cache_clearable_size(path: &Path) -> Result<u64, String> {
-    let data = match fs::read(path) {
-        Ok(data) => data,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(format!("读取歌词缓存失败 {}: {}", path.display(), error)),
-    };
-    let value = match serde_json::from_slice::<Value>(&data) {
-        Ok(value) => value,
-        Err(_) => return Ok(data.len() as u64),
-    };
-    let retained = retained_lyrics_cache(&value);
-    if retained == value {
-        return Ok(0);
-    }
-    Ok((data.len() as u64).saturating_sub(serialized_size(&retained)?))
-}
-
-fn clear_lyrics_cache(path: &Path, protected: &[String]) -> Result<(), String> {
-    if is_protected_key(&path_key(path), protected) {
-        return Ok(());
-    }
-    let retained = match fs::read(path) {
-        Ok(data) => match serde_json::from_slice::<Value>(&data) {
-            Ok(value) => retained_lyrics_cache(&value),
-            // 损坏的缓存直接重置为空对象，同时保留其占位以阻止旧版同名 store 回填。
-            Err(_) => Value::Object(Map::new()),
-        },
-        Err(error) if error.kind() == ErrorKind::NotFound => Value::Object(Map::new()),
-        Err(error) => return Err(format!("读取歌词缓存失败 {}: {}", path.display(), error)),
-    };
-    let text = serde_json::to_string_pretty(&retained)
-        .map_err(|error| format!("序列化歌词缓存失败: {:?}", error))?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("创建歌词缓存目录失败 {}: {}", parent.display(), error))?;
-    }
-    fs::write(path, text).map_err(|error| format!("写入歌词缓存失败 {}: {}", path.display(), error))
-}
-
 fn path_size(path: &Path, protected: &[String]) -> Result<u64, String> {
     let key = path_key(path);
     if is_protected_key(&key, protected) {
@@ -355,35 +253,13 @@ fn path_size(path: &Path, protected: &[String]) -> Result<u64, String> {
     Ok(total)
 }
 
-fn info_for_paths(
-    paths: &CachePaths,
-    protected: &[String],
-) -> Result<CacheInfo, String> {
-    let lyrics_file = paths.lyrics_file();
-    let lyrics_protected = is_protected_key(&path_key(&lyrics_file), protected);
-    let lyrics_bytes = path_size(&lyrics_file, &[])?;
-    let lyrics_clearable = if lyrics_protected {
-        0
-    } else {
-        lyrics_cache_clearable_size(&lyrics_file)?
-    };
-    let furigana_dir = paths.furigana_dir();
-    let furigana_overlap = has_path_overlap(&furigana_dir, protected);
-    let furigana_bytes = path_size(&furigana_dir, protected)?;
-    let furigana_clearable = if furigana_overlap { 0 } else { furigana_bytes };
+fn info_for_paths(paths: &CachePaths, protected: &[String]) -> Result<CacheInfo, String> {
     let audio_bytes = path_size(&paths.audio_dir(), protected)?;
     let cover_bytes = path_size(&paths.cover_dir(), protected)?;
-    let clearable_bytes = [lyrics_clearable, furigana_clearable, audio_bytes, cover_bytes]
-        .into_iter()
-        .fold(0u64, u64::saturating_add);
-    let total_bytes = [lyrics_bytes, furigana_bytes, audio_bytes, cover_bytes]
-        .into_iter()
-        .fold(0u64, u64::saturating_add);
+    let total_bytes = audio_bytes.saturating_add(cover_bytes);
     Ok(CacheInfo {
         total_bytes,
-        clearable_bytes,
-        lyrics_bytes,
-        furigana_bytes,
+        clearable_bytes: total_bytes,
         audio_bytes,
         cover_bytes,
     })
@@ -485,17 +361,6 @@ pub fn clear(app: &AppHandle) -> Result<CacheClearResult, String> {
     let before = info_for_paths(&paths, &protected)?;
     let mut errors = Vec::new();
 
-    if has_path_overlap(&paths.furigana_dir(), &protected) {
-        errors.push(String::from("假名注音词典目录与下载目录重叠，已跳过"));
-    } else if let Err(error) = crate::services::furigana::clear_cache() {
-        errors.push(format!("清理假名注音下载数据失败: {error}"));
-    }
-
-    if is_protected_key(&path_key(&paths.lyrics_file()), &protected) {
-        errors.push(String::from("歌词缓存位于受保护的下载目录内，已跳过"));
-    } else if let Err(error) = clear_lyrics_cache(&paths.lyrics_file(), &protected) {
-        errors.push(error);
-    }
     for (label, path) in [
         ("本地音乐封面缓存", paths.cover_dir()),
         ("音频缓存", paths.audio_dir()),
@@ -519,6 +384,8 @@ pub fn clear(app: &AppHandle) -> Result<CacheClearResult, String> {
 mod tests {
     use super::*;
 
+    const STORE_DIR: &str = "store";
+
     fn temp_root() -> PathBuf {
         let root = std::env::temp_dir().join(format!("biu-cache-test-{:016x}", rand::random::<u64>()));
         fs::create_dir_all(&root).unwrap();
@@ -540,16 +407,15 @@ mod tests {
     }
 
     #[test]
-    fn info_sums_only_regenerable_caches() {
+    fn info_sums_only_audio_and_cover_caches() {
         let root = temp_root();
         let paths = test_paths(&root);
         write_file(
-            &paths.lyrics_file(),
+            &paths.data_dir.join(STORE_DIR).join("lyrics-cache.json"),
             br#"{"auto":{"lyrics":"abc","externalSource":"netease"}}"#,
         );
-        write_file(&paths.furigana_dir().join("root.bin"), b"root");
-        write_file(&paths.furigana_dir().join("lindera-ipadic/a.bin"), b"aaaaaa");
-        write_file(&paths.furigana_dir().join("lindera-ipadic/b.bin"), b"bbbbbbb");
+        write_file(&paths.data_dir.join("furigana-dict").join("root.bin"), b"root");
+        write_file(&paths.data_dir.join("furigana-dict").join("lindera-ipadic/a.bin"), b"aaaaaa");
         write_file(&paths.audio_dir().join("BV1-1.m4s"), b"0123456789");
         write_file(&paths.cover_dir().join("cover.jpg"), b"12345678");
         write_file(&paths.data_dir.join("cookies.json"), b"cookies!!");
@@ -557,51 +423,10 @@ mod tests {
         write_file(&paths.data_dir.join(STORE_DIR).join("other.json"), b"other-cache");
 
         let info = info_for_paths(&paths, &[]).unwrap();
-        let lyrics_size = fs::metadata(paths.lyrics_file()).unwrap().len();
-        assert_eq!(info.lyrics_bytes, lyrics_size);
-        assert_eq!(info.furigana_bytes, 4 + 6 + 7);
         assert_eq!(info.audio_bytes, 10);
         assert_eq!(info.cover_bytes, 8);
-        assert_eq!(info.total_bytes, lyrics_size + 17 + 10 + 8);
-        assert_eq!(info.clearable_bytes, lyrics_size - 2 + 17 + 10 + 8);
-
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn lyrics_clear_keeps_manual_lyrics_and_preferences() {
-        let root = temp_root();
-        let paths = test_paths(&root);
-        let value = serde_json::json!({
-            "auto": {
-                "lyrics": "[00:01.00]auto",
-                "tLyrics": "[00:01.00]自动",
-                "externalSource": "netease",
-                "offset": 120,
-                "fontSize": 18,
-                "wordsChecked": true
-            },
-            "manual": {
-                "lyrics": "[00:01.00]manual",
-                "externalSource": "user",
-                "offset": -80
-            },
-            "preferenceOnly": { "offset": 50 }
-        });
-        write_file(
-            &paths.lyrics_file(),
-            serde_json::to_string_pretty(&value).unwrap().as_bytes(),
-        );
-
-        clear_lyrics_cache(&paths.lyrics_file(), &[]).unwrap();
-        let result: Value = serde_json::from_slice(&fs::read(paths.lyrics_file()).unwrap()).unwrap();
-        assert_eq!(result["manual"], value["manual"]);
-        assert_eq!(result["auto"], serde_json::json!({ "offset": 120, "fontSize": 18 }));
-        assert_eq!(result["preferenceOnly"], value["preferenceOnly"]);
-        assert_eq!(lyrics_cache_clearable_size(&paths.lyrics_file()).unwrap(), 0);
-        let info = info_for_paths(&paths, &[]).unwrap();
-        assert!(info.total_bytes > 0);
-        assert_eq!(info.clearable_bytes, 0);
+        assert_eq!(info.total_bytes, 18);
+        assert_eq!(info.clearable_bytes, 18);
 
         fs::remove_dir_all(&root).unwrap();
     }
@@ -660,34 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn clear_corrupt_lyrics_cache_resets_to_empty_object() {
-        let root = temp_root();
-        let paths = test_paths(&root);
-        write_file(&paths.lyrics_file(), b"not-json{{{");
-        assert_eq!(
-            lyrics_cache_clearable_size(&paths.lyrics_file()).unwrap(),
-            11
-        );
-
-        clear_lyrics_cache(&paths.lyrics_file(), &[]).unwrap();
-        assert_eq!(read_lyrics_cache(&paths.lyrics_file()).unwrap(), serde_json::json!({}));
-        assert_eq!(lyrics_cache_clearable_size(&paths.lyrics_file()).unwrap(), 0);
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn missing_lyrics_clear_writes_empty_object_so_legacy_store_is_not_reimported() {
-        let root = temp_root();
-        let paths = test_paths(&root);
-        assert!(!paths.lyrics_file().exists());
-
-        clear_lyrics_cache(&paths.lyrics_file(), &[]).unwrap();
-        assert_eq!(read_lyrics_cache(&paths.lyrics_file()).unwrap(), serde_json::json!({}));
-        assert_eq!(lyrics_cache_clearable_size(&paths.lyrics_file()).unwrap(), 0);
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
     fn path_key_strips_windows_verbatim_prefix_and_handles_roots() {
         assert_eq!(strip_verbatim_prefix(r"\\?\C:\Users\test"), r"C:\Users\test");
         assert_eq!(strip_verbatim_prefix(r"\\?\UNC\server\share"), r"\\server\share");
@@ -698,14 +495,16 @@ mod tests {
     }
 
     #[test]
-    fn clear_removes_regenerable_caches_but_keeps_cookies_and_settings() {
+    fn clear_removes_audio_and_cover_but_keeps_lyrics_furigana_cookies_and_settings() {
         let root = temp_root();
         let paths = test_paths(&root);
+        let lyrics_file = paths.data_dir.join(STORE_DIR).join("lyrics-cache.json");
+        let furigana_file = paths.data_dir.join("furigana-dict").join("lindera-ipadic/dict.words");
         write_file(
-            &paths.lyrics_file(),
+            &lyrics_file,
             br#"{"auto":{"lyrics":"[00:01.00]lyrics","externalSource":"netease"}}"#,
         );
-        write_file(&paths.furigana_dir().join("lindera-ipadic/dict.words"), b"dictionary");
+        write_file(&furigana_file, b"dictionary");
         write_file(&paths.audio_dir().join("BV1-1.m4s"), b"audio-cache");
         write_file(&paths.cover_dir().join("cover.jpg"), b"cover");
         let cookie_file = paths.data_dir.join("cookies.json");
@@ -713,19 +512,16 @@ mod tests {
         write_file(&cookie_file, b"{\"cookie\":\"keep\"}");
         write_file(&settings_file, b"{\"appSettings\":{}}");
 
-        clear_lyrics_cache(&paths.lyrics_file(), &[]).unwrap();
-        remove_cache_path(&paths.furigana_dir(), &[]).unwrap();
         remove_cache_path(&paths.audio_dir(), &[]).unwrap();
         remove_cache_path(&paths.cover_dir(), &[]).unwrap();
 
         let cleared = info_for_paths(&paths, &[]).unwrap();
-        assert_eq!(cleared.lyrics_bytes, 2);
-        assert_eq!(cleared.total_bytes, 2);
+        assert_eq!(cleared.total_bytes, 0);
         assert_eq!(cleared.clearable_bytes, 0);
-        assert_eq!(cleared.furigana_bytes, 0);
         assert_eq!(cleared.audio_bytes, 0);
         assert_eq!(cleared.cover_bytes, 0);
-        assert_eq!(read_lyrics_cache(&paths.lyrics_file()).unwrap(), serde_json::json!({}));
+        assert!(lyrics_file.is_file());
+        assert!(furigana_file.is_file());
         assert!(cookie_file.is_file());
         assert!(settings_file.is_file());
 
@@ -737,7 +533,6 @@ mod tests {
         let root = temp_root();
         let paths = test_paths(&root);
         assert_eq!(info_for_paths(&paths, &[]).unwrap().clearable_bytes, 0);
-        clear_lyrics_cache(&paths.lyrics_file(), &[]).unwrap();
         assert!(remove_cache_path(&paths.audio_dir(), &[]).is_ok());
         assert!(remove_cache_path(&paths.cover_dir(), &[]).is_ok());
         fs::remove_dir_all(&root).unwrap();

@@ -21,17 +21,13 @@ vi.mock("@heroui/react", () => ({
 const emptyCache: AppCacheInfo = {
   totalBytes: 0,
   clearableBytes: 0,
-  lyricsBytes: 0,
-  furiganaBytes: 0,
   audioBytes: 0,
   coverBytes: 0,
 };
 
 const cacheWithData: AppCacheInfo = {
-  totalBytes: 12 * 1024 * 1024,
-  clearableBytes: 10 * 1024 * 1024,
-  lyricsBytes: 4 * 1024 * 1024,
-  furiganaBytes: 5 * 1024 * 1024,
+  totalBytes: 5 * 1024 * 1024,
+  clearableBytes: 5 * 1024 * 1024,
   audioBytes: 3 * 1024 * 1024,
   coverBytes: 2 * 1024 * 1024,
 };
@@ -83,8 +79,10 @@ afterEach(() => {
 test("显示缓存占用与清理内容，清理后刷新占用并提示释放空间", async () => {
   await mountCacheSettings();
 
-  expect(container.textContent).toContain("清理内容：自动歌词缓存、假名注音下载数据、播放音频缓存、本地音乐封面缓存");
-  expect(container.textContent).toContain("不会清理 Cookie、登录状态、个人设置或下载文件");
+  expect(container.textContent).toContain("清理内容：播放音频缓存、本地音乐封面缓存");
+  expect(container.textContent).toContain(
+    "保留歌词缓存、假名注音词典、外部歌单导入数据、Cookie、登录状态、个人设置与下载文件",
+  );
   expect(container.textContent).toContain(`占用 ${filesize(cacheWithData.totalBytes)}`);
 
   const clearButton = buttonByText("清理缓存");
@@ -124,7 +122,7 @@ test("部分缓存清理失败时展示警告与剩余占用", async () => {
   const partial = {
     info: { ...emptyCache, totalBytes: 1024 * 1024 },
     freedBytes: cacheWithData.clearableBytes - 1024 * 1024,
-    errors: ["清理假名注音下载数据失败: 文件被占用"],
+    errors: ["清理音频缓存失败: 文件被占用"],
   };
   electronMock.clearAppCache.mockResolvedValueOnce(partial);
   await mountCacheSettings();
@@ -137,12 +135,12 @@ test("部分缓存清理失败时展示警告与剩余占用", async () => {
   expect(container.textContent).toContain(`占用 ${filesize(partial.info.totalBytes)}`);
   expect(mocks.toast).toHaveBeenCalledWith({
     title: "缓存已部分清理",
-    description: `已释放 ${filesize(partial.freedBytes)} 空间；清理假名注音下载数据失败: 文件被占用`,
+    description: `已释放 ${filesize(partial.freedBytes)} 空间；清理音频缓存失败: 文件被占用`,
     color: "warning",
   });
 });
 
-test("只剩手动歌词与逐曲设置时禁用清理按钮", async () => {
+test("没有音频与封面缓存时禁用清理按钮", async () => {
   electronMock.getAppCacheInfo.mockResolvedValueOnce({
     ...emptyCache,
     totalBytes: 4096,

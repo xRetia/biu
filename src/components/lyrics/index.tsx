@@ -51,6 +51,8 @@ const activeTextBase = "text-white drop-shadow-[0_4px_24px_rgba(0,0,0,0.35)]";
 
 const DEFAULT_FONT_SIZE = 20;
 const DEFAULT_OFFSET = 0;
+/** 用户停止滚动/触摸后回正到当前行的延迟 */
+const USER_SCROLL_RECENTER_DELAY_MS = 2000;
 
 /** 逐字扫光：未唱到的字的不透明度，唱到时从它过渡到 1 */
 const SWEEP_DIM_OPACITY = 0.4;
@@ -130,6 +132,10 @@ const Lyrics = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const lineRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  /** 用户手动滚动/触摸期间暂停自动跟随，停止操作 2 秒后回正到当前行 */
+  const userScrollingRef = useRef(false);
+  const recenterTimerRef = useRef<number | null>(null);
+  const activeIndexRef = useRef(-1);
   const [centerPadding, setCenterPadding] = useState(0);
   const playId = usePlayList(s => s.playId);
   /**
@@ -811,8 +817,12 @@ const Lyrics = ({
     return () => window.removeEventListener("resize", handleResize);
   }, [updateCenterPadding]);
 
+  useEffect(() => {
+    activeIndexRef.current = activeIndex;
+  }, [activeIndex]);
+
   /**
-   * 换行时把当前行滚到容器中间 —— 保持上游的 `scrollTo({ behavior: "smooth" })`。
+   * 把当前行滚到容器中间 —— 保持上游的 `scrollTo({ behavior: "smooth" })`。
    *
    * 手感完全交给浏览器原生实现：它的时长随距离变化（实测 `17 * sqrt(px)` 毫秒，
    * 约 70px 的一行是 140ms，900px 是 510ms，上限约 710ms），曲线是 S 型。
@@ -822,17 +832,65 @@ const Lyrics = ({
    * 真正贵的不是滚动本身（一次换行滚一行只要 0.9ms），而是字号 1x → 1.5x 的
    * 300ms 过渡会让 40 行歌词逐帧重排重绘（实测 12 次换行 377 次 layout）。
    */
+  const scrollActiveLineToCenter = useCallback(() => {
+    const wrapper = containerRef.current;
+    const index = activeIndexRef.current;
+    if (!wrapper || index < 0) return;
+    const el = lineRefs.current[index];
+    if (!el) return;
+    const top = el.offsetTop - wrapper.clientHeight / 2 + el.clientHeight / 2;
+    wrapper.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+  }, []);
+
+  /**
+   * 歌词换行时自动跟随当前行；用户手动滚动/触摸期间不抢滚动位置，
+   * 由下面的 2 秒定时器在用户停止操作后回正。
+   */
+  useEffect(() => {
+    if (activeIndex < 0) return;
+    if (userScrollingRef.current) return;
+    scrollActiveLineToCenter();
+  }, [activeIndex, centerPadding, scrollActiveLineToCenter]);
+
   useEffect(() => {
     const wrapper = containerRef.current;
+    if (!wrapper) return;
 
-    if (activeIndex < 0) return;
+    const markUserOperating = () => {
+      userScrollingRef.current = true;
+      if (recenterTimerRef.current !== null) {
+        window.clearTimeout(recenterTimerRef.current);
+      }
+      recenterTimerRef.current = window.setTimeout(() => {
+        recenterTimerRef.current = null;
+        userScrollingRef.current = false;
+        scrollActiveLineToCenter();
+      }, USER_SCROLL_RECENTER_DELAY_MS);
+    };
 
-    const el = lineRefs.current[activeIndex];
-    if (el && wrapper) {
-      const top = el.offsetTop - wrapper.clientHeight / 2 + el.clientHeight / 2;
-      wrapper.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+    wrapper.addEventListener("wheel", markUserOperating, { passive: true });
+    wrapper.addEventListener("touchstart", markUserOperating, { passive: true });
+    wrapper.addEventListener("touchmove", markUserOperating, { passive: true });
+
+    return () => {
+      wrapper.removeEventListener("wheel", markUserOperating);
+      wrapper.removeEventListener("touchstart", markUserOperating);
+      wrapper.removeEventListener("touchmove", markUserOperating);
+      if (recenterTimerRef.current !== null) {
+        window.clearTimeout(recenterTimerRef.current);
+        recenterTimerRef.current = null;
+      }
+    };
+  }, [scrollActiveLineToCenter]);
+
+  // 切歌时清掉上一首遗留的用户滚动状态，避免新歌被旧状态卡住
+  useEffect(() => {
+    userScrollingRef.current = false;
+    if (recenterTimerRef.current !== null) {
+      window.clearTimeout(recenterTimerRef.current);
+      recenterTimerRef.current = null;
     }
-  }, [activeIndex, centerPadding]);
+  }, [playId]);
 
   const renderLine = (line: LyricLine, index: number) => {
     const isActive = index === activeIndex;

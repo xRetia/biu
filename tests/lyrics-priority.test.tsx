@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import Lyrics from "@/components/lyrics";
 import { getLyricsAuto } from "@/components/lyrics/get-lyrics";
+import { usePlayProgress } from "@/store/play-progress";
 
 const mocks = vi.hoisted(() => ({
   track: { id: "fixture", source: "local", title: "Fixture" },
@@ -180,4 +181,46 @@ test("旧缓存只有行级歌词时，后台升级为逐字歌词后显示扫�
   );
   expect(sweepSpans.length).toBeGreaterThan(0);
   expect(sweepSpans.map(node => node.textContent).join("")).toContain("第一句");
+});
+
+test("用户操作歌词滚动时不抢位置，停止操作 2 秒后才回正", async () => {
+  saved["local-fixture"].lyrics = "[00:01.00]第一句\n[00:05.00]第二句";
+  await act(async () => root.render(<Lyrics />));
+  for (let i = 0; i < 6; i += 1) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+
+  const container = host.querySelector<HTMLElement>(".no-scrollbar");
+  expect(container).not.toBeNull();
+  expect(host.textContent).toContain("第二句");
+  const scrollTo = HTMLElement.prototype.scrollTo as unknown as ReturnType<typeof vi.fn>;
+  scrollTo.mockClear();
+
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      container!.dispatchEvent(new Event("wheel"));
+      usePlayProgress.setState({ currentTime: 6 });
+    });
+
+    // 用户浏览期间换行不触发回正
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(1999);
+    });
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+    await act(async () => {
+      usePlayProgress.setState({ currentTime: 0 });
+    });
+  }
 });

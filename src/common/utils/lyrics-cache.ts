@@ -43,11 +43,6 @@ async function runSerialized<T>(task: () => Promise<T>): Promise<T> {
   return result;
 }
 
-/** 与歌词写入共用同一把锁，避免清理操作和旧缓存快照并发恢复数据。 */
-export function runLyricsCacheSerialized<T>(task: () => Promise<T>): Promise<T> {
-  return runSerialized(task);
-}
-
 /** 所有窗口共用整份歌词缓存。锁内重读、合并并写入，返回原对象表示保留当前版本。 */
 export async function updateLyricsCacheByKey(
   key: string,
