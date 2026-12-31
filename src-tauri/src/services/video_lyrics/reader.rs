@@ -1,7 +1,7 @@
 //! Windows Media Foundation 同步解码。只选视频轨，按显示时间采样，回调期间借用亮度平面。
 
 use std::path::{Component, Path, Prefix};
-use windows::core::{GUID, HSTRING};
+use windows::core::{Interface, GUID, HSTRING};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
@@ -79,7 +79,8 @@ fn open(path: &Path) -> Result<(IMFSourceReader, u64), String> {
         }
 
         // 在创建解码器前先检查源尺寸，输出格式改变时还会再次检查。
-        dimensions(&reader.GetCurrentMediaType(VIDEO).map_err(|_| UNSUPPORTED)?)?;
+        let (width, height) =
+            dimensions(&reader.GetCurrentMediaType(VIDEO).map_err(|_| UNSUPPORTED)?)?;
         let media = MFCreateMediaType().map_err(|_| UNSUPPORTED)?;
         media
             .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
@@ -94,10 +95,39 @@ fn open(path: &Path) -> Result<(IMFSourceReader, u64), String> {
                 .and_then(|_| reader.SetCurrentMediaType(VIDEO, None, &media))
                 .is_ok()
             {
+                if u64::from(width) * u64::from(height) >= 1920 * 1080 {
+                    limit_decoder_threads(&reader);
+                }
                 return Ok((reader, (duration / TICKS_PER_MS).max(1)));
             }
         }
         Err(UNSUPPORTED.into())
+    }
+}
+
+// 多核机器上系统解码器按线程数预留帧缓冲，4K 时仅解码就可能超过作业内存上限。
+// 仅调整当前提取任务的解码器。旧版系统和不支持该属性的解码器继续用默认值。
+fn limit_decoder_threads(reader: &IMFSourceReader) {
+    let Ok(ext) = reader.cast::<IMFSourceReaderEx>() else {
+        return;
+    };
+    let mut category = GUID::zeroed();
+    let mut transform = None;
+    // SAFETY: 输出指针仅在同步调用期间使用。仅对视频解码器的属性表设置线程数。
+    unsafe {
+        if ext
+            .GetTransformForStream(VIDEO, 0, Some(&mut category), &mut transform)
+            .is_err()
+            || category != MFT_CATEGORY_VIDEO_DECODER
+        {
+            return;
+        }
+        if let Some(decoder) = transform {
+            // AVDecNumWorkerThreads 为 1 表示自动选择。
+            let _ = decoder
+                .GetAttributes()
+                .and_then(|a| a.SetUINT32(&CODECAPI_AVDecNumWorkerThreads, 2));
+        }
     }
 }
 
