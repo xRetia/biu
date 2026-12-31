@@ -997,13 +997,7 @@ const Lyrics = ({
   return (
     <>
       <div className="group/lyrics relative flex h-full w-full items-center justify-center overflow-hidden">
-        {!isSearchOpen && (
-          <QuickVideoButton
-            item={usePlayList.getState().getPlayItem()}
-            overlay
-            visible={showControls || !lyrics.length}
-          />
-        )}
+        {!isSearchOpen && <QuickVideoButton item={usePlayList.getState().getPlayItem()} overlay />}
         {showFurigana && isJapanese && furiganaDictStatus === "downloading" && (
           <div className="pointer-events-none absolute top-4 left-1/2 z-50 -translate-x-1/2">
             <div className="bg-background/80 text-foreground/90 flex items-center gap-2 rounded-full border border-white/10 px-4 py-1.5 text-xs shadow-lg backdrop-blur-xl">

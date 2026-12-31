@@ -287,6 +287,46 @@ test("无授权画面时保留现有歌词，不把其他来源匹配结果当�
   expect(picker).not.toHaveBeenCalled();
 });
 
+test.each(["成功", "取消", "失败"])("播放页只在提取期间显示进度和取消，%s 后收起", async outcome => {
+  const div = document.createElement("div");
+  root = createRoot(div);
+  await act(async () => root!.render(<QuickVideoButton item={song} overlay />));
+  expect(div.childElementCount).toBe(0);
+
+  const wait = Promise.withResolvers<VideoLyricAnalysis>();
+  extract.mockImplementationOnce((_, progress) => {
+    progress({ audio: false, time: 2250 });
+    return wait.promise;
+  });
+  let task!: ReturnType<typeof extractCurrentLyrics>;
+  await act(async () => {
+    task = extractCurrentLyrics(song);
+    await vi.waitFor(() => expect(extract).toHaveBeenCalledOnce());
+  });
+  expect(div.querySelector('[role="status"]')?.textContent).toMatch(/识别画面字幕 \d+%/);
+  expect(Array.from(div.querySelectorAll("button"), button => button.textContent)).toEqual(["取消提取"]);
+  if (outcome === "取消") {
+    act(() => div.querySelector("button")!.click());
+    expect(div.childElementCount).toBe(0);
+    expect(cancel).toHaveBeenCalledOnce();
+  }
+  await act(async () => {
+    if (outcome === "失败") wait.reject(new Error("读取失败"));
+    else wait.resolve(analysis);
+    await task;
+  });
+  expect(div.childElementCount).toBe(0);
+  if (outcome === "成功") {
+    expect(saved[key].lyrics).toBe(text);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "已为「测试」应用 2 句歌词" }));
+    await act(async () => root!.render(<QuickVideoButton item={song} />));
+    expect(Array.from(div.querySelectorAll("button"), button => button.textContent)).toEqual(["撤销提取", "提取歌词"]);
+  } else {
+    expect(saved[key]).toEqual(original);
+    if (outcome === "失败") expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "未替换原歌词" }));
+  }
+});
+
 test("只点一次就完成匹配、增强包准备、自动选框、校时、保存和刷新，不调用选择器", async () => {
   const div = document.createElement("div");
   root = createRoot(div);

@@ -8,17 +8,17 @@ import { cancelVideoTask, extractCurrentLyrics, targetFor, undoVideoLyrics, useV
 
 interface Props {
   item?: PlayData;
+  /** 播放页浮层只显示进行中的任务，启动与撤销留在歌词搜索中。 */
   overlay?: boolean;
-  visible?: boolean;
   onStart?: () => void;
 }
 
-export default function QuickVideoButton({ item, overlay = false, visible = true, onStart }: Props) {
+export default function QuickVideoButton({ item, overlay = false, onStart }: Props) {
   const pending = useVideoTask(s => s.pending);
   const lastKey = useVideoTask(s => s.last?.key);
   const key = songLyricsCacheKey(item);
   if (!window.electron?.videoLyrics?.match) return null;
-  if (!pending && (!visible || !item || !targetFor(item))) return null;
+  if (!pending && (overlay || !item || !targetFor(item))) return null;
   return (
     <div
       className={
@@ -54,7 +54,7 @@ export default function QuickVideoButton({ item, overlay = false, visible = true
               radius="full"
               size="sm"
               variant="light"
-              className={overlay ? "min-w-0 text-white" : "min-w-0"}
+              className="min-w-0"
               onPress={() => void undoVideoLyrics(key)}
             >
               撤销提取
@@ -64,9 +64,9 @@ export default function QuickVideoButton({ item, overlay = false, visible = true
             type="button"
             radius="full"
             size="sm"
-            variant={overlay ? "light" : "flat"}
-            color={overlay ? "default" : "primary"}
-            className={overlay ? "text-white" : "font-medium"}
+            variant="flat"
+            color="primary"
+            className="font-medium"
             title="自动使用原视频字幕或画面提取歌词，成功后替换当前歌词"
             startContent={<RiFilmLine size={15} />}
             onPress={() => {
