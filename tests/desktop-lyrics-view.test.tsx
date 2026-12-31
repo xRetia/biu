@@ -96,6 +96,7 @@ async function mountAndPushState(
   cacheEntry: Record<string, unknown>,
   translateMock?: (texts: string[]) => Promise<string[]>,
   stateOverrides?: Record<string, unknown>,
+  viewOverrides?: Partial<DesktopLyricsViewSettings>,
 ) {
   const store: Record<string, any> = { "BV1-1": { ...cacheEntry } };
   (globalThis as any).window.electron = {
@@ -117,7 +118,7 @@ async function mountAndPushState(
   });
 
   await act(async () => {
-    mainSide.postMessage({ from: "main", type: "settings", settings: { ...baseView } });
+    mainSide.postMessage({ from: "main", type: "settings", settings: { ...baseView, ...viewOverrides } });
     mainSide.postMessage({
       from: "main",
       type: "state",
@@ -178,6 +179,22 @@ test("桌面歌词有逐字时间时按字推进上色比例，而不是整行�
   expect(fill.textContent).toBe("前后");
   // 逐字：前唱完(1/2) + 后唱了 1/4 → 0.625；整行匀速只会是 (2.5-1)/(4-1) ≈ 0.5
   expect(fill.style.getPropertyValue("--lyric-active-frac")).toBe("0.6250");
+});
+
+test("双行模式当前句在上、下一句在下，和主歌词顺序一致", async () => {
+  await mountAndPushState(
+    { lyrics: "[00:01.000]第一句\n[00:05.000]第二句\n[00:09.000]第三句" },
+    undefined,
+    { currentTime: 6 },
+    { lineMode: "double" },
+  );
+
+  const rows = Array.from(container.querySelectorAll<HTMLElement>(".desktop-lyrics-row")).map(row =>
+    row.textContent?.trim(),
+  );
+  expect(rows[0]).toContain("第二句");
+  expect(rows[0]).not.toContain("第三句");
+  expect(rows[1]).toContain("第三句");
 });
 
 test("缓存只有原文时桌面歌词走单飞补翻并写回缓存，开启译文后原文与译文副行同时显示", async () => {

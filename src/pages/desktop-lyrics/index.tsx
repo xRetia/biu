@@ -416,6 +416,7 @@ const DesktopLyrics = () => {
 
     // 切歌或切换绑定瞬间先清空上一首的歌词；缓存刷新（如补翻完成）保留当前行避免闪一下标题
     if (!force) {
+      offsetRef.current = 0;
       lyricsRef.current = [];
       setLyrics([]);
       setTranslatedLyrics([]);
@@ -470,6 +471,7 @@ const DesktopLyrics = () => {
     warmupTranslationToken();
 
     if (!force) {
+      offsetRef.current = 0;
       lyricsRef.current = [];
       setLyrics([]);
       setTranslatedLyrics([]);
@@ -563,7 +565,10 @@ const DesktopLyrics = () => {
         ? previous.baseMs + (previous.playing ? (now - previous.anchor) * previous.rate : 0)
         : incomingMs;
       const diff = incomingMs - estimate;
-      const trackChanged = previousSnapshot?.playId !== next.playId;
+      const trackChanged =
+        previousSnapshot?.playId !== next.playId ||
+        previousSnapshot?.bvid !== next.bvid ||
+        previousSnapshot?.cid !== next.cid;
       const reset =
         !previous.anchor ||
         trackChanged ||
@@ -764,20 +769,15 @@ const DesktopLyrics = () => {
     }
   };
 
-  // 双行：当前句与下一句各占一行，行位置由当前句序号的奇偶决定。
-  // 换行时高亮只是从一行移到另一行，下一句原地变成当前句，文字不会上下跳动。
+  // 双行：当前句在上、下一句在下，和主歌词列表的阅读顺序一致。
+  // 之前按序号奇偶交换两行来避免文字移动，会让下一句跑到当前句上面，看起来像歌词错了一行。
   const isDouble = lineMode === "double" && Boolean(activeLine) && Boolean(nextLine);
   const rows = (
     isDouble
-      ? activeLyricIndex % 2 === 0
-        ? [
-            { line: activeLine, translation: activeTranslation, current: true },
-            { line: nextLine, translation: nextTranslation, current: false },
-          ]
-        : [
-            { line: nextLine, translation: nextTranslation, current: false },
-            { line: activeLine, translation: activeTranslation, current: true },
-          ]
+      ? [
+          { line: activeLine, translation: activeTranslation, current: true },
+          { line: nextLine, translation: nextTranslation, current: false },
+        ]
       : [{ line: text, translation: activeTranslation, current: true }]
   ).map(row => ({ ...row, html: furiganaMap[row.line] || undefined }));
 
