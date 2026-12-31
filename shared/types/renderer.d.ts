@@ -44,7 +44,67 @@ declare global {
     height: number;
   }
 
+  /** 仅在本次校对期间有效，主进程保留文件路径。 */
+  interface VideoLyricSource {
+    id: string;
+    name: string;
+    url: string;
+    audioDurationMs?: number;
+  }
+
+  interface VideoLyricRegion {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }
+
+  interface VideoLyricOptions {
+    sourceId: string;
+    jobId: number;
+    region: VideoLyricRegion;
+    contrast: "light" | "dark" | "original";
+    atMs?: number;
+    enhanced?: boolean;
+    simplify?: boolean;
+    autoRegion?: boolean;
+  }
+
+  interface VideoLyricProgress {
+    audio: boolean;
+    time: number;
+  }
+
+  interface VideoLyricAnalysis {
+    frames: { time: number; lines: string[]; samples: number }[];
+    cues: { time: number; end: number; strength: number }[];
+    /** 每 20 ms 的主要频带位图，仅用于核对复唱，不含音频采样。 */
+    bands?: number[];
+    duration: number;
+    ocrCalls: number;
+    selectedRegion?: { region: VideoLyricRegion; contrast: VideoLyricOptions["contrast"] };
+  }
+
+  type VideoLyricTarget = { kind: "online"; bvid: string; cid: string } | { kind: "local"; id: string };
+
+  interface VideoLyricAPI {
+    model: () => Promise<{ installed: boolean; name: string; size: number }>;
+    install: (
+      sourceId: string,
+      jobId: number,
+      offline: boolean,
+      updates: (percent: number) => void,
+      automatic?: boolean,
+    ) => Promise<boolean>;
+    match: (target: VideoLyricTarget) => Promise<VideoLyricSource>;
+    open: (download?: { id: string; bvid: string; cid: string }) => Promise<VideoLyricSource | null>;
+    extract: (options: VideoLyricOptions, updates: (value: VideoLyricProgress) => void) => Promise<VideoLyricAnalysis>;
+    cancel: (sourceId: string, jobId: number) => Promise<void>;
+    release: (sourceId: string) => Promise<void>;
+  }
+
   interface ElectronAPI {
+    videoLyrics?: VideoLyricAPI;
     /** 获取指定name的存储值 */
     getStore: <N extends StoreName>(name: N) => Promise<StoreDataMap[N] | undefined>;
     /** 设置指定name的存储值 */

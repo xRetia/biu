@@ -4,12 +4,14 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import Lyrics from "@/components/lyrics";
-import { getLyricsAuto } from "@/components/lyrics/get-lyrics";
+import { getLyricsAuto, upgradeCachedLyricsToWords } from "@/components/lyrics/get-lyrics";
 import { usePlayProgress } from "@/store/play-progress";
 
 const mocks = vi.hoisted(() => ({
   track: { id: "fixture", source: "local", title: "Fixture" },
   choose: vi.fn(),
+  selectTab: vi.fn(),
+  chooseVideo: vi.fn(),
   toast: vi.fn(),
 }));
 
@@ -26,13 +28,18 @@ vi.mock("@/store/settings", () => ({
     return selector ? selector(settingsState) : settingsState;
   }),
 }));
-vi.mock("@/store/external-playlist-import", () => ({ useExternalPlaylistImportStore: vi.fn(() => "") }));
+vi.mock("@/store/external-playlist-import", () => ({
+  useExternalPlaylistImportStore: Object.assign(
+    vi.fn(() => ""),
+    { getState: () => ({ bindings: {} }) },
+  ),
+}));
 vi.mock("@/common/utils/desktop-lyrics", () => ({}));
 vi.mock("@/common/utils/mini-player", () => ({}));
-vi.mock("@/components/lyrics/get-lyrics", async original => ({
-  ...(await original<typeof import("@/components/lyrics/get-lyrics")>()),
-  getLyricsAuto: vi.fn(),
-}));
+vi.mock("@/components/lyrics/get-lyrics", async original => {
+  const api = await original<typeof import("@/components/lyrics/get-lyrics")>();
+  return { ...api, getLyricsAuto: vi.fn(), upgradeCachedLyricsToWords: vi.fn(api.upgradeCachedLyricsToWords) };
+});
 vi.mock("@/components/lyrics-search-modal/netease-tab", () => ({
   default: ({ onAdoptLyrics }: { onAdoptLyrics: (text: string) => Promise<boolean> }) => {
     mocks.choose.mockImplementation(onAdoptLyrics);
@@ -42,6 +49,12 @@ vi.mock("@/components/lyrics-search-modal/netease-tab", () => ({
 vi.mock("@/components/lyrics-search-modal/qqmusic-tab", () => ({ default: () => null }));
 vi.mock("@/components/lyrics-search-modal/kugou-tab", () => ({ default: () => null }));
 vi.mock("@/components/lyrics-search-modal/subtitle-tab", () => ({ default: () => null }));
+vi.mock("@/components/lyrics-search-modal/video-lyrics-tab", () => ({
+  default: ({ onAdoptLyrics }: { onAdoptLyrics: (text: string) => Promise<boolean> }) => {
+    mocks.chooseVideo.mockImplementation(onAdoptLyrics);
+    return null;
+  },
+}));
 vi.mock("@heroui/react", () => {
   const wrap = ({ children }: PropsWithChildren) => children;
   return {
@@ -54,7 +67,10 @@ vi.mock("@heroui/react", () => {
     Button: wrap,
     Input: () => null,
     Tab: () => null,
-    Tabs: wrap,
+    Tabs: ({ children, onSelectionChange }: PropsWithChildren<{ onSelectionChange: (key: string) => void }>) => {
+      mocks.selectTab.mockImplementation(onSelectionChange);
+      return children;
+    },
     Spinner: () => null,
   };
 });
@@ -107,6 +123,98 @@ test.each(["success", "empty", "error"])("选择歌词后，迟到的自动结�
     offset: 120,
     fontSize: 20,
   });
+});
+
+async function openVideoTab() {
+  mocks.chooseVideo.mockReset();
+  await act(async () => {
+    mocks.selectTab("video");
+  });
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+  expect(mocks.chooseVideo.getMockImplementation(), host.textContent ?? "").toBeTypeOf("function");
+}
+
+test("采用视频歌词沿用手动歌词优先级，清除旧译文并通知桌面歌词与迷你播放器", async () => {
+  const send = vi.fn();
+  vi.stubGlobal(
+    "BroadcastChannel",
+    class {
+      constructor(private name: string) {}
+      postMessage(message: unknown) {
+        send(this.name, message);
+      }
+      close() {}
+    },
+  );
+  vi.stubGlobal("electron", { ...window.electron, videoLyrics: {} });
+  saved["local-fixture"].lyrics = "[00:01.00]previous";
+  saved["local-fixture"].tLyrics = "[00:01.00]old translation";
+  await act(async () => root.render(<Lyrics />));
+  await openVideoTab();
+  expect(saved["local-fixture"].lyrics).toContain("previous");
+  await act(async () => {
+    expect(await mocks.chooseVideo("[00:01.500]video line")).toBe(true);
+  });
+  expect(host.textContent).toContain("video line");
+  expect(saved["local-fixture"]).toMatchObject({
+    lyrics: "[00:01.500]video line",
+    externalSource: "user",
+    offset: 120,
+    fontSize: 20,
+  });
+  expect(saved["local-fixture"].tLyrics).toBeUndefined();
+  for (const name of ["play-list-store-sync-channel", "desktop-lyrics-sync-channel"]) {
+    expect(send).toHaveBeenCalledWith(
+      name,
+      expect.objectContaining({ type: "lyricsCacheRefresh", localKey: "local-fixture" }),
+    );
+  }
+});
+
+test("切换分 P 后迟到的采用操作不能写入原曲或新曲", async () => {
+  vi.stubGlobal("electron", { ...window.electron, videoLyrics: {} });
+  const original = mocks.track;
+  try {
+    const item = { ...original, source: "online", bvid: "BV_test", cid: "1" };
+    mocks.track = item;
+    saved["BV_test-1"] = { lyrics: "[00:01.00]previous" };
+    saved["BV_test-2"] = { lyrics: "[00:02.00]another" };
+    await act(async () => root.render(<Lyrics />));
+    await openVideoTab();
+    item.cid = "2";
+    await act(async () => {
+      expect(await mocks.chooseVideo("[00:01.500]stale")).toBe(false);
+    });
+    expect(saved["BV_test-1"].lyrics).toContain("previous");
+    expect(saved["BV_test-2"].lyrics).toContain("another");
+  } finally {
+    mocks.track = original;
+  }
+});
+
+test("视频歌词已采用，迟到的逐字升级不能覆盖主窗与缓存", async () => {
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof upgradeCachedLyricsToWords>>>();
+  vi.mocked(upgradeCachedLyricsToWords).mockReturnValueOnce(pending.promise);
+  vi.stubGlobal("electron", { ...window.electron, videoLyrics: {} });
+  const original = mocks.track;
+  try {
+    mocks.track = { ...original, ...{ source: "online", bvid: "BV_test", cid: "7" } };
+    saved["BV_test-7"] = { lyrics: "[00:01.000]first match", externalSource: "netease" };
+    await act(async () => root.render(<Lyrics />));
+    expect(upgradeCachedLyricsToWords).toHaveBeenCalledOnce();
+    await openVideoTab();
+    await act(async () => {
+      expect(await mocks.chooseVideo("[00:01.000]video edit")).toBe(true);
+    });
+    await act(async () => pending.resolve({ lyrics: [{ time: 1000, text: "late upgrade" }], tLyrics: [] }));
+    expect(host.textContent).toContain("video edit");
+    expect(host.textContent).not.toContain("late upgrade");
+    expect(saved["BV_test-7"]).toMatchObject({ lyrics: "[00:01.000]video edit", externalSource: "user" });
+  } finally {
+    mocks.track = original;
+  }
 });
 
 test("无时间标签的选择不会覆盖原有的歌词", async () => {

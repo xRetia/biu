@@ -1,4 +1,4 @@
-import { broadcastLyricsCacheRefresh, updateLyricsCacheByKey } from "@/common/utils/lyrics-cache";
+import { broadcastLyricsCacheRefresh, saveWordUpgrade, updateLyricsCacheByKey } from "@/common/utils/lyrics-cache";
 import { StoreNameMap } from "@shared/store";
 
 import {
@@ -34,6 +34,7 @@ export function fileUrlToPath(url?: string) {
 }
 
 export interface LocalLyricsQuery {
+  localOnly?: boolean;
   /** 本地条目稳定 id（路径 md5），作缓存 key */
   id: string;
   /** 音频绝对路径，用于查找同目录 .lrc */
@@ -89,6 +90,7 @@ export async function resolveLocalLyrics(
     if (lyrics.length) {
       let tLyrics = parseLrcToLines(cached.tLyrics);
       if (
+        !query.localOnly &&
         !hasWordTiming(lyrics) &&
         cached.externalSource !== "user" &&
         !(cached.wordsChecked && cached.wordsCheckedWith === wordUpgradeSourceKey())
@@ -99,27 +101,26 @@ export async function resolveLocalLyrics(
             duration: query.duration,
             title: query.title,
           });
+          const { entry, applied } = await saveWordUpgrade(
+            key,
+            cached,
+            wordUpgradeSourceKey(),
+            upgraded
+              ? {
+                  lyrics: serializeLrcToText(upgraded.lyrics),
+                  tLyrics: serializeLrcToText(upgraded.tLyrics),
+                }
+              : undefined,
+          );
+          if (!applied) {
+            // 等待期间其他窗口可能已采用、编辑或撤销了歌词。
+            if (!entry?.lyrics) return null;
+            return { lyrics: parseLrcToLines(entry.lyrics), tLyrics: parseLrcToLines(entry.tLyrics) };
+          }
           if (upgraded) {
             lyrics = upgraded.lyrics;
             tLyrics = upgraded.tLyrics;
-            await updateLyricsCacheByKey(key, previous =>
-              previous?.externalSource === "user"
-                ? previous
-                : {
-                    ...previous,
-                    lyrics: serializeLrcToText(lyrics),
-                    tLyrics: serializeLrcToText(tLyrics),
-                    wordsChecked: true,
-                    wordsCheckedWith: wordUpgradeSourceKey(),
-                  },
-            );
             broadcastLyricsCacheRefresh(undefined, key);
-          } else {
-            await updateLyricsCacheByKey(key, previous =>
-              previous?.externalSource === "user"
-                ? previous
-                : { ...previous, wordsChecked: true, wordsCheckedWith: wordUpgradeSourceKey() },
-            );
           }
         } catch {
           // 后台升级失败不影响当前歌词
@@ -137,6 +138,7 @@ export async function resolveLocalLyrics(
     }
   }
 
+  if (query.localOnly) return null;
   const result = await getLyricsAuto({
     keyword: query.title,
     artist: query.artist,

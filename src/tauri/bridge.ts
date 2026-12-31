@@ -5,6 +5,7 @@ import axios from "axios";
 import { decodeKrcText } from "@/common/utils/lyric-words";
 import { tauriAdapter } from "@/tauri/axios-adapter";
 import { translateTextsToZh } from "@/tauri/translate";
+import { videoLyrics } from "@/tauri/video-lyrics";
 
 function detectPlatform(): AppPlatForm {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
@@ -328,6 +329,7 @@ if (isTauri()) {
 }
 
 const tauriElectron = {
+  videoLyrics: detectPlatform() === "windows" ? videoLyrics : undefined,
   getStore: (name: string) => invoke("store_get", { name }),
   setStore: (name: string, value: unknown) => invoke("store_set", { name, value }),
   clearStore: (name: string) => invoke("store_clear", { name }),

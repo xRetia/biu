@@ -1,0 +1,16 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+
+export const videoLyrics: VideoLyricAPI = {
+  model: () => invoke("video_lyrics_model"),
+  install: (sourceId, jobId, offline, notify, automatic = false) =>
+    invoke("video_lyrics_install", { sourceId, jobId, offline, automatic, updates: new Channel<number>(notify) }),
+  match: target => invoke("video_lyrics_match", { target }),
+  open: download => invoke("video_lyrics_open", { download: download ?? null }),
+  extract: (options, notify) =>
+    invoke("video_lyrics_extract", {
+      options,
+      updates: new Channel<VideoLyricProgress>(notify),
+    }),
+  cancel: (sourceId, jobId) => invoke("video_lyrics_cancel", { sourceId, jobId }),
+  release: sourceId => invoke("video_lyrics_release", { sourceId }),
+};

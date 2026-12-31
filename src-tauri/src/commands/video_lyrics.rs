@@ -1,0 +1,182 @@
+use std::path::PathBuf;
+use tauri::{ipc::Channel, Manager, WebviewWindow};
+
+use crate::services::download::DownloadManager;
+use crate::services::video_lyrics::{self, pack, source, Analysis, Options, Preview, Progress};
+
+fn pack_root(window: &WebviewWindow) -> Result<PathBuf, String> {
+    window
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "无法定位增强包目录".into())
+}
+
+#[tauri::command]
+pub fn video_lyrics_model(window: WebviewWindow) -> Result<pack::PackStatus, String> {
+    check_main(&window)?;
+    Ok(pack::status(&pack_root(&window)?))
+}
+
+#[tauri::command]
+pub async fn video_lyrics_install(
+    window: WebviewWindow,
+    source_id: String,
+    job_id: u32,
+    offline: bool,
+    automatic: Option<bool>,
+    updates: Channel<u8>,
+) -> Result<bool, String> {
+    check_main(&window)?;
+    let root = pack_root(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let check = || video_lyrics::check_install(&source_id, job_id);
+        check()?;
+        let folder = if automatic.unwrap_or(false) {
+            // 自动模式无需文件选择器。已安装的有效包优先，随后检查同目录离线包。
+            pack::adjacent(&std::env::current_exe().map_err(|_| "找不到播放器程序")?)
+        } else if offline {
+            let Some(dir) = rfd::FileDialog::new()
+                .set_title("选择 PP-OCRv6 Small 识别模型目录")
+                .pick_folder()
+            else {
+                return Ok(false);
+            };
+            Some(dir)
+        } else {
+            None
+        };
+        pack::install(&root, folder.as_deref(), check, |v| {
+            updates.send(v).map_err(|_| "窗口已关闭".to_string())
+        })?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "安装增强包失败")?
+}
+
+fn check_main(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("请在主窗口中提取视频歌词".into());
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+pub struct DownloadRef {
+    id: String,
+    bvid: String,
+    cid: String,
+}
+
+#[tauri::command]
+pub async fn video_lyrics_match(
+    window: WebviewWindow,
+    target: source::Target,
+) -> Result<Preview, String> {
+    check_main(&window)?;
+    let generation = video_lyrics::begin_selection()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (path, audio_duration_ms) = match target {
+            source::Target::Online { bvid, cid } => {
+                let manager = window
+                    .try_state::<DownloadManager>()
+                    .ok_or("下载列表不可用")?;
+                let video = source::downloaded(&manager.get_task_list(), &bvid, &cid).ok_or(
+                    "没有找到当前分 P 已下载的视频，可在「从视频提取歌词」中手动选择本地文件",
+                )?;
+                (video, None)
+            }
+            source::Target::Local { id } => {
+                let settings = crate::services::storage::get(window.app_handle(), "app-settings")?
+                    .unwrap_or_default();
+                let dirs: Vec<String> = settings
+                    .pointer("/appSettings/localMusicDirs")
+                    .and_then(|d| d.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                source::companion(&dirs, &id)?
+            }
+        };
+        let mut preview = video_lyrics::open(&path, generation)?;
+        preview.audio_duration_ms = audio_duration_ms;
+        Ok::<_, String>(preview)
+    })
+    .await
+    .map_err(|_| "本地视频匹配失败")?
+}
+
+// 只允许通过原生文件对话框或已完成的当前分 P 选择视频。前端不传入任意文件路径。
+#[tauri::command]
+pub async fn video_lyrics_open(
+    window: WebviewWindow,
+    download: Option<DownloadRef>,
+) -> Result<Option<Preview>, String> {
+    check_main(&window)?;
+    let generation = video_lyrics::begin_selection()?;
+    let selected = if let Some(reference) = download {
+        let tasks = window
+            .try_state::<DownloadManager>()
+            .ok_or("下载列表不可用")?;
+        let file = tasks
+            .get_task_list()
+            .into_iter()
+            .find(|t| {
+                t.id == reference.id && source::matches_download(t, &reference.bvid, &reference.cid)
+            })
+            .and_then(|t| t.save_path)
+            .ok_or("找不到该分 P 的本地下载，请手动选择视频")?;
+        Some(PathBuf::from(file))
+    } else {
+        None
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = selected.or_else(|| {
+            rfd::FileDialog::new()
+                .set_title("选择要提取歌词的视频")
+                .add_filter("本地视频", video_lyrics::EXTENSIONS)
+                .pick_file()
+        });
+        path.as_deref()
+            .map(|p| video_lyrics::open(p, generation))
+            .transpose()
+    })
+    .await
+    .map_err(|_| "无法打开视频")?
+}
+
+#[tauri::command]
+pub async fn video_lyrics_extract(
+    window: WebviewWindow,
+    options: Options,
+    updates: Channel<Progress>,
+) -> Result<Analysis, String> {
+    check_main(&window)?;
+    let model_dir = pack_root(&window).ok().map(|root| pack::directory(&root));
+    tauri::async_runtime::spawn_blocking(move || {
+        video_lyrics::extract(options, model_dir, |progress| {
+            updates.send(progress).map_err(|_| "歌词窗口已关闭".into())
+        })
+    })
+    .await
+    .map_err(|_| "本地提取任务中断")?
+}
+
+#[tauri::command]
+pub fn video_lyrics_cancel(
+    window: WebviewWindow,
+    source_id: String,
+    job_id: u32,
+) -> Result<(), String> {
+    check_main(&window)?;
+    video_lyrics::cancel(&source_id, job_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn video_lyrics_release(window: WebviewWindow, source_id: String) -> Result<(), String> {
+    check_main(&window)?;
+    video_lyrics::release(&source_id);
+    Ok(())
+}

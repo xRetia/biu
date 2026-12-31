@@ -174,6 +174,15 @@ export function ensureLyricsTranslation(
 
   return withLyricsTranslationLock(key, async () => {
     const cached = await readLyricsCacheByKey(key).catch(() => undefined);
+    const sameSource = (text: string) => {
+      const parsed = parseLrcToLines(text);
+      return (
+        parsed.length === lines.length &&
+        parsed.every((line, i) => line.time === lines[i].time && line.text === lines[i].text)
+      );
+    };
+    // 等待跨窗口锁的期间，用户可能撤销了视频提取，或选了时间戳相同的另一份原文。
+    if (cached?.lyrics !== undefined && !sameSource(cached.lyrics)) return [];
     const cachedT = cached?.tLyrics ? parseLrcToLines(cached.tLyrics) : [];
     const timeSet = new Set(lines.map(line => line.time));
     if (cachedT.length && cachedT.every(item => timeSet.has(item.time))) {
@@ -184,20 +193,21 @@ export function ensureLyricsTranslation(
     if (!translated.length) return [];
 
     const tLyricsText = serializeLrcToText(translated);
+    let stale = false;
     const stored = await updateLyricsCacheByKey(key, previous => {
+      if ((cached?.lyrics && !previous?.lyrics) || (previous?.lyrics !== undefined && !sameSource(previous.lyrics))) {
+        stale = true;
+        return previous;
+      }
       if (previous?.tLyrics) return previous;
       if (previous?.lyrics) {
-        const prevLines = parseLrcToLines(previous.lyrics);
-        const sameLyrics =
-          prevLines.length === lines.length &&
-          prevLines.every((line, index) => line.time === lines[index].time && line.text === lines[index].text);
-        if (!sameLyrics) return previous;
         return { ...previous, tLyrics: tLyricsText };
       }
 
       return { ...previous, lyrics: serializeLrcToText(lines), tLyrics: tLyricsText };
     }).catch(() => undefined);
 
+    if (stale) return [];
     if (stored?.tLyrics) broadcastLyricsCacheRefresh(options?.bvid, options?.localKey);
 
     return translated;
