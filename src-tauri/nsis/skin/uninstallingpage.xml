@@ -2,7 +2,7 @@
 <Windows>
 <!-- 卸载进度 -->
   <VerticalLayout>
-    <VerticalLayout width="480" height="250" bkimage="file='form\pic.png'" />
+    <VerticalLayout width="480" height="320" bkimage="file='form\pic.png'" />
     <VerticalLayout bkcolor="#FFFFFFFF">
       <Control height="66" />
       <Label font="5" align="center" textcolor="#FF2C3343" text="正在卸载 BiuMusic，请稍候..." />

@@ -1,15 +1,41 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Windows>
   <VerticalLayout bkcolor="#FFFFFFFF">
-    <ImageShow images="slides/slide1.png slides/slide2.png slides/slide3.png slides/slide4.png" imagecount="4" elapse="3000" loop="true" width="570" height="380" />
-    <VerticalLayout height="60" padding="28,14,28,14">
+    <ImageShow images="slides/slide1.png slides/slide2.png slides/slide3.png slides/slide4.png" imagecount="4" elapse="3000" loop="true" width="480" height="320" />
+    <VerticalLayout height="180" padding="28,0,28,0">
+      <Control height="24" />
       <Slider name="slrProgress" height="4" mouse="false" foreimage="form\fg.png" bkimage="form\bg.png" thumbsize="0,0" bkcolor="#FFE9EFEC" />
-      <Control height="8" />
+      <Control height="10" />
       <HorizontalLayout height="20">
         <Label font="0" name="progress_tip" width="300" text="正在安装 BiuMusic..." textcolor="#FF4C5653" />
         <Control />
         <Label font="0" name="progress_pos" width="60" textalign="right" text="0%" textcolor="#FF4C5653" />
       </HorizontalLayout>
+      <Control height="12" />
+      <HorizontalLayout height="1" bkcolor="#FFE6EEEA" />
+      <Control height="12" />
+      <HorizontalLayout height="36">
+        <VerticalLayout width="212" height="36">
+          <Label font="1" height="18" text="开源免费" textcolor="#FF0E9B6B" />
+          <Label font="9" height="16" text="免费开源，代码公开可查" textcolor="#FF7C8595" />
+        </VerticalLayout>
+        <VerticalLayout width="212" height="36">
+          <Label font="1" height="18" text="歌单导入" textcolor="#FF0E9B6B" />
+          <Label font="9" height="16" text="外部歌单与收藏夹导入" textcolor="#FF7C8595" />
+        </VerticalLayout>
+      </HorizontalLayout>
+      <Control height="8" />
+      <HorizontalLayout height="36">
+        <VerticalLayout width="212" height="36">
+          <Label font="1" height="18" text="一起听" textcolor="#FF0E9B6B" />
+          <Label font="9" height="16" text="与好友同步听歌" textcolor="#FF7C8595" />
+        </VerticalLayout>
+        <VerticalLayout width="212" height="36">
+          <Label font="1" height="18" text="无广告" textcolor="#FF0E9B6B" />
+          <Label font="9" height="16" text="专注纯粹的听歌体验" textcolor="#FF7C8595" />
+        </VerticalLayout>
+      </HorizontalLayout>
+      <Control />
     </VerticalLayout>
   </VerticalLayout>
 </Windows>

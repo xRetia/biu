@@ -2,7 +2,7 @@
 <Windows>
 <!-- 卸载完成 -->
   <VerticalLayout>
-    <VerticalLayout width="480" height="250" bkimage="file='form\pic.png'" />
+    <VerticalLayout width="480" height="320" bkimage="file='form\pic.png'" />
     <VerticalLayout bkcolor="#FFFFFFFF">
       <Control height="30" />
       <Label font="8" align="center" textcolor="#FF151A24" text="BiuMusic 已卸载" />

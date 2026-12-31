@@ -2,7 +2,7 @@
 <Window size="480,180" caption="0,0,0,250">
 	<Box width="480" height="auto">
 		<VBox height="auto">
-			<VBox bkimage="pic.png" height="250">
+			<VBox bkimage="pic.png" height="320">
 				<HBox height="34" padding="10,0,5,0" >
 					<Control />
 					<Button class="btn_wnd_min_white" name="minbtn" margin="10,6,0,0"/>

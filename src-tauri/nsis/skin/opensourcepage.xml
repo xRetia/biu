@@ -1,14 +1,15 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Windows>
 <!-- 开源许可信息浮层 -->
-      <VerticalLayout visible="false" name="opensourceshow" float="true" bkimage="file='license_bg.png' corner='12,12,12,12'" pos="14,35,466,414" padding="18,0,18,0">
+      <VerticalLayout visible="false" name="opensourceshow" float="true" bkimage="file='license_bg.png' corner='12,12,12,12'" pos="14,35,466,490" inset="18,0,18,0">
         <Container height="14" />
         <Label name="opensourcename" text="BiuMusic 开源许可信息" font="6" align="center" textcolor="#FF151A24" />
         <Container height="8" />
-        <RichEdit height="278" name="editOpenSource" autovscroll="true" vscrollbar="true" readonly="true" textcolor="#FF3A4152" bkcolor="#FFFFFFFF" bordercolor="#FFE3E7EF" bordersize="1" inset="14,12,6,12" />
-        <HorizontalLayout height="48">
+        <RichEdit height="344" name="editOpenSource" autovscroll="true" vscrollbar="true" readonly="true" textcolor="#FF3A4152" bkcolor="#FFFFFFFF" bordercolor="#FFE3E7EF" bordersize="1" inset="14,12,6,12" />
+        <Control height="16" />
+        <HorizontalLayout height="36">
           <Control />
-          <Button name="btnOpenSourceClose" width="96" height="36" normalimage="form\btn_primary_96x36_normal.png" hotimage="form\btn_primary_96x36_hovered.png" pushedimage="form\btn_primary_96x36_pressed.png" disabledimage="form\btn_secondary_96x36_normal.png" font="6" textcolor="#FFFFFFFF" disabledtextcolor="#FFFFFFFF" margin="0,6,0,0" text="我知道了" />
+          <Button name="btnOpenSourceClose" width="96" height="36" normalimage="form\btn_primary_96x36_normal.png" hotimage="form\btn_primary_96x36_hovered.png" pushedimage="form\btn_primary_96x36_pressed.png" disabledimage="form\btn_secondary_96x36_normal.png" font="6" textcolor="#FFFFFFFF" disabledtextcolor="#FFFFFFFF" text="我知道了" />
           <Control width="2" />
         </HorizontalLayout>
       </VerticalLayout>

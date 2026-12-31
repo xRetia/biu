@@ -819,7 +819,7 @@ Function OnBtnInstallDui
   nsNiuniuSkin::GetControlAttribute $hDlg "chkStartMenu" "selected"
   Pop $BiuStartMenuShortcut
 
-  nsNiuniuSkin::SetWindowSize $hDlg 570 440
+  nsNiuniuSkin::SetWindowSize $hDlg 480 500
   nsNiuniuSkin::SetControlAttribute $hDlg "btnClose" "enabled" "false"
   nsNiuniuSkin::ShowPageItem $hDlg "wizardTab" 1
   nsNiuniuSkin::SetControlAttribute $hDlg "slrProgress" "min" "0"
@@ -835,9 +835,8 @@ Function OnBtnInstallDui
   nsNiuniuSkin::SetControlAttribute $hDlg "progress_pos" "text" "100%"
   nsNiuniuSkin::SetControlAttribute $hDlg "btnClose" "enabled" "true"
   StrCpy $BiuDuiState 1
-  ; The installing page is 570x440 (570x380 3:2 carousel + 60px progress
-  ; footer); the finish page goes back to the 480x430 layout.
-  nsNiuniuSkin::SetWindowSize $hDlg 480 430
+  ; All pages share the same 480x500 window (480x320 3:2 banner + 180px
+  ; content area), so the finish page does not need another resize.
   nsNiuniuSkin::ShowPageItem $hDlg "wizardTab" 2
 FunctionEnd
 
@@ -866,7 +865,7 @@ Function un.DUIPage
   Pop $hDlg
   nsNiuniuSkin::SetWindowTile $hDlg "${PRODUCTNAME} 卸载程序"
   nsNiuniuSkin::ShowPageItem $hDlg "wizardTab" 3
-  nsNiuniuSkin::SetWindowSize $hDlg 480 430
+  nsNiuniuSkin::SetWindowSize $hDlg 480 500
   ${If} $DeleteAppDataCheckboxState = 1
     nsNiuniuSkin::SetControlAttribute $hDlg "chkbox_userdata" "selected" "true"
   ${EndIf}

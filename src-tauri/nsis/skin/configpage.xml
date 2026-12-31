@@ -2,7 +2,7 @@
 <Windows>
    <!-- 首页：安装路径、快捷方式、协议勾选与安装按钮 -->
    <VerticalLayout>
-    <VerticalLayout width="480" height="250" bkimage="file='form\pic.png'" />
+    <VerticalLayout width="480" height="320" bkimage="file='form\pic.png'" />
 
     <VerticalLayout bkcolor="#FFFFFFFF">
       <Control height="12" />
@@ -19,10 +19,11 @@
       </HorizontalLayout>
       <Control height="8" />
       <HorizontalLayout height="20" padding="40,0,40,0">
-        <CheckBox name="chkAgree" width="117" height="20" font="7" text="我已阅读并认可" textcolor="#FF2B3242" selected="false" valign="center" align="left" textpadding="24,0,0,0" normalimage="file='public/CheckBox/check_no.png' dest='0,1,18,19'" normalhotimage="file='public/CheckBox/check_no.png' dest='0,1,18,19'" selectedimage="file='public/CheckBox/check_green_yes.png' dest='0,1,18,19'" selectedhotimage="file='public/CheckBox/check_green_yes.png' dest='0,1,18,19'" />
-        <Button name="btnAgreement" width="197" font="9" text="《BiuMusic 用户协议与开源声明》" textpadding="0,0,0,0" textcolor="#FF0E9B6B" align="left" />
+        <CheckBox name="chkAgree" width="115" height="20" font="7" text="我已阅读并认可" textcolor="#FF2B3242" selected="false" valign="center" align="left" textpadding="24,0,0,0" normalimage="file='public/CheckBox/check_no.png' dest='0,1,18,19'" normalhotimage="file='public/CheckBox/check_no.png' dest='0,1,18,19'" selectedimage="file='public/CheckBox/check_green_yes.png' dest='0,1,18,19'" selectedhotimage="file='public/CheckBox/check_green_yes.png' dest='0,1,18,19'" />
+        <Button name="btnAgreement" width="190" font="9" text="《BiuMusic 用户协议与开源声明》" textpadding="0,0,0,0" textcolor="#FF0E9B6B" align="left" />
+        <Control width="4" />
+        <Button name="btnOpenSource" width="90" font="9" text="《开源许可信息》" textpadding="0,0,0,0" textcolor="#FF0E9B6B" align="right" />
         <Control />
-        <Button name="btnOpenSource" width="84" font="9" text="开源许可信息" textpadding="0,0,0,0" textcolor="#FF0E9B6B" align="right" />
       </HorizontalLayout>
       <Control height="10" />
       <HorizontalLayout height="48" padding="40,0,40,0">
