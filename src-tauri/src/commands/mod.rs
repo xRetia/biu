@@ -8,6 +8,8 @@ pub mod store;
 pub mod system;
 pub mod tray;
 pub mod updater;
+#[cfg(windows)]
+pub mod video_lyrics;
 pub mod window;
 pub mod shortcut;
 pub mod syncplay;

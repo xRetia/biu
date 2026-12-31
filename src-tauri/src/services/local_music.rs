@@ -12,7 +12,7 @@ use symphonia::core::probe::Hint;
 
 use super::audio_proxy;
 
-const AUDIO_EXTS: [&str; 8] = ["mp3", "flac", "wav", "m4a", "aac", "ogg", "wma", "aiff"];
+pub(super) const AUDIO_EXTS: [&str; 8] = ["mp3", "flac", "wav", "m4a", "aac", "ogg", "wma", "aiff"];
 const COVER_EXTS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 const COVER_BASE_NAMES: [&str; 4] = ["cover", "folder", "front", "album"];
 const MAX_LYRIC_BYTES: u64 = 2 * 1024 * 1024;
@@ -150,6 +150,13 @@ pub fn read_companion_lyric(audio_path: &Path, title: Option<&str>) -> Option<St
     None
 }
 
+pub(super) fn audio_id(path: &Path) -> String {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = canonical.to_string_lossy();
+    let normalized = text.strip_prefix(r"\\?\").unwrap_or(text.as_ref());
+    md5_hex(&normalized.to_lowercase())
+}
+
 pub fn scan(dirs: &[String], data_dir: &Path) -> Vec<Value> {
     let mut result: Vec<Value> = Vec::new();
     for dir in dirs {
@@ -169,12 +176,7 @@ pub fn scan(dirs: &[String], data_dir: &Path) -> Vec<Value> {
             if !AUDIO_EXTS.contains(&ext.as_str()) {
                 continue;
             }
-            let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            let canonical_text = canonical.to_string_lossy();
-            let normalized = canonical_text
-                .strip_prefix(r"\\?\")
-                .unwrap_or_else(|| canonical_text.as_ref());
-            let id = md5_hex(&normalized.to_lowercase());
+            let id = audio_id(&path);
             let revision = read_metadata(&path);
             let title = tag_text(
                 revision.as_ref(),
@@ -267,7 +269,7 @@ fn read_metadata(path: &Path) -> Option<MetadataRevision> {
         .cloned()
 }
 
-fn read_duration(path: &Path) -> Option<f64> {
+pub(super) fn read_duration(path: &Path) -> Option<f64> {
     let file = fs::File::open(path).ok()?;
     let decoder = Decoder::try_from(file).ok()?;
     let seconds = decoder.total_duration()?.as_secs_f64();

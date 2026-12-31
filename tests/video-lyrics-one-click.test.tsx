@@ -1,0 +1,352 @@
+import { act, type PropsWithChildren } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+import type { PlayData } from "@/store/play-list";
+
+import { saveSelectedLyrics, saveWordUpgrade } from "@/common/utils/lyrics-cache";
+import { ensureLyricsTranslation, parseLrcToLines } from "@/components/lyrics/get-lyrics";
+import { resolveLocalLyrics } from "@/components/lyrics/local-lyrics";
+import {
+  cancelVideoTask,
+  extractCurrentLyrics,
+  manualLyricsChosen,
+  targetFor,
+  undoVideoLyrics,
+  useVideoTask,
+} from "@/components/lyrics/video/one-click";
+import QuickVideoButton from "@/components/lyrics/video/quick-button";
+
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("@heroui/react", () => ({
+  addToast: toast,
+  Button: ({ children, onPress, isDisabled }: PropsWithChildren<{ onPress: () => void; isDisabled?: boolean }>) => (
+    <button type="button" disabled={isDisabled} onClick={onPress}>
+      {children}
+    </button>
+  ),
+}));
+vi.mock("@/service/web-player", () => ({ getWebPlayerInfo: vi.fn() }));
+vi.mock("@/service/ai-lyrics", () => ({ getLyric: vi.fn() }));
+
+const match = vi.fn<VideoLyricAPI["match"]>(),
+  extract = vi.fn<VideoLyricAPI["extract"]>(),
+  install = vi.fn<VideoLyricAPI["install"]>(),
+  release = vi.fn<VideoLyricAPI["release"]>(),
+  cancel = vi.fn<VideoLyricAPI["cancel"]>(),
+  picker = vi.fn(),
+  send = vi.fn();
+const song: PlayData = { id: "original", type: "mv", title: "测试", bvid: "BVfixture", cid: "1", duration: 5 };
+const key = "BVfixture-1";
+const clip = { id: "video", name: "video.mp4", url: "blob:test" };
+const analysis: VideoLyricAnalysis = {
+  frames: [
+    { time: 0, lines: [], samples: 3 },
+    { time: 750, lines: ["请在门口等候"], samples: 9 },
+    { time: 3000, lines: ["马上就到"], samples: 8 },
+  ],
+  cues: [
+    { time: 880, end: 2300, strength: 0.8 },
+    { time: 3100, end: 4650, strength: 0.9 },
+  ],
+  ocrCalls: 2,
+  duration: 5000,
+  selectedRegion: { contrast: "dark", region: { x: 2, y: 8, width: 96, height: 16 } },
+};
+const text = "[00:00.880]请在门口等候\n[00:03.100]马上就到";
+const original: MusicLyrics = {
+  lyrics: "[00:00.100]旧歌词",
+  tLyrics: "[00:00.100]old",
+  offset: 50,
+  fontSize: 18,
+  externalSource: "user",
+};
+
+test("提取后撤销完整恢复原版逐字时间、来源、已检查状态和译文", async () => {
+  const prior: MusicLyrics = {
+    ...original,
+    lyrics: "[00:00.150]<00:00.150>站<00:00.320><00:00.320>台<00:00.800>",
+    externalSource: "netease",
+    externalBindingKey: "original",
+    wordsChecked: true,
+    wordsCheckedWith: "set-A",
+  };
+  saved[key] = prior;
+  await extractCurrentLyrics(song);
+  expect(saved[key].lyrics).toBe(text);
+  await undoVideoLyrics(key);
+  expect(saved[key]).toEqual(prior);
+  expect(parseLrcToLines(saved[key].lyrics)[0].words?.[1]?.end).toBe(800);
+});
+
+test.each([true, false])("旧词升级返回后不能修改已选视频歌词或重置来源标记（有结果 %s）", async upgraded => {
+  const before = { ...original, externalSource: "qqmusic" as const };
+  saved[key] = before;
+  await extractCurrentLyrics(song);
+  const result = await saveWordUpgrade(key, before, "other", upgraded ? { lyrics: "later", tLyrics: "" } : undefined);
+  expect(result.applied).toBe(false);
+  expect(saved[key].lyrics).toBe(text);
+  expect(saved[key].wordsChecked).toBeUndefined();
+});
+
+test("本地全屏已有普通行级缓存时也不按标题联网升级", async () => {
+  saved["local-original"] = { lyrics: "[00:00.880]站台已开放" };
+  const searchNeteaseSongs = vi.fn();
+  vi.stubGlobal("electron", { ...window.electron, searchNeteaseSongs });
+  const data = await resolveLocalLyrics({ id: "original", localOnly: true, title: "测试" });
+  expect(data?.lyrics).toHaveLength(1);
+  expect(searchNeteaseSongs).not.toHaveBeenCalled();
+  expect(setStore).not.toHaveBeenCalled();
+});
+let saved: Record<string, MusicLyrics>;
+const getStore = vi.fn<() => Promise<Record<string, MusicLyrics>>>();
+const setStore = vi.fn<(name: string, value: Record<string, MusicLyrics>) => Promise<void>>();
+let root: Root | undefined;
+beforeEach(() => {
+  useVideoTask.setState({}, true);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  saved = { [key]: { ...original }, "BVfixture-2": { lyrics: "other" } };
+  getStore.mockImplementation(async () => structuredClone(saved));
+  setStore.mockImplementation(async (_name, value) => {
+    saved = structuredClone(value);
+  });
+  match.mockResolvedValue(clip);
+  install.mockResolvedValue(true);
+  extract.mockResolvedValue(analysis);
+  release.mockResolvedValue(undefined);
+  cancel.mockResolvedValue(undefined);
+  vi.stubGlobal("electron", {
+    getStore,
+    setStore,
+    videoLyrics: { match, extract, release, install, cancel, open: picker },
+  });
+  vi.stubGlobal(
+    "BroadcastChannel",
+    class {
+      constructor(private name: string) {}
+      postMessage(value: unknown) {
+        send(this.name, value);
+      }
+      close() {}
+    },
+  );
+});
+afterEach(() => {
+  if (root) act(() => root?.unmount());
+  root = undefined;
+  cancelVideoTask();
+  useVideoTask.setState({}, true);
+  vi.unstubAllGlobals();
+});
+
+test("只点一次就完成匹配、增强包准备、自动选框、校时、保存和刷新，不调用选择器", async () => {
+  const div = document.createElement("div");
+  root = createRoot(div);
+  await act(async () => root!.render(<QuickVideoButton item={song} />));
+  expect(match).not.toHaveBeenCalled();
+  expect(div.textContent).toBe("提取歌词");
+  await act(async () => div.querySelector("button")!.click());
+  expect(match).toHaveBeenCalledWith({ kind: "online", bvid: song.bvid, cid: "1" });
+  expect(install).toHaveBeenCalledWith("video", expect.any(Number), false, expect.any(Function), true);
+  expect(extract).toHaveBeenCalledWith(
+    expect.objectContaining({ sourceId: "video", autoRegion: true, enhanced: true, simplify: true }),
+    expect.any(Function),
+  );
+  expect(picker).not.toHaveBeenCalled();
+  expect(release).toHaveBeenCalledWith("video");
+  expect(saved[key]).toMatchObject({ lyrics: text, fontSize: 18, offset: 50, externalSource: "user" });
+  expect(saved[key].tLyrics).toBeUndefined();
+  expect(saved["BVfixture-2"].lyrics).toBe("other");
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(useVideoTask.getState().last?.selectedRegion).toEqual(analysis.selectedRegion);
+  expect(div.textContent).toContain("撤销提取");
+  saved[key].offset = 200;
+  await act(async () => div.querySelector("button")!.click());
+  expect(saved[key]).toEqual({ ...original, offset: 200 });
+  expect(useVideoTask.getState().last).toBeUndefined();
+});
+
+test("自动切换分 P 或卸载页面后完成原曲，不能串写，更不能开始第二次识别", async () => {
+  const pending = Promise.withResolvers<VideoLyricAnalysis>();
+  extract.mockReturnValueOnce(pending.promise);
+  const item = { ...song };
+  const first = extractCurrentLyrics(item);
+  await vi.waitFor(() => expect(extract).toHaveBeenCalledOnce());
+  item.cid = "2";
+  await extractCurrentLyrics(item);
+  pending.resolve(analysis);
+  await first;
+  expect(match).toHaveBeenCalledOnce();
+  expect(saved[key].lyrics).toBe(text);
+  expect(saved["BVfixture-2"].lyrics).toBe("other");
+  expect(useVideoTask.getState().change?.key).toBe(key);
+});
+
+test.each(["match", "prepare", "extract", "cache"])("在 %s 阶段取消，迟到结果不保存且释放授权", async stage => {
+  const wait = Promise.withResolvers<void>();
+  if (stage === "match")
+    match.mockImplementationOnce(async () => {
+      await wait.promise;
+      return clip;
+    });
+  if (stage === "prepare")
+    install.mockImplementationOnce(async () => {
+      await wait.promise;
+      return true;
+    });
+  if (stage === "extract")
+    extract.mockImplementationOnce(async () => {
+      await wait.promise;
+      return analysis;
+    });
+  if (stage === "cache")
+    getStore.mockResolvedValueOnce(structuredClone(saved)).mockImplementationOnce(async () => {
+      await wait.promise;
+      return saved;
+    });
+  const running = extractCurrentLyrics(song);
+  await vi.waitFor(() =>
+    stage === "cache"
+      ? expect(getStore).toHaveBeenCalledTimes(2)
+      : expect({ match, prepare: install, extract }[stage]!).toHaveBeenCalledOnce(),
+  );
+  cancelVideoTask();
+  wait.resolve();
+  await running;
+  expect(setStore).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(release).toHaveBeenCalledWith(clip.id);
+  expect(saved[key]).toEqual(original);
+  expect(cancel).toHaveBeenCalledTimes(stage === "prepare" || stage === "extract" ? 1 : 0);
+});
+
+test.each(["same", "new", "outside"])("提取期间优先保留用户刚选择的歌词 %s", async kind => {
+  const wait = Promise.withResolvers<VideoLyricAnalysis>();
+  extract.mockReturnValueOnce(wait.promise);
+  const running = extractCurrentLyrics(song);
+  await vi.waitFor(() => expect(extract).toHaveBeenCalledOnce());
+  const wanted = kind === "same" ? original.lyrics! : "[00:02.000]新选的";
+  await saveSelectedLyrics(key, song.bvid, wanted);
+  if (kind !== "outside") manualLyricsChosen(key);
+  wait.resolve(analysis);
+  await running;
+  expect(saved[key].lyrics).toBe(wanted);
+  expect(setStore).toHaveBeenCalledOnce();
+  expect(useVideoTask.getState().last).toBeUndefined();
+});
+
+test("连续点击提取后撤销能恢复最初的版本，后续手动选择不受旧撤销影响", async () => {
+  await extractCurrentLyrics(song);
+  await extractCurrentLyrics(song);
+  await undoVideoLyrics(key);
+  expect(saved[key]).toEqual(original);
+  await extractCurrentLyrics(song);
+  saved[key].lyrics = "another selection";
+  await undoVideoLyrics(key);
+  expect(saved[key].lyrics).toBe("another selection");
+});
+
+test.each(["offline", "winml"])("增强不可用时自动重试系统识别 %s", async reason => {
+  if (reason === "offline") install.mockRejectedValueOnce("离线");
+  else extract.mockRejectedValueOnce("系统 WinML 无法加载字幕模型");
+  await extractCurrentLyrics(song);
+  expect(extract.mock.calls.at(-1)![0]).toMatchObject({ enhanced: false, simplify: false, autoRegion: true });
+  expect(saved[key].lyrics).toBe(text);
+  expect(release).toHaveBeenCalledOnce();
+});
+
+test.each(["missing", "empty", "invalid", "failed", "local-mismatch", "watermark"])(
+  "%s 不覆盖歌词也不广播",
+  async condition => {
+    if (condition === "missing") match.mockRejectedValueOnce("没有下载");
+    if (condition === "empty") extract.mockResolvedValue({ ...analysis, frames: [] });
+    if (condition === "invalid") extract.mockRejectedValue("解码中断");
+    if (condition === "failed") setStore.mockRejectedValueOnce(new Error("failed"));
+    if (condition === "watermark")
+      extract.mockResolvedValue({
+        ...analysis,
+        duration: 65000,
+        frames: [{ time: 0, lines: ["背景文字"], samples: 260 }],
+      });
+    await extractCurrentLyrics(condition === "local-mismatch" ? { ...song, source: "local", duration: 55 } : song);
+    expect(saved[key]).toEqual(original);
+    expect(send).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ color: "warning" }));
+    expect(useVideoTask.getState().pending).toBeUndefined();
+    expect(picker).not.toHaveBeenCalled();
+    if (condition === "missing") expect(install).not.toHaveBeenCalled();
+    else expect(release).toHaveBeenCalledOnce();
+  },
+);
+
+test("无音轨时保留画面起点，本地曲目只传稳定 ID，不传本地路径", async () => {
+  expect(targetFor({ ...song, cid: undefined })).toBeUndefined();
+  extract.mockResolvedValueOnce({ ...analysis, cues: [] });
+  await extractCurrentLyrics({ ...song, source: "local", audioUrl: "file://local/sample.wav" });
+  expect(match).toHaveBeenCalledWith({ kind: "local", id: "original" });
+  expect(saved["local-original"].lyrics).toBe("[00:00.750]请在门口等候\n[00:03.000]马上就到");
+  expect(send).toHaveBeenCalledWith(
+    "desktop-lyrics-sync-channel",
+    expect.objectContaining({ localKey: "local-original" }),
+  );
+});
+
+test("队列没有时长时使用本地音频元数据，不明确或剪辑不符不能自动换词", async () => {
+  const local = { ...song, source: "local" as const, duration: undefined };
+  await extractCurrentLyrics(local);
+  expect(extract).not.toHaveBeenCalled();
+  expect(setStore).not.toHaveBeenCalled();
+  match.mockResolvedValueOnce({ ...clip, audioDurationMs: 65000 });
+  await extractCurrentLyrics(local);
+  expect(setStore).not.toHaveBeenCalled();
+  match.mockResolvedValueOnce({ ...clip, audioDurationMs: 5000 });
+  await extractCurrentLyrics(local);
+  expect(saved["local-original"].lyrics).toBe(text);
+});
+
+test("本地全屏打开时不会用标题发起外部搜索，已写入的歌词可直接复用", async () => {
+  const search = vi.fn(),
+    readLocalLyric = vi.fn().mockResolvedValue(null);
+  vi.stubGlobal("electron", { ...window.electron, readLocalLyric, searchNeteaseSongs: search });
+  const q = { id: "original", localOnly: true, title: "测试", audioPath: "fixture.wav" };
+  expect(await resolveLocalLyrics(q)).toBeNull();
+  expect(search).not.toHaveBeenCalled();
+  await extractCurrentLyrics({ ...song, source: "local" });
+  const again = await resolveLocalLyrics(q);
+  expect(again?.lyrics).toEqual(parseLrcToLines(text));
+  expect(extract).toHaveBeenCalledOnce();
+  expect(readLocalLyric).toHaveBeenCalledOnce();
+});
+
+test("撤销回空缓存后，迟到的机翻不能把提取结果重新写回或再次广播", async () => {
+  delete saved[key];
+  const translated = Promise.withResolvers<string[]>();
+  const translateLyrics = vi.fn().mockReturnValue(translated.promise);
+  vi.stubGlobal("electron", { ...window.electron, translateLyrics });
+  extract.mockResolvedValueOnce({
+    ...analysis,
+    frames: [
+      { time: 750, lines: ["Sample notice"], samples: 9 },
+      { time: 3000, lines: ["Next stop"], samples: 8 },
+    ],
+  });
+  await extractCurrentLyrics(song);
+  const lines = parseLrcToLines(saved[key].lyrics);
+  const attempt = ensureLyricsTranslation(key, lines);
+  await vi.waitFor(() => expect(translateLyrics).toHaveBeenCalledOnce());
+  await undoVideoLyrics(key);
+  const broadcasts = send.mock.calls.length;
+  translated.resolve(["测试通知", "下一站"]);
+  expect(await attempt).toEqual([]);
+  expect(saved[key].lyrics).toBeFalsy();
+  expect(saved[key].tLyrics).toBeFalsy();
+  expect(send).toHaveBeenCalledTimes(broadcasts);
+  expect(await ensureLyricsTranslation(key, lines)).toEqual([]);
+  expect(translateLyrics).toHaveBeenCalledOnce();
+});
+
+test("原文已经改变时不因时间戳相同而套用上一个版本的译文", async () => {
+  saved[key] = { lyrics: "[00:00.100]New notice", tLyrics: "[00:00.100]新通知" };
+  expect(await ensureLyricsTranslation(key, [{ time: 100, text: "Earlier notice" }])).toEqual([]);
+});

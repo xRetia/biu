@@ -1,0 +1,301 @@
+//! 可选的本地单行识别。只接收上层已校验的官方模型目录，使用系统 WinML CPU 会话。
+
+use std::io::Read;
+use std::marker::PhantomData;
+use std::path::Path;
+use std::rc::Rc;
+use windows::core::{interface, IUnknown, IUnknown_Vtbl, Interface, HRESULT, HSTRING};
+use windows::Win32::System::WinRT::{
+    IMemoryBufferByteAccess, RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED,
+};
+use windows::AI::MachineLearning::{
+    LearningModel, LearningModelBinding, LearningModelDevice, LearningModelDeviceKind,
+    LearningModelSession, LearningModelSessionOptions, TensorFeatureDescriptor, TensorFloat,
+};
+
+const HEIGHT: u32 = 48;
+const MAX_WIDTH: u32 = 3200;
+const THREADS: u32 = 1;
+const CLASSES: usize = 18_710; // PP-OCRv6_small_rec 的 18,708 个字表项、CTC blank 和空格。
+const BAD_MODEL: &str = "字幕模型或字表不匹配，请重新安装增强包";
+const UNAVAILABLE: &str = "系统 WinML 无法加载字幕模型，请使用系统文字识别";
+const FAILED: &str = "本地字幕模型推理失败";
+
+// SDK 的 windows.ai.machinelearning.native.idl 中这两个 IUnknown 扩展未投影到 windows 0.62。
+#[interface("c71e953f-37b4-4564-8658-d8396866db0d")]
+unsafe trait ILearningModelSessionOptionsNative: IUnknown {
+    fn set_intra_op_num_threads_override(&self, threads: u32) -> HRESULT;
+}
+
+#[interface("5da37a26-0526-414b-91e4-2a0fa3ddba40")]
+unsafe trait ILearningModelSessionOptionsNative1: IUnknown {
+    fn set_intra_op_thread_spinning(&self, allow: u8) -> HRESULT;
+}
+
+fn cpu_session(model: &LearningModel) -> windows::core::Result<LearningModelSession> {
+    let device = LearningModelDevice::Create(LearningModelDeviceKind::Cpu)?;
+    let options = LearningModelSessionOptions::new()?;
+    // 每个进程只执行一个任务。创建会话后可释放源模型，避免两份权重常驻。
+    let _ = options.SetCloseModelOnSessionCreation(true);
+    // SAFETY: 两个接口均通过 QueryInterface 获取，旧系统不支持时保留系统默认值。
+    unsafe {
+        if let Ok(native) = options.cast::<ILearningModelSessionOptionsNative>() {
+            native.set_intra_op_num_threads_override(THREADS).ok()?;
+        }
+        if let Ok(native) = options.cast::<ILearningModelSessionOptionsNative1>() {
+            native.set_intra_op_thread_spinning(0).ok()?;
+        }
+    }
+    LearningModelSession::CreateFromModelOnDeviceWithSessionOptions(model, &device, &options)
+}
+
+// 和系统 OCR 共用 MTA。确保在创建线程上、所有 WinRT 对象释放后再注销。
+struct Apartment(PhantomData<Rc<()>>);
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { RoUninitialize() }
+    }
+}
+
+pub(super) struct Model {
+    session: LearningModelSession,
+    input: HSTRING,
+    output: HSTRING,
+    dictionary: Vec<String>,
+    _apartment: Apartment,
+}
+
+impl Model {
+    pub(super) fn load(dir: &Path) -> Result<Self, String> {
+        let mut config = String::new();
+        std::fs::File::open(dir.join("inference.yml"))
+            .map_err(|_| BAD_MODEL)?
+            .take(256 * 1024)
+            .read_to_string(&mut config)
+            .map_err(|_| BAD_MODEL)?;
+        let dictionary = dictionary(&config)?;
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|_| UNAVAILABLE)?;
+        let apartment = Apartment(PhantomData);
+        let path = HSTRING::from(dir.join("inference.onnx").as_os_str());
+        let model = LearningModel::LoadFromFilePath(&path).map_err(|_| UNAVAILABLE)?;
+        let input = model
+            .InputFeatures()
+            .and_then(|v| v.GetAt(0))
+            .and_then(|f| f.Name())
+            .map_err(|_| BAD_MODEL)?;
+        let output = model
+            .OutputFeatures()
+            .and_then(|v| v.GetAt(0))
+            .map_err(|_| BAD_MODEL)?;
+        let classes = output
+            .cast::<TensorFeatureDescriptor>()
+            .and_then(|f| f.Shape())
+            .and_then(|s| s.GetAt(2))
+            .map_err(|_| BAD_MODEL)?;
+        if classes != dictionary.len() as i64 {
+            return Err(BAD_MODEL.into());
+        }
+        let output = output.Name().map_err(|_| BAD_MODEL)?;
+        let session = cpu_session(&model).map_err(|_| UNAVAILABLE)?;
+        Ok(Self {
+            session,
+            input,
+            output,
+            dictionary,
+            _apartment: apartment,
+        })
+    }
+
+    pub(super) fn recognize(&self, image: &image::GrayImage) -> Result<(String, f32), String> {
+        let Some((width, data)) = preprocess(image)? else {
+            return Ok((String::new(), 0.0));
+        };
+        let input = TensorFloat::CreateFromShapeArrayAndDataArray(
+            &[1, 3, i64::from(HEIGHT), i64::from(width)],
+            &data,
+        )
+        .map_err(|_| FAILED)?;
+        let bindings =
+            LearningModelBinding::CreateFromSession(&self.session).map_err(|_| FAILED)?;
+        bindings.Bind(&self.input, &input).map_err(|_| FAILED)?;
+        let result = self
+            .session
+            .Evaluate(&bindings, &HSTRING::new())
+            .map_err(|_| FAILED)?;
+        if !result.Succeeded().map_err(|_| FAILED)? {
+            return Err(FAILED.into());
+        }
+        let tensor = result
+            .Outputs()
+            .and_then(|outputs| outputs.Lookup(&self.output))
+            .and_then(|value| value.cast::<TensorFloat>())
+            .map_err(|_| FAILED)?;
+        let mut shape = [0; 3];
+        if tensor
+            .Shape()
+            .and_then(|s| s.GetMany(0, &mut shape))
+            .map_err(|_| FAILED)?
+            != 3
+        {
+            return Err(BAD_MODEL.into());
+        }
+        let [1, steps, classes] = shape else {
+            return Err(BAD_MODEL.into());
+        };
+        if classes != self.dictionary.len() as i64
+            || !(1..=i64::from(MAX_WIDTH / 8)).contains(&steps)
+        {
+            return Err(BAD_MODEL.into());
+        }
+        // 借用 CPU 输出，避免把每行最多 400×18,710 个分数复制到 IVectorView 和 Vec。
+        let len = steps as usize * self.dictionary.len();
+        let reference = tensor.CreateReference().map_err(|_| FAILED)?;
+        let access = reference
+            .cast::<IMemoryBufferByteAccess>()
+            .map_err(|_| FAILED)?;
+        let (mut ptr, mut capacity) = (std::ptr::null_mut(), 0);
+        unsafe { access.GetBuffer(&mut ptr, &mut capacity) }.map_err(|_| FAILED)?;
+        let ptr = ptr.cast::<f32>();
+        if ptr.is_null()
+            || !ptr.is_aligned()
+            || (capacity as usize) < len * std::mem::size_of::<f32>()
+        {
+            return Err(FAILED.into());
+        }
+        // SAFETY: 同步推理已经结束，TensorFloat 的形状、对齐和缓冲区长度已核验。
+        // 引用仅供本次解码读取，持有 tensor 和 reference 直到解码结束。
+        let scores = unsafe { std::slice::from_raw_parts(ptr, len) };
+        Ok(decode(scores, &self.dictionary))
+    }
+}
+
+// 只解析上述官方配置的 character_dict 标量列表。保留原样的空白和 YAML 引号转义。
+fn dictionary(config: &str) -> Result<Vec<String>, String> {
+    let mut entries = Vec::with_capacity(CLASSES);
+    entries.push(String::new());
+    let lines = config
+        .lines()
+        .skip_while(|&s| s != "  character_dict:")
+        .skip(1);
+    for line in lines {
+        let token = line.strip_prefix("  - ").ok_or(BAD_MODEL)?;
+        let symbol = if let Some(quoted) = token.strip_prefix('\'') {
+            quoted
+                .strip_suffix('\'')
+                .ok_or(BAD_MODEL)?
+                .replace("''", "'")
+        } else {
+            token.to_owned()
+        };
+        if symbol.is_empty() || symbol.len() > 16 {
+            return Err(BAD_MODEL.into());
+        }
+        entries.push(symbol);
+    }
+    entries.push(" ".to_owned());
+    if entries.len() != CLASSES {
+        return Err(BAD_MODEL.into());
+    }
+    Ok(entries)
+}
+
+fn preprocess(image: &image::GrayImage) -> Result<Option<(u32, Vec<f32>)>, String> {
+    let (w, h) = image.dimensions();
+    if w == 0 || h == 0 || w.max(h) > 8192 || w * h > 16_777_216 {
+        return Err("待识别的字幕行尺寸无效".into());
+    }
+    // 纯色行没有文字；部分模型在这种输入上仍会输出孤立的标点。
+    if image.as_raw().iter().all(|v| *v == image.as_raw()[0]) {
+        return Ok(None);
+    }
+    // RecResizeImg：按比例缩放，右侧补归一化后的零，灰度复制成三个 BGR 平面。
+    let scaled = (w * HEIGHT).div_ceil(h).min(MAX_WIDTH);
+    let width = scaled.max(320).next_multiple_of(8);
+    let resized =
+        image::imageops::resize(image, scaled, HEIGHT, image::imageops::FilterType::Triangle);
+    let plane = (width * HEIGHT) as usize;
+    let mut data = Vec::with_capacity(3 * plane);
+    data.resize(plane, 0.0);
+    for (row, dst) in resized
+        .as_raw()
+        .chunks_exact(scaled as usize)
+        .zip(data.chunks_exact_mut(width as usize))
+    {
+        for (&value, pixel) in row.iter().zip(dst) {
+            *pixel = f32::from(value) / 127.5 - 1.0;
+        }
+    }
+    data.extend_from_within(..plane);
+    data.extend_from_within(..plane);
+    Ok(Some((width, data)))
+}
+
+fn decode(scores: &[f32], dictionary: &[String]) -> (String, f32) {
+    let mut text = String::new();
+    let (mut previous, mut sum, mut count) = (0, 0.0, 0);
+    for row in scores.chunks_exact(dictionary.len()) {
+        let mut index = 0;
+        for (i, &score) in row.iter().enumerate().skip(1) {
+            if score > row[index] {
+                index = i;
+            }
+        }
+        if index != 0 && index != previous {
+            text.push_str(&dictionary[index]);
+            sum += row[index];
+            count += 1;
+        }
+        previous = index;
+    }
+    (text, sum / count.max(1) as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{GrayImage, Luma};
+
+    #[test]
+    fn ctc_keeps_repeats_separated_by_blank_and_averages_emissions() {
+        let symbols = vec!["".into(), "天".into(), "晴".into()];
+        let rows = [
+            [0.1, 0.8, 0.1],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.1, 0.9, 0.0],
+            [0.3, 0.0, 0.7],
+        ];
+        let (text, score) = decode(rows.as_flattened(), &symbols);
+        assert_eq!(text, "天天晴");
+        assert!((score - 0.8).abs() < 1e-6);
+        assert_eq!(decode(&[1.0, 0.0, 0.0], &symbols), (String::new(), 0.0));
+    }
+
+    #[test]
+    fn dictionary_reserves_blank_and_space_and_unquotes_symbols() {
+        let mut cfg = String::from("PostProcess:\n  character_dict:\n  - '!'\n  - ''''\n  - 　\n");
+        assert!(dictionary(&cfg).is_err());
+        cfg.push_str(&"  - 天\n".repeat(CLASSES - 5));
+        let symbols = dictionary(&cfg).unwrap();
+        assert_eq!(symbols[..4], ["", "!", "'", "　"]);
+        assert_eq!(symbols.last().unwrap(), " ");
+    }
+
+    #[test]
+    fn preprocesses_gray_as_normalized_bgr_with_right_padding() {
+        let image = GrayImage::from_fn(2, HEIGHT, |x, _| Luma([if x == 0 { 0 } else { 255 }]));
+        let (width, data) = preprocess(&image).unwrap().unwrap();
+        assert_eq!(width, 320);
+        assert_eq!(data.len(), 3 * (width * HEIGHT) as usize);
+        for row in data.chunks_exact(width as usize) {
+            assert_eq!(row[..2], [-1.0, 1.0]);
+            assert!(row[2..].iter().all(|&v| v == 0.0));
+        }
+        assert!(preprocess(&GrayImage::new(0, 1)).is_err());
+        assert!(preprocess(&GrayImage::new(8193, 1)).is_err());
+        assert!(preprocess(&GrayImage::from_pixel(320, 48, Luma([255])))
+            .unwrap()
+            .is_none());
+    }
+}

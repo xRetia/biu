@@ -103,6 +103,12 @@ pub fn stream_url(source: &str) -> Result<String, String> {
     Ok(format!("http://127.0.0.1:{}/stream/{}", proxy.port, token))
 }
 
+#[cfg(windows)]
+pub fn video_preview_url(id: &str) -> Result<String, String> {
+    let proxy = PROXY.get().ok_or("本地视频预览服务未启动")?;
+    Ok(format!("http://127.0.0.1:{}/lyrics-preview/{id}", proxy.port))
+}
+
 impl AudioProxy {
     fn lookup(&self, token: &str) -> Option<String> {
         self.inner.lock().ok()?.token_to_source.get(token).cloned()
@@ -192,6 +198,21 @@ fn handle_connection(mut stream: TcpStream) {
         return;
     }
     let path = target.split('?').next().unwrap_or("");
+    let range = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("range"))
+        .map(|(_, value)| value.as_str());
+    let head_only = method_upper == "HEAD";
+    // 视频预览仅在校对窗口打开期间有效，关闭后原 URL 不能再访问本地文件。
+    #[cfg(windows)]
+    if let Some(id) = path.strip_prefix("/lyrics-preview/") {
+        if let Some(preview) = super::video_lyrics::preview_stream(id, &stream) {
+            serve_local(&mut stream, Ok(preview.file), range, head_only, preview.mime);
+        } else {
+            let _ = write_simple(&mut stream, 404, "Not Found");
+        }
+        return;
+    }
     let Some(token) = path.strip_prefix("/stream/") else {
         let _ = write_simple(&mut stream, 404, "Not Found");
         return;
@@ -200,15 +221,17 @@ fn handle_connection(mut stream: TcpStream) {
         let _ = write_simple(&mut stream, 404, "Not Found");
         return;
     };
-    let range = headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("range"))
-        .map(|(_, value)| value.as_str());
-    let head_only = method_upper == "HEAD";
     if source.starts_with("http://") || source.starts_with("https://") {
         serve_remote(&mut stream, &source, range, head_only);
     } else {
-        serve_local(&mut stream, Path::new(&source), range, head_only);
+        let file = Path::new(&source);
+        serve_local(
+            &mut stream,
+            File::open(file),
+            range,
+            head_only,
+            mime_for_path(file),
+        );
     }
 }
 
@@ -292,8 +315,18 @@ fn parse_range(header: &str, total: u64) -> Result<(u64, u64), ()> {
     Ok((start, end))
 }
 
-fn serve_local(stream: &mut TcpStream, path: &Path, range: Option<&str>, head_only: bool) {
-    let Ok(metadata) = std::fs::metadata(path) else {
+fn serve_local(
+    stream: &mut TcpStream,
+    file: std::io::Result<File>,
+    range: Option<&str>,
+    head_only: bool,
+    mime: &str,
+) {
+    let Ok(mut file) = file else {
+        let _ = write_simple(stream, 404, "Not Found");
+        return;
+    };
+    let Ok(metadata) = file.metadata() else {
         let _ = write_simple(stream, 404, "Not Found");
         return;
     };
@@ -302,7 +335,6 @@ fn serve_local(stream: &mut TcpStream, path: &Path, range: Option<&str>, head_on
         return;
     }
     let total = metadata.len();
-    let mime = mime_for_path(path);
     if let Some(range_header) = range {
         match parse_range(range_header, total) {
             Ok((start, end)) => {
@@ -317,10 +349,8 @@ fn serve_local(stream: &mut TcpStream, path: &Path, range: Option<&str>, head_on
                     let _ = stream.flush();
                     return;
                 }
-                if let Ok(mut file) = File::open(path) {
-                    if file.seek(SeekFrom::Start(start)).is_ok() {
-                        let _ = std::io::copy(&mut file.take(length), stream);
-                    }
+                if file.seek(SeekFrom::Start(start)).is_ok() {
+                    let _ = std::io::copy(&mut file.take(length), stream);
                 }
                 let _ = stream.flush();
                 return;
@@ -345,9 +375,7 @@ fn serve_local(stream: &mut TcpStream, path: &Path, range: Option<&str>, head_on
         let _ = stream.flush();
         return;
     }
-    if let Ok(file) = File::open(path) {
-        let _ = std::io::copy(&mut file.take(total), stream);
-    }
+    let _ = std::io::copy(&mut file.take(total), stream);
     let _ = stream.flush();
 }
 

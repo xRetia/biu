@@ -22,5 +22,7 @@ pub mod thumbar;
 pub mod tray;
 pub mod updater;
 #[cfg(windows)]
+pub mod video_lyrics;
+#[cfg(windows)]
 pub mod win_mixer;
 pub mod windows;

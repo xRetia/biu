@@ -7,6 +7,12 @@ use tauri::Manager;
 use state::AppState;
 
 pub fn run() {
+    // 同一可执行文件的提取进程不触发单实例唤醒，也不接触窗口、网络或用户设置。
+    #[cfg(windows)]
+    if services::video_lyrics::run_worker_if_requested() {
+        return;
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if !services::deep_link::handle_args(app, &args) {
@@ -14,7 +20,13 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .on_page_load(|webview, _| {
+        .on_page_load(|webview, _payload| {
+            #[cfg(windows)]
+            if webview.label() == "main"
+                && matches!(_payload.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                services::video_lyrics::shutdown();
+            }
             let _ = webview.eval(
                 r#"(function(){if(window.__biuContextMenuBlocked)return;window.__biuContextMenuBlocked=true;window.addEventListener('contextmenu',function(e){e.preventDefault();},true);})()"#,
             );
@@ -54,6 +66,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(windows)]
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                services::video_lyrics::shutdown();
+            }
             if window.label() == "tray-menu" {
                 services::tray::on_menu_window_event(window, event);
                 return;
@@ -136,6 +152,20 @@ pub fn run() {
             commands::system::prepare_furigana,
             commands::system::furigana_status,
             commands::system::release_furigana,
+            #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_model,
+            #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_install,
+            #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_match,
+            #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_open,
+            #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_extract,
+            #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_cancel,
+            #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_release,
             commands::system::open_external,
             commands::system::select_directory,
             commands::system::select_file,
@@ -174,6 +204,8 @@ pub fn run() {
                 services::deep_link::handle_urls(app, &urls);
             }
             tauri::RunEvent::Exit => {
+                #[cfg(windows)]
+                services::video_lyrics::shutdown();
                 services::legacy_ls::flush_pending(app);
                 services::storage::flush_pending_app_settings(app);
                 if let Some(manager) =

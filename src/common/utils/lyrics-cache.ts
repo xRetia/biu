@@ -70,3 +70,45 @@ export function updateLyricsCacheEntry(
 ): Promise<MusicLyrics | undefined> {
   return updateLyricsCacheByKey(`${bvid}-${cid}`, update);
 }
+
+/** 用户主动选择的版本优先于自动搜歌。长任务在同一把缓存锁内确认是否仍可写。 */
+export async function saveSelectedLyrics(
+  key: string,
+  bvid: string | undefined,
+  lyrics: string,
+  tLyrics?: string,
+  accept?: (previous: MusicLyrics | undefined) => boolean,
+) {
+  let written = false;
+  await updateLyricsCacheByKey(key, previous => {
+    if (accept && !accept(previous)) return previous;
+    written = true;
+    return { ...previous, lyrics, tLyrics, externalSource: "user", externalBindingKey: undefined };
+  });
+  if (written) broadcastLyricsCacheRefresh(bvid, bvid ? undefined : key);
+  return written;
+}
+
+/** 逐字搜索可能比视频提取或手动选词更晚返回。只给发起搜索时的同一份原文和译文升级。 */
+export async function saveWordUpgrade(
+  key: string,
+  cached: MusicLyrics,
+  sourceKey: string,
+  replacement?: { lyrics: string; tLyrics: string },
+) {
+  let applied = false;
+  const entry = await updateLyricsCacheByKey(key, previous => {
+    if (
+      !previous ||
+      previous.externalSource === "user" ||
+      previous.lyrics !== cached.lyrics ||
+      previous.tLyrics !== cached.tLyrics ||
+      previous.externalSource !== cached.externalSource ||
+      previous.externalBindingKey !== cached.externalBindingKey
+    )
+      return previous;
+    applied = true;
+    return { ...previous, ...replacement, wordsChecked: true, wordsCheckedWith: sourceKey };
+  });
+  return { entry, applied };
+}

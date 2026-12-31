@@ -9,7 +9,12 @@ import type { WebPlayerParams } from "@/service/web-player";
 
 import { postDesktopLyricsOffset } from "@/common/utils/desktop-lyrics";
 import { canReuseCachedLyrics, getLyricBindingKey } from "@/common/utils/lyrics-binding";
-import { broadcastLyricsCacheRefresh, readLyricsCacheEntry, updateLyricsCacheByKey } from "@/common/utils/lyrics-cache";
+import {
+  broadcastLyricsCacheRefresh,
+  readLyricsCacheEntry,
+  saveWordUpgrade,
+  updateLyricsCacheByKey,
+} from "@/common/utils/lyrics-cache";
 import { postLyricsOffset } from "@/common/utils/mini-player";
 import { useExternalPlaylistImportStore } from "@/store/external-playlist-import";
 import { audio, usePlayList } from "@/store/play-list";
@@ -36,6 +41,8 @@ import { isJapaneseLyrics } from "./kana";
 import { fileUrlToPath, resolveLocalLyrics, songLyricsCacheKey } from "./local-lyrics";
 import OffsetControl from "./offset-control";
 import UtilityControls from "./utility-controls";
+import { useVideoTask } from "./video/one-click";
+import QuickVideoButton from "./video/quick-button";
 
 type PlayItem = ReturnType<ReturnType<typeof usePlayList.getState>["getPlayItem"]>;
 
@@ -115,6 +122,7 @@ const Lyrics = ({
   color,
   centered,
   showControls,
+  localOnly,
   onOpenComments,
   onSearchOpenChange,
   onControlsOpenChange,
@@ -122,6 +130,8 @@ const Lyrics = ({
   color?: string;
   centered?: boolean;
   showControls?: boolean;
+  /** 本地全屏入口不自动用文件标题联网搜词。 */
+  localOnly?: boolean;
   /** 打开评论面板（仅在线视频曲目提供） */
   onOpenComments?: () => void;
   /** 歌词搜索弹窗开关变化（父级据此隐藏挂在 body 上的频谱，避免盖住弹窗） */
@@ -318,29 +328,23 @@ const Lyrics = ({
             duration: item.duration,
             title: item.pageTitle || item.title,
           });
-          if (upgraded) {
-            await updateLyricsCacheByKey(cacheKey, previous =>
-              previous?.externalSource === "user"
-                ? previous
-                : {
-                    ...previous,
-                    lyrics: serializeLrcToText(upgraded.lyrics),
-                    tLyrics: serializeLrcToText(upgraded.tLyrics),
-                    wordsChecked: true,
-                    wordsCheckedWith: wordUpgradeSourceKey(),
-                  },
-            );
-            broadcastLyricsCacheRefresh(item.bvid, item.source === "local" ? cacheKey : undefined);
-            if (songLyricsCacheKey(usePlayList.getState().getPlayItem()) === cacheKey) {
-              setLyrics(upgraded.lyrics);
-              setTranslatedLyrics(upgraded.tLyrics);
-            }
-          } else {
-            await updateLyricsCacheByKey(cacheKey, previous =>
-              previous?.externalSource === "user"
-                ? previous
-                : { ...previous, wordsChecked: true, wordsCheckedWith: wordUpgradeSourceKey() },
-            );
+          if (canceled) return;
+          const { applied } = await saveWordUpgrade(
+            cacheKey,
+            cached,
+            wordUpgradeSourceKey(),
+            upgraded
+              ? {
+                  lyrics: serializeLrcToText(upgraded.lyrics),
+                  tLyrics: serializeLrcToText(upgraded.tLyrics),
+                }
+              : undefined,
+          );
+          if (!applied || !upgraded) return;
+          broadcastLyricsCacheRefresh(item.bvid, item.source === "local" ? cacheKey : undefined);
+          if (!canceled && songLyricsCacheKey(usePlayList.getState().getPlayItem()) === cacheKey) {
+            setLyrics(upgraded.lyrics);
+            setTranslatedLyrics(upgraded.tLyrics);
           }
         } catch {
           // 后台升级失败不影响当前歌词
@@ -362,6 +366,7 @@ const Lyrics = ({
             setFontSize(typeof cached.fontSize === "number" ? cached.fontSize : DEFAULT_FONT_SIZE);
           }
           const result = await resolveLocalLyrics({
+            localOnly,
             id: playItem.id,
             audioPath: fileUrlToPath(playItem.audioUrl),
             title: playItem.title,
@@ -486,11 +491,11 @@ const Lyrics = ({
     };
 
     // 与缓存读取/平台搜歌并行预热翻译令牌，避免搜到歌词后再串行等一轮令牌请求
-    warmupTranslationToken();
+    if (!localOnly) warmupTranslationToken();
     void fetchLyrics();
 
     return cancel;
-  }, [parseLrc, playId, lyricsKey, reloadToken, externalLyricBindingKey, kugouKrcLyrics]);
+  }, [parseLrc, playId, lyricsKey, reloadToken, externalLyricBindingKey, kugouKrcLyrics, localOnly]);
 
   /**
    * 回到前台时检查当前这首歌的歌词抓取账本：
@@ -776,19 +781,39 @@ const Lyrics = ({
     }
   }, [activeIndex]);
 
-  const handleLyricsAdopted = useCallback(
+  const applyLyrics = useCallback(
     (nextLyrics?: string, nextTLyrics?: string) => {
       // 手动采用不会改变 playId，显式作废仍在等待的自动请求（包含空结果和失败）。
       cancelLyricsLoad.current?.();
       setIsLoading(false);
-      onCloseSearch();
-      if (nextLyrics) {
-        setLyrics(parseLrc(nextLyrics));
-        setTranslatedLyrics(nextTLyrics ? parseLrc(nextTLyrics) : []);
-        if (!nextTLyrics) setTranslationRetryToken(token => token + 1);
-      }
+      setLyrics(parseLrc(nextLyrics));
+      setTranslatedLyrics(parseLrc(nextTLyrics));
+      if (nextLyrics && !nextTLyrics) setTranslationRetryToken(token => token + 1);
     },
-    [onCloseSearch, parseLrc],
+    [parseLrc],
+  );
+
+  const handleLyricsAdopted = useCallback(
+    (text?: string, translation?: string) => {
+      applyLyrics(text, translation);
+      onCloseSearch();
+    },
+    [applyLyrics, onCloseSearch],
+  );
+
+  useEffect(
+    () =>
+      useVideoTask.subscribe((next, prev) => {
+        const change = next.change;
+        if (
+          !change ||
+          change === prev.change ||
+          change.key !== songLyricsCacheKey(usePlayList.getState().getPlayItem())
+        )
+          return;
+        applyLyrics(change.lyrics, change.tLyrics);
+      }),
+    [applyLyrics],
   );
 
   useEffect(() => {
@@ -972,6 +997,13 @@ const Lyrics = ({
   return (
     <>
       <div className="group/lyrics relative flex h-full w-full items-center justify-center overflow-hidden">
+        {!isSearchOpen && (
+          <QuickVideoButton
+            item={usePlayList.getState().getPlayItem()}
+            overlay
+            visible={showControls || !lyrics.length}
+          />
+        )}
         {showFurigana && isJapanese && furiganaDictStatus === "downloading" && (
           <div className="pointer-events-none absolute top-4 left-1/2 z-50 -translate-x-1/2">
             <div className="bg-background/80 text-foreground/90 flex items-center gap-2 rounded-full border border-white/10 px-4 py-1.5 text-xs shadow-lg backdrop-blur-xl">

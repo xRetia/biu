@@ -65,6 +65,7 @@ const FullScreenPlayer = () => {
   );
   const playItem = list.find(item => item.id === playId);
   const isLocal = playItem?.source === "local";
+  const lyricsVisible = showLyrics && (!isLocal || !!window.electron?.videoLyrics?.match);
 
   const [windowWidth, setWindowWidth] = useState(typeof window !== "undefined" ? window.innerWidth : 1000);
   const [windowHeight, setWindowHeight] = useState(typeof window !== "undefined" ? window.innerHeight : 800);
@@ -410,16 +411,17 @@ const FullScreenPlayer = () => {
                   </div>
                 )}
 
-                {!isLocal && showLyrics && (
+                {lyricsVisible && (
                   <div
                     className={clsx(
                       "h-full w-full overflow-hidden py-24 pr-[130px] pl-12",
-                      !showCover ? "flex items-center justify-center" : "",
+                      !showCover || isLocal ? "flex items-center justify-center" : "",
                     )}
                   >
                     <Lyrics
                       color={lyricsColor}
-                      centered={!showCover}
+                      centered={!showCover || isLocal}
+                      localOnly={isLocal}
                       showControls={isUiVisible}
                       onOpenComments={playItem.type === "mv" ? openComments : undefined}
                       onSearchOpenChange={setIsLyricsSearchOpen}
@@ -429,8 +431,8 @@ const FullScreenPlayer = () => {
                 )}
               </div>
 
-              {/* 歌词未显示或本地曲目时：常驻工具组（评论 + 音量）仍显示 */}
-              {isUiVisible && (!showLyrics || isLocal) && (
+              {/* 歌词未显示时仍保留评论和音量控制。 */}
+              {isUiVisible && !lyricsVisible && (
                 <div className="pointer-events-none absolute inset-0 z-20 flex items-end justify-end px-12 py-24">
                   <div className="pointer-events-auto mr-[2px] mb-[75px]">
                     <UtilityControls onOpenComments={playItem.type === "mv" ? openComments : undefined} />

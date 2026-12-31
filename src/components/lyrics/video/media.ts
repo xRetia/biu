@@ -1,0 +1,147 @@
+import { segmentLyrics } from "./segments";
+
+export type SubtitleRegion = VideoLyricRegion;
+export type Contrast = VideoLyricOptions["contrast"];
+export type VideoSource = VideoLyricSource;
+export type Recognition = Pick<VideoLyricOptions, "enhanced" | "simplify" | "autoRegion">;
+export const defaultRegion: SubtitleRegion = { x: 4, y: 68, width: 92, height: 30 };
+
+export function findVideoDownload(tasks: MediaDownloadTask[], bvid?: string, cid?: string) {
+  if (!bvid || !cid) return;
+  return tasks.find(
+    t =>
+      t.outputFileType === "video" &&
+      t.status === "completed" &&
+      t.bvid === bvid &&
+      String(t.cid) === String(cid) &&
+      t.savePath &&
+      /^(?:[a-z]:[\\/]|\/(?!\/)).+\.(mp4|mkv|webm|mov|m4v)$/i.test(t.savePath),
+  );
+}
+
+function api() {
+  const bridge = window.electron?.videoLyrics;
+  if (!bridge) throw new Error("当前系统暂不支持从画面提取歌词，请使用视频字幕或导入文件");
+  return bridge;
+}
+
+export function releaseVideo(source: VideoSource) {
+  return window.electron?.videoLyrics?.release(source.id).catch(() => {});
+}
+
+export async function matchVideo(target: VideoLyricTarget, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const source = await api().match(target);
+  if (signal.aborted) await releaseVideo(source);
+  signal.throwIfAborted();
+  return source;
+}
+
+export async function openVideo(signal: AbortSignal, task?: MediaDownloadTask) {
+  signal.throwIfAborted();
+  if (task && !findVideoDownload([task], task.bvid, String(task.cid ?? ""))) throw new Error("请重新选择视频");
+  const selected = await api().open(task ? { id: task.id, bvid: task.bvid!, cid: String(task.cid) } : undefined);
+  // 文件选择器打开时可能发生切歌或关闭弹窗。
+  if (signal.aborted && selected) releaseVideo(selected);
+  signal.throwIfAborted();
+  return selected;
+}
+
+let nextJob = 0;
+async function withJob<T>(
+  source: VideoSource,
+  signal: AbortSignal,
+  work: (bridge: VideoLyricAPI, jobId: number) => Promise<T>,
+) {
+  signal.throwIfAborted();
+  const bridge = api();
+  const jobId = ++nextJob;
+  const cancel = () => void bridge.cancel(source.id, jobId).catch(() => {});
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const result = await work(bridge, jobId);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
+export function installModel(
+  source: VideoSource,
+  offline: boolean,
+  signal: AbortSignal,
+  notify: (value: number) => void,
+  automatic = false,
+) {
+  return withJob(source, signal, (bridge, jobId) => {
+    const progress = (percent: number) => {
+      if (!signal.aborted) notify(percent);
+    };
+    return automatic
+      ? bridge.install(source.id, jobId, false, progress, true)
+      : bridge.install(source.id, jobId, offline, progress);
+  });
+}
+
+function analyze(
+  source: VideoSource,
+  region: SubtitleRegion,
+  contrast: Contrast,
+  signal: AbortSignal,
+  notify: (v: VideoLyricProgress) => void,
+  atMs?: number,
+  recognition: Recognition = {},
+) {
+  return withJob(source, signal, (bridge, jobId) =>
+    bridge.extract({ ...recognition, sourceId: source.id, jobId, region, contrast, atMs }, update => {
+      if (!signal.aborted) notify(update);
+    }),
+  );
+}
+
+export async function previewRegion(
+  source: VideoSource,
+  region: SubtitleRegion,
+  contrast: Contrast,
+  signal: AbortSignal,
+  atMs: number,
+  recognition?: Recognition,
+) {
+  const result = await analyze(source, region, contrast, signal, () => {}, Math.max(0, Math.floor(atMs)), recognition);
+  return result.frames[0]?.lines ?? [];
+}
+
+export async function extractVideoLyrics(
+  source: VideoSource,
+  region: SubtitleRegion,
+  contrast: Contrast,
+  signal: AbortSignal,
+  progress: (label: string, fraction: number) => void,
+  duration: number,
+  recognition?: Recognition,
+) {
+  if (duration > 1800000) throw new Error("请选择 30 分钟以内的歌曲视频");
+  const {
+    frames,
+    cues,
+    bands,
+    selectedRegion,
+    duration: actual,
+  } = await analyze(
+    source,
+    region,
+    contrast,
+    signal,
+    ({ audio, time }) => {
+      const n = duration > 0 ? Math.max(0, Math.min(1, time / duration)) : 0;
+      progress(audio ? "分析发声和停顿" : "识别画面字幕", audio ? 0.85 + 0.15 * n : 0.85 * n);
+    },
+    undefined,
+    recognition,
+  );
+  if (!frames.some(f => f.lines.length)) throw new Error("未识别到文字，请调整字幕框或文字颜色后重试");
+  const verses = segmentLyrics(frames, cues, actual, bands);
+  if (!verses.length) throw new Error("没有连续出现的字幕，请缩小识别区域或更换文字颜色");
+  return { verses, hasVoice: cues.length > 0, duration: actual, selectedRegion };
+}
