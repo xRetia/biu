@@ -326,7 +326,7 @@ const DesktopLyrics = () => {
     const lines = lyricsRef.current;
     const currentMs = estimateLyricsMs(now);
 
-    let index = -1;
+    let index = lines.length ? 0 : -1;
     for (let i = lines.length - 1; i >= 0; i -= 1) {
       if (currentMs >= lines[i].time) {
         index = i;

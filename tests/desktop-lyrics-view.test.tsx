@@ -181,6 +181,12 @@ test("桌面歌词有逐字时间时按字推进上色比例，而不是整行�
   expect(fill.style.getPropertyValue("--lyric-active-frac")).toBe("0.6250");
 });
 
+test("前奏未进第一句时桌面歌词与主歌词一样停在第一句", async () => {
+  await mountAndPushState({ lyrics: "[00:05.000]第一句\n[00:10.000]第二句" }, undefined, { currentTime: 1 });
+
+  expect(container.querySelector(".desktop-lyrics-text--fill")?.textContent).toBe("第一句");
+});
+
 test("双行模式当前句在上、下一句在下，和主歌词顺序一致", async () => {
   await mountAndPushState(
     { lyrics: "[00:01.000]第一句\n[00:05.000]第二句\n[00:09.000]第三句" },
