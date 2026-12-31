@@ -37,7 +37,6 @@ describe("getExternalSourceLabel", () => {
   test("各平台展示名", () => {
     expect(getExternalSourceLabel("netease")).toBe("网易云音乐");
     expect(getExternalSourceLabel("qqmusic")).toBe("QQ 音乐");
-    expect(getExternalSourceLabel("kugou")).toBe("酷狗");
     expect(getExternalSourceLabel("kuwo")).toBe("酷我音乐");
     expect(getExternalSourceLabel("qishui")).toBe("汽水音乐");
     expect(getExternalSourceLabel("migu")).toBe("咪咕音乐");

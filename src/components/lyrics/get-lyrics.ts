@@ -1763,21 +1763,6 @@ async function resolveExactBoundLyrics(binding: ExternalPlaylistLyricBinding): P
       return { lyrics, tLyrics: decodeLyricEntities(res?.trans?.trim() || "") };
     }
 
-    if (binding.source === "kugou") {
-      const res = await window.electron.getKugouLyrics({
-        duration: binding.duration,
-        hash: binding.sourceId,
-        keyword: binding.title,
-        ...(kugouKrcEnabled ? { allowKrc: true } : {}),
-      });
-      if (kugouKrcEnabled) {
-        const worded = kugouWordLyrics(res);
-        if (worded) return worded;
-      }
-      const lyrics = res?.lyric?.trim() || "";
-      return lyrics ? { lyrics, tLyrics: "" } : null;
-    }
-
     return null;
   } catch (error) {
     console.warn("[lyrics] 获取外部歌单绑定歌词失败：", binding.title, error);

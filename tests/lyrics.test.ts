@@ -2319,7 +2319,7 @@ describe("外部歌单歌词绑定", () => {
     electronMock.searchKugouSongs.mockResolvedValue({ data: { lists: [] } });
 
     const result = await getExternalPlaylistBoundLyrics({
-      binding: { source: "kugou", sourceId: "HASH1", title: "Hello bili", artist: "歌手", duration: 200 },
+      binding: { source: "kuwo", sourceId: "HASH1", title: "Hello bili", artist: "歌手", duration: 200 },
       params: { cid: 9 },
       keyword: "Hello bili",
       bvid: "BV9",

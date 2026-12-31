@@ -25,8 +25,8 @@ interface ExternalPlaylistItem {
 
 /** 外部歌单歌曲绑定到 B 站稿件后的原平台歌词信息（bvid → binding） */
 interface ExternalPlaylistLyricBinding {
-  /** 原平台（"kugou" 为已下线的导入来源，历史缓存仍可能带该值） */
-  source: ExternalPlaylistPlatform | "kugou" | "manual";
+  /** 原平台 */
+  source: ExternalPlaylistPlatform | "manual";
   /** 原平台歌曲 ID（manual / 部分接口可能没有） */
   sourceId?: string;
   title: string;

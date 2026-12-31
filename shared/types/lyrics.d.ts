@@ -236,7 +236,7 @@ interface MusicLyrics {
   offset?: number;
   lyrics?: string;
   tLyrics?: string;
-  /** 实际歌词来源；user 表示手动采用，不被自动结果覆盖；kugou 为已下线的导入来源，历史缓存仍可能带该值 */
+  /** 实际歌词来源；user 表示手动采用，不被自动结果覆盖 */
   externalSource?: ExternalPlaylistPlatform | "kugou" | "manual" | "bilibili" | "user";
   /** 取得该自动结果时的外部歌曲绑定身份 */
   externalBindingKey?: string;
