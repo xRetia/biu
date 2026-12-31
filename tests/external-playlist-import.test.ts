@@ -116,15 +116,15 @@ describe("外部歌单导入任务", () => {
     expect(useExternalPlaylistImportStore.getState().bindings.BVSAME.sourceId).toBe("QQMID9");
 
     // 换平台且新平台无 ID 时不沿用网易云/QQ 旧平台的 ID
-    store.setBindingsFromMatches([result({ ...a, sourceId: undefined }, { bvid: "BVSAME" })], "kuwo");
+    store.setBindingsFromMatches([result({ ...a, sourceId: undefined }, { bvid: "BVSAME" })], "kugou");
     expect(useExternalPlaylistImportStore.getState().bindings.BVSAME).toMatchObject({
-      source: "kuwo",
+      source: "kugou",
       sourceId: undefined,
     });
 
     // manual 不覆盖已有平台绑定
     store.setBindingsFromMatches([result({ ...a, sourceId: undefined }, { bvid: "BVSAME" })], "manual");
-    expect(useExternalPlaylistImportStore.getState().bindings.BVSAME.source).toBe("kuwo");
+    expect(useExternalPlaylistImportStore.getState().bindings.BVSAME.source).toBe("kugou");
   });
 
   test("finishTask 将未处理的 pending 记录标记为搜索失败而非永久待搜索", () => {

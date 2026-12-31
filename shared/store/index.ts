@@ -6,4 +6,5 @@ export enum StoreNameMap {
   LyricsCache = "lyrics-cache",
   BBPAccount = "bbp-account",
   DesktopLyrics = "desktop-lyrics",
+  KugouAccount = "kugou-account",
 }
