@@ -123,7 +123,7 @@ function getPlaylistOutVersion(): Promise<string> {
 }
 
 /** PlaylistOut 第三方客户端归因头（见 PlaylistOut API 文档 §3.1） */
-async function buildPlaylistOutHeaders(auth?: PlaylistOutKugouAuth): Promise<Record<string, string>> {
+async function buildPlaylistOutHeaders(): Promise<Record<string, string>> {
   const platform = detectPlatform();
   const host = platform === "windows" || platform === "macos" ? platform : "linux";
   const version = await getPlaylistOutVersion();
@@ -136,16 +136,12 @@ async function buildPlaylistOutHeaders(auth?: PlaylistOutKugouAuth): Promise<Rec
     "X-PlaylistOut-Device-Class": "desktop",
     "X-PlaylistOut-Host": host,
   };
-  if (auth?.token && auth.userid) {
-    headers.Authorization = `Bearer ${auth.token}`;
-    headers["X-Kugou-Userid"] = auth.userid;
-  }
   return headers;
 }
 
-async function requestPlaylistOutJson<T>(url: string, auth?: PlaylistOutKugouAuth): Promise<T> {
+async function requestPlaylistOutJson<T>(url: string): Promise<T> {
   const response = await httpRequestRaw(url, {
-    headers: await buildPlaylistOutHeaders(auth),
+    headers: await buildPlaylistOutHeaders(),
   });
   try {
     return JSON.parse(response.body) as T;
@@ -606,19 +602,10 @@ const tauriElectron = {
 
     return lyric ? { lyric } : {};
   },
-  /** 调用 PlaylistOut Public API 解析歌单链接、短链或分享文本（可带酷狗登录凭证解锁完整歌单） */
-  fetchPlaylistOutPlaylist: (input: string, auth?: PlaylistOutKugouAuth) =>
+  /** 调用 PlaylistOut Public API 解析歌单链接、短链或分享文本（可带登录凭证解锁完整歌单） */
+  fetchPlaylistOutPlaylist: (input: string) =>
     requestPlaylistOutJson<PlaylistOutResolveResponse>(
       `${PLAYLIST_OUT_API_BASE}/resolve${buildQuery({ q: input, type: "playlist" })}`,
-      auth,
-    ),
-  /** 获取酷狗扫码登录二维码（酷狗登录接口位于 /api/kugou/ 下，不在 /api/v1 下） */
-  fetchKugouLoginQr: () =>
-    requestPlaylistOutJson<KugouLoginQrResponse>(`${PLAYLIST_OUT_API_ORIGIN}/api/kugou/login/qr`),
-  /** 查询酷狗扫码登录状态 */
-  checkKugouLoginQr: (qrcode: string) =>
-    requestPlaylistOutJson<KugouLoginCheckResponse>(
-      `${PLAYLIST_OUT_API_ORIGIN}/api/kugou/login/check${buildQuery({ qrcode })}`,
     ),
   translateLyrics: (texts: string[]) => translateTextsToZh(texts),
   addFurigana: (text: string) => invoke<string>("add_furigana", { text }).catch(() => escapeHtml(text)),

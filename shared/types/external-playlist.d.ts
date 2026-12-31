@@ -2,7 +2,6 @@
 type ExternalPlaylistPlatform =
   | "netease"
   | "qqmusic"
-  | "kugou"
   | "kuwo"
   | "qishui"
   | "migu"
@@ -26,8 +25,8 @@ interface ExternalPlaylistItem {
 
 /** 外部歌单歌曲绑定到 B 站稿件后的原平台歌词信息（bvid → binding） */
 interface ExternalPlaylistLyricBinding {
-  /** 原平台 */
-  source: ExternalPlaylistPlatform | "manual";
+  /** 原平台（"kugou" 为已下线的导入来源，历史缓存仍可能带该值） */
+  source: ExternalPlaylistPlatform | "kugou" | "manual";
   /** 原平台歌曲 ID（manual / 部分接口可能没有） */
   sourceId?: string;
   title: string;
@@ -53,8 +52,6 @@ interface ExternalPlaylist {
   itemCount: number;
   /** 平台返回的歌单原始曲目总数（部分曲目下架/接口限制时可能与实际拉到的不同） */
   totalCount?: number;
-  /** 来源页面只提供部分曲目预览（如酷狗未登录仅前 10 首），并非曲目下架 */
-  previewOnly?: boolean;
   /** 导入提示：说明被屏蔽曲目、重复去重等情况（数量对不上原因） */
   notice?: string;
   /** 曲目列表 */
@@ -102,48 +99,6 @@ interface PlaylistOutResolveResponse {
     platform?: string;
     result?: PlaylistOutPlaylistResult;
   };
-  error?: {
-    code?: string;
-    message?: string;
-  };
-}
-
-/** 酷狗扫码登录凭证（请求 PlaylistOut 时通过 Authorization / X-Kugou-Userid 发送） */
-interface PlaylistOutKugouAuth {
-  token: string;
-  userid: string;
-}
-
-/** 酷狗扫码登录会话 */
-interface KugouLoginQrSession {
-  qrcode: string;
-  qrcodeImg?: string;
-  loginUrl?: string;
-  expiresAt?: number;
-}
-
-/** 酷狗扫码登录状态 */
-interface KugouLoginQrStatus {
-  status: "waiting" | "scanned" | "success" | "expired" | "failed";
-  token?: string;
-  userid?: string;
-  message?: string;
-}
-
-/** PlaylistOut /api/kugou/login/qr 响应 */
-interface KugouLoginQrResponse {
-  success?: boolean;
-  data?: KugouLoginQrSession;
-  error?: {
-    code?: string;
-    message?: string;
-  };
-}
-
-/** PlaylistOut /api/kugou/login/check 响应 */
-interface KugouLoginCheckResponse {
-  success?: boolean;
-  data?: KugouLoginQrStatus;
   error?: {
     code?: string;
     message?: string;

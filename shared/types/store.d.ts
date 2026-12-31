@@ -17,10 +17,6 @@ declare global {
         face: string | null;
       };
     };
-    [StoreNameMap.KugouAccount]: {
-      token?: string;
-      userid?: string;
-    };
   };
 }
 

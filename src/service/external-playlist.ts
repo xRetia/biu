@@ -5,7 +5,6 @@ import log from "@/common/utils/log";
 const PLAYLIST_OUT_PLATFORMS = new Set<ExternalPlaylistPlatform>([
   "netease",
   "qqmusic",
-  "kugou",
   "kuwo",
   "qishui",
   "migu",
@@ -14,16 +13,11 @@ const PLAYLIST_OUT_PLATFORMS = new Set<ExternalPlaylistPlatform>([
   "ytmusic",
 ]);
 
-function getPlaylistOutErrorMessage(
-  error?: { code?: string; message?: string },
-  scope: "playlist" | "kugouLogin" = "playlist",
-): string {
+function getPlaylistOutErrorMessage(error?: { code?: string; message?: string }): string {
   switch (error?.code) {
     case "UNSUPPORTED_URL":
     case "INVALID_INPUT":
-      return scope === "kugouLogin"
-        ? "酷狗登录请求无效，请刷新二维码后重试"
-        : "无法识别该歌单链接，请检查链接或使用手动输入";
+      return "无法识别该歌单链接，请检查链接或使用手动输入";
     case "UNSUPPORTED_PLATFORM":
       return "暂不支持该平台的歌单";
     case "PLAYLIST_NOT_FOUND":
@@ -33,7 +27,7 @@ function getPlaylistOutErrorMessage(
     case "RATE_LIMITED":
       return "请求过于频繁，请稍后再试";
     case "FORBIDDEN":
-      return "访问被拒绝或登录已失效，请重新登录酷狗或稍后重试";
+      return "访问被拒绝或歌单未公开，请稍后重试";
     case "INCOMPLETE_PLAYLIST":
       return "歌单获取不完整，请稍后重试";
     case "UPSTREAM_ERROR":
@@ -90,25 +84,19 @@ function mapPlaylistOutPlaylist(res: PlaylistOutResolveResponse): ExternalPlayli
     coverUrl: result.coverUrl?.trim() || undefined,
     itemCount: items.length,
     totalCount,
-    previewOnly: retrieval?.mode === "preview",
     notice,
     items,
   };
 }
 
 /** 调用 PlaylistOut Public API 解析歌单链接、短链、分享文本或歌单 ID */
-export async function fetchExternalPlaylistFromLink(
-  input: string,
-  auth?: PlaylistOutKugouAuth,
-): Promise<ExternalPlaylist> {
+export async function fetchExternalPlaylistFromLink(input: string): Promise<ExternalPlaylist> {
   const query = input.trim();
   if (!query) throw new Error("请输入歌单链接");
 
   let res: PlaylistOutResolveResponse;
   try {
-    res = auth
-      ? await window.electron.fetchPlaylistOutPlaylist(query, auth)
-      : await window.electron.fetchPlaylistOutPlaylist(query);
+    res = await window.electron.fetchPlaylistOutPlaylist(query);
   } catch (error) {
     log.warn("[external-playlist] PlaylistOut 请求失败", error);
     throw new Error("PlaylistOut 解析服务请求失败，请检查网络后重试");
@@ -121,42 +109,4 @@ export async function fetchExternalPlaylistFromLink(
     throw new Error(getPlaylistOutErrorMessage(res?.error));
   }
   return mapPlaylistOutPlaylist(res);
-}
-
-/** 获取酷狗扫码登录二维码 */
-export async function fetchKugouLoginQr(): Promise<KugouLoginQrSession> {
-  let res: KugouLoginQrResponse;
-  try {
-    res = await window.electron.fetchKugouLoginQr();
-  } catch (error) {
-    log.warn("[external-playlist] 获取酷狗登录二维码失败", error);
-    throw new Error("获取酷狗登录二维码失败，请检查网络后重试");
-  }
-
-  if (!res?.success || !res.data?.qrcode) {
-    log.warn(
-      `[external-playlist] 酷狗登录二维码返回异常：${res?.error?.code ?? "UNKNOWN"} ${res?.error?.message ?? ""}`.trim(),
-    );
-    throw new Error(getPlaylistOutErrorMessage(res?.error, "kugouLogin"));
-  }
-  return res.data;
-}
-
-/** 查询酷狗扫码登录状态 */
-export async function checkKugouLoginQr(qrcode: string): Promise<KugouLoginQrStatus> {
-  let res: KugouLoginCheckResponse;
-  try {
-    res = await window.electron.checkKugouLoginQr(qrcode);
-  } catch (error) {
-    log.warn("[external-playlist] 查询酷狗扫码状态失败", error);
-    throw new Error("查询酷狗登录状态失败，请稍后重试");
-  }
-
-  if (!res?.success || !res.data?.status) {
-    log.warn(
-      `[external-playlist] 酷狗扫码状态返回异常：${res?.error?.code ?? "UNKNOWN"} ${res?.error?.message ?? ""}`.trim(),
-    );
-    throw new Error(getPlaylistOutErrorMessage(res?.error, "kugouLogin"));
-  }
-  return res.data;
 }

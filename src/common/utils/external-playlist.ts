@@ -1,7 +1,7 @@
 /** 外部歌单来源展示与手动输入解析 */
 
-/** 来源平台展示名 */
-export function getExternalSourceLabel(source: ExternalPlaylist["source"]): string {
+/** 来源平台展示名（"kugou" 为已下线导入来源，历史任务仍需展示） */
+export function getExternalSourceLabel(source: ExternalPlaylist["source"] | "kugou"): string {
   switch (source) {
     case "netease":
       return "网易云音乐";
