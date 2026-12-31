@@ -14,6 +14,7 @@ import type { VideoVerse } from "./segments";
 
 import { serializeLrcToText } from "../get-lyrics";
 import { songLyricsCacheKey } from "../local-lyrics";
+import { calibrateLyrics } from "./calibrate";
 import { validVerses } from "./editor";
 import { defaultRegion, extractVideoLyrics, installModel, matchVideo, releaseVideo } from "./media";
 
@@ -30,6 +31,7 @@ interface Applied {
   key: string;
   bvid?: string;
   text: string;
+  translated?: string;
   verses: VideoVerse[];
   previous?: MusicLyrics;
   selectedRegion?: VideoLyricAnalysis["selectedRegion"];
@@ -137,17 +139,20 @@ export async function extractCurrentLyrics(item: PlayData) {
     signal.throwIfAborted();
     const result = await recognize(target, duration, signal, progress);
     signal.throwIfAborted();
-    const { verses, selectedRegion } = result;
-    if (!validVerses(verses, result.duration) || (verses.length === 1 && result.duration > 30000)) {
+    const { selectedRegion } = result;
+    if (!validVerses(result.verses, result.duration) || (result.verses.length === 1 && result.duration > 30000)) {
       throw new Error("未识别到可靠的连续歌词，请在「从视频提取歌词」中手动框选");
     }
     // 同名本地视频可能是另一个剪辑；在线分 P 已按 BV 和 cid 精确匹配。
     if (target.kind === "local" && Math.abs(result.duration - result.expected) > 3000)
       throw new Error("同名视频和歌曲时长不符，请手动选择对应版本");
-    const text = serializeLrcToText(verses);
+    const aligned = result.hasVoice ? calibrateLyrics(before, result.verses, result.duration) : undefined;
+    const verses = aligned?.verses ?? result.verses;
+    const text = aligned?.text ?? serializeLrcToText(verses);
+    const translated = aligned?.translated;
     let previous: MusicLyrics | undefined;
     progress("保存歌词", 0.99);
-    const saved = await saveSelectedLyrics(key, bvid, text, undefined, old => {
+    const saved = await saveSelectedLyrics(key, bvid, text, translated, old => {
       if (signal.aborted) return false;
       if (old?.externalSource === "user" && (before?.externalSource !== "user" || old.lyrics !== before.lyrics))
         return false;
@@ -163,16 +168,18 @@ export async function extractCurrentLyrics(item: PlayData) {
     const last = useVideoTask.getState().last;
     if (last?.key === key && previous?.lyrics === text && last.text === text) previous = last.previous;
     useVideoTask.setState({
-      last: { key, bvid, text, verses, previous, selectedRegion },
-      change: { key, lyrics: text },
+      last: { key, bvid, text, translated, verses, previous, selectedRegion },
+      change: { key, lyrics: text, tLyrics: translated },
     });
     addToast({
       title: "已为「" + name + "」应用 " + verses.length + " 句歌词",
-      description: !result.hasVoice
-        ? "缺少可靠音轨，已按字幕出现时间分行"
-        : !result.enhanced
-          ? "已使用 Windows 系统识别"
-          : undefined,
+      description: aligned?.delta
+        ? "原歌词与画面吻合，时间已整体" + (aligned.delta > 0 ? "延后" : "提前") + Math.abs(aligned.delta) + " 毫秒"
+        : !result.hasVoice
+          ? "缺少可靠音轨，已按字幕出现时间分行"
+          : !result.enhanced
+            ? "已使用 Windows 系统识别"
+            : undefined,
       color: "success",
     });
   } catch (error) {

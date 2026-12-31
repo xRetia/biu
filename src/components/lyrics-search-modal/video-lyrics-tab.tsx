@@ -67,6 +67,7 @@ export default function VideoLyricsTab({
   const [error, setError] = useState("");
   const [progress, setProgress] = useState<{ label: string; fraction: number; selecting?: boolean }>();
   const [verses, setVerses] = useState<VideoVerse[]>([]);
+  const [reviewOriginal, setReviewOriginal] = useState(false);
   const [saving, setSaving] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const job = useRef<AbortController | null>(null);
@@ -154,6 +155,7 @@ export default function VideoLyricsTab({
         return;
       }
       changeSource(next);
+      setReviewOriginal(true);
       setVerses(last.verses);
       if (last.selectedRegion) {
         setRegion(last.selectedRegion.region);
@@ -163,6 +165,7 @@ export default function VideoLyricsTab({
     });
   }
   function changeSource(next: VideoSource) {
+    setReviewOriginal(false);
     video.current?.pause();
     setPlaying(false);
     setPreviewFailed(false);
@@ -258,7 +261,15 @@ export default function VideoLyricsTab({
   const valid = validVerses(verses, duration);
   async function save(exportFile: boolean) {
     if (!valid || saving) return;
-    const text = serializeLrcToText(verses.map(line => ({ time: line.time, text: cleanCaption(line.text) })));
+    const unchanged =
+      reviewOriginal &&
+      canReview &&
+      last &&
+      verses.length === last.verses.length &&
+      verses.every((line, i) => line.time === last.verses[i].time && line.text === last.verses[i].text);
+    const text = unchanged
+      ? last.text
+      : serializeLrcToText(verses.map(line => ({ time: line.time, text: cleanCaption(line.text) })));
     setSaving(true);
     try {
       if (exportFile) {
@@ -266,7 +277,9 @@ export default function VideoLyricsTab({
         const path = await window.electron.saveTextFile?.(filename, text);
         if (path) addToast({ title: "LRC 已导出", color: "success" });
       } else if (onAdoptLyrics) {
-        if (await onAdoptLyrics(text)) addToast({ title: "已采用视频歌词", color: "success" });
+        const saved =
+          unchanged && last.translated ? await onAdoptLyrics(text, last.translated) : await onAdoptLyrics(text);
+        if (saved) addToast({ title: "已采用视频歌词", color: "success" });
       }
     } catch {
       setError("保存失败，请检查目标文件和权限");
@@ -572,6 +585,7 @@ export default function VideoLyricsTab({
             variant="light"
             isDisabled={saving}
             onPress={() => {
+              setReviewOriginal(false);
               setVerses([]);
               setNotice("");
               setError("");

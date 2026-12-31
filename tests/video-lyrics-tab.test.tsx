@@ -7,6 +7,7 @@ import type { VideoVerse } from "@/components/lyrics/video/segments";
 import type { PlayData } from "@/store/play-list";
 
 import VideoLyricsTab from "@/components/lyrics-search-modal/video-lyrics-tab";
+import { useVideoTask } from "@/components/lyrics/video/one-click";
 
 const mocks = vi.hoisted(() => ({
   extract: vi.fn(),
@@ -74,7 +75,38 @@ beforeEach(async () => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  useVideoTask.setState({}, true);
   vi.unstubAllGlobals();
+});
+
+test("复听并确认时保留已校准的逐字歌词和译文，改动时间后不复用原标签", async () => {
+  const text = "[00:01.310]<00:01.310>今天有雨<00:02.200>\n[00:02.900]带把伞";
+  const translated = "[00:01.310]Rain today";
+  vi.stubGlobal("electron", {
+    ...window.electron,
+    videoLyrics: {
+      ...window.electron.videoLyrics,
+      match: async () => ({ id: "reopen", name: "fixture.mp4", url: "blob:reopen" }),
+    },
+  });
+  await act(async () => {
+    useVideoTask.setState({ last: { key: "BVfixture-11", text, translated, verses: extracted.verses } });
+  });
+  await render({ ...song, cid: "11" });
+  await click("校对上次提取");
+  const video = div.querySelector("video")!;
+  Object.defineProperties(video, { videoWidth: { value: 1280 }, duration: { value: 6 } });
+  await act(async () => {
+    video.dispatchEvent(new Event("loadedmetadata"));
+  });
+  await click("导出 LRC");
+  expect(mocks.export).toHaveBeenCalledWith("本地测试.lrc", text);
+  await click("采用歌词");
+  expect(mocks.adopt).toHaveBeenLastCalledWith(text, translated);
+  await click("+50 ms");
+  await click("采用歌词");
+  expect(mocks.adopt).toHaveBeenLastCalledWith("[00:01.360]今天有雨\n[00:02.900]带把伞");
+  expect(mocks.extract).not.toHaveBeenCalled();
 });
 
 test("导出不覆盖原歌词，用户采用才提交有时间戳的完整 LRC", async () => {

@@ -8,6 +8,7 @@ import type { PlayData } from "@/store/play-list";
 import { saveSelectedLyrics, saveWordUpgrade } from "@/common/utils/lyrics-cache";
 import { ensureLyricsTranslation, parseLrcToLines } from "@/components/lyrics/get-lyrics";
 import { resolveLocalLyrics } from "@/components/lyrics/local-lyrics";
+import { calibrateLyrics } from "@/components/lyrics/video/calibrate";
 import {
   cancelVideoTask,
   extractCurrentLyrics,
@@ -62,6 +63,62 @@ const original: MusicLyrics = {
   fontSize: 18,
   externalSource: "user",
 };
+
+const frameLines = ["北门集合", "带好行李", "核对车次", "按序上车", "检查车票", "到站下车"];
+const reference = frameLines.map((text, i) => ({ time: 2000 + i * 3000, text, review: false }));
+const timed = frameLines
+  .map((text, i) => {
+    const stamp = String(1 + i * 3).padStart(2, "0");
+    return "[00:" + stamp + ".000]<00:" + stamp + ".000>" + text + "。<00:" + stamp + ".800>";
+  })
+  .join("\n");
+
+test("整首延迟固定时保留逐字时间、标点、译文和用户偏移；撤销后恢复原始字符串", async () => {
+  const previous = { ...original, lyrics: timed, tLyrics: "[00:01.000]Meet here\n[00:04.000]Take your bags" };
+  saved[key] = previous;
+  extract.mockResolvedValueOnce({
+    duration: 20000,
+    ocrCalls: 6,
+    frames: reference.map(v => ({ time: v.time, lines: [v.text], samples: 10 })),
+    cues: reference.map(v => ({ time: v.time, end: v.time + 1750, strength: 0.9 })),
+  });
+  await extractCurrentLyrics({ ...song, duration: 20 });
+  expect(parseLrcToLines(saved[key].lyrics)[0]).toMatchObject({
+    time: 2000,
+    text: "北门集合。",
+    words: [{ start: 2000, end: 2800, text: "北门集合。" }],
+  });
+  expect(saved[key].tLyrics).toBe("[00:02.000]Meet here\n[00:05.000]Take your bags");
+  expect(saved[key].offset).toBe(50);
+  expect(useVideoTask.getState().change?.tLyrics).toEqual(saved[key].tLyrics);
+  await undoVideoLyrics(key);
+  expect(saved[key]).toEqual(previous);
+});
+
+test("延迟方向、帧抖动和翻译时间不一致", () => {
+  const shifted = reference.map((line, i) => ({ ...line, time: line.time - 1500 + [0, 30, 100, -20, -10, 0][i] }));
+  const result = calibrateLyrics({ lyrics: timed, tLyrics: "[00:02.000]not matched" }, shifted, 20000);
+  expect(result?.delta).toBe(-500);
+  expect(parseLrcToLines(result?.text)[1].words?.[0].start).toBe(3500);
+  expect(result?.translated).toBeUndefined();
+});
+
+test("改词、漏行、整段重复、渐进漂移和超出时长时都不套用固定偏移", () => {
+  for (const verses of [
+    reference.with(2, { ...reference[2], text: "换个车次" }),
+    reference.slice(1),
+    reference.map((v, i) => ({ ...v, time: v.time + i * 95 })),
+    reference.with(4, { ...reference[4], time: reference[4].time + 850 }),
+  ])
+    expect(calibrateLyrics({ lyrics: timed }, verses, 20000)).toBeUndefined();
+  const repeated = reference.map(v => ({ ...v, text: frameLines[0] }));
+  const same = timed
+    .split("\n")
+    .map((v, i) => v.replace(frameLines[i], frameLines[0]))
+    .join("\n");
+  expect(calibrateLyrics({ lyrics: same }, repeated, 20000)).toBeUndefined();
+  expect(calibrateLyrics({ lyrics: timed }, reference, 17200)).toBeUndefined();
+});
 
 test("提取后撤销完整恢复原版逐字时间、来源、已检查状态和译文", async () => {
   const prior: MusicLyrics = {
