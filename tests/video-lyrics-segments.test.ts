@@ -27,6 +27,27 @@ test("跨屏短语在连续发声中合并，但有独立起音的短句不会�
     [4570, "回家"],
   ]);
 });
+
+test("稳定双语使用同一时间，不把两行拼成一行，缺失的副行不向后错位", () => {
+  const frames = [
+    ...screen(0, 1500, "入口在左侧", "Entrance on the left"),
+    ...screen(1500, 3000, "请排队", "Please line up"),
+    ...screen(3000, 4000, "行李放这里"),
+    ...screen(4000, 5500, "扶好栏杆", "Hold the rail"),
+  ];
+  const rows = segmentLyrics(frames, [], 5500);
+  expect(rows.map(r => [r.time, r.text, r.secondary])).toEqual([
+    [0, "入口在左侧", "Entrance on the left"],
+    [1500, "请排队", "Please line up"],
+    [3000, "行李放这里", undefined],
+    [4000, "扶好栏杆", "Hold the rail"],
+  ]);
+});
+
+test("只有一次不同文字体系同屏时保留原有折行规则", () => {
+  const rows = segmentLyrics(screen(0, 2000, "请到", "Platform 2"), [], 2000);
+  expect(rows).toEqual([{ time: 0, text: "请到Platform 2", review: true }]);
+});
 test("一句内部的弱重音不能把跨屏短语切断", () => {
   const f = [...screen(500, 2000, "门口的"), ...screen(2000, 3600, "长椅")];
   expect(result(f, [voice(620, 1940), voice(2010, 3100, 0.5)])).toEqual([[620, "门口的长椅"]]);

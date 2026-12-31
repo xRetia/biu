@@ -9,6 +9,7 @@ import Fallback from "@/components/error-fallback";
 import FavoritesSelectModal from "@/components/favorites-select-modal";
 import FullScreenPlayer from "@/components/full-screen-player";
 import ImagePreview from "@/components/image-preview";
+import { useListLyrics } from "@/components/lyrics/video/from-list";
 import MarqueeLights from "@/components/marquee-lights";
 import PlayListDrawer from "@/components/music-playlist-drawer";
 import ReleaseNoteModal from "@/components/release-note-modal";
@@ -22,6 +23,17 @@ import { useUser } from "@/store/user";
 
 import Navbar from "./navbar";
 import SideNav from "./side";
+
+const ListLyricsResult = React.lazy(() => import("@/components/lyrics/video/list-result"));
+
+function ListLyricsPreview() {
+  const visible = useListLyrics(s => Boolean(s.request && !s.request.hidden));
+  return visible ? (
+    <React.Suspense fallback={null}>
+      <ListLyricsResult />
+    </React.Suspense>
+  ) : null;
+}
 
 const Layout = () => {
   const updateUser = useUser(state => state.updateUser);
@@ -86,6 +98,7 @@ const Layout = () => {
       <ImagePreview />
       <PlayListDrawer />
       <FullScreenPlayer />
+      <ListLyricsPreview />
       <SyncplayModal isOpen={syncplayModalOpen} onOpenChange={setSyncplayModalOpen} />
     </ErrorBoundary>
   );

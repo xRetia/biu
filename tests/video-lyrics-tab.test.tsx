@@ -90,7 +90,9 @@ test("复听并确认时保留已校准的逐字歌词和译文，改动时间�
     },
   });
   await act(async () => {
-    useVideoTask.setState({ last: { key: "BVfixture-11", text, translated, verses: extracted.verses } });
+    useVideoTask.setState({
+      last: { key: "BVfixture-11", text, translated, verses: extracted.verses, method: "local" },
+    });
   });
   await render({ ...song, cid: "11" });
   await click("校对上次提取");

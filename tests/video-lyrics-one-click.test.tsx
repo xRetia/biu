@@ -18,6 +18,8 @@ import {
   useVideoTask,
 } from "@/components/lyrics/video/one-click";
 import QuickVideoButton from "@/components/lyrics/video/quick-button";
+import { getLyric } from "@/service/ai-lyrics";
+import { getWebPlayerInfo } from "@/service/web-player";
 
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("@heroui/react", () => ({
@@ -32,6 +34,7 @@ vi.mock("@/service/web-player", () => ({ getWebPlayerInfo: vi.fn() }));
 vi.mock("@/service/ai-lyrics", () => ({ getLyric: vi.fn() }));
 
 const match = vi.fn<VideoLyricAPI["match"]>(),
+  picture = vi.fn<VideoLyricAPI["picture"]>(),
   extract = vi.fn<VideoLyricAPI["extract"]>(),
   install = vi.fn<VideoLyricAPI["install"]>(),
   release = vi.fn<VideoLyricAPI["release"]>(),
@@ -176,7 +179,7 @@ beforeEach(() => {
   vi.stubGlobal("electron", {
     getStore,
     setStore,
-    videoLyrics: { match, extract, release, install, cancel, open: picker },
+    videoLyrics: { match, picture, extract, release, install, cancel, open: picker },
   });
   vi.stubGlobal(
     "BroadcastChannel",
@@ -195,6 +198,93 @@ afterEach(() => {
   cancelVideoTask();
   useVideoTask.setState({}, true);
   vi.unstubAllGlobals();
+});
+
+function provideTracks(tracks: unknown[]) {
+  vi.mocked(getWebPlayerInfo).mockResolvedValueOnce({ code: 0, data: { subtitle: { subtitles: tracks } } } as Awaited<
+    ReturnType<typeof getWebPlayerInfo>
+  >);
+}
+
+test("没有本地视频时优先采用上传的同一分 P 字幕，不请求媒体和增强包", async () => {
+  match.mockResolvedValueOnce(null);
+  provideTracks([{ subtitle_url: "//aisubtitle.hdslb.com/manual.json", lan: "zh-CN", type: 0 }]);
+  vi.mocked(getLyric).mockResolvedValueOnce({
+    body: [
+      { from: 0.5, to: 1, content: "开门" },
+      { from: 2.125, to: 3.2, content: "请进" },
+    ],
+  } as Awaited<ReturnType<typeof getLyric>>);
+  const result = await extractCurrentLyrics(song);
+  expect(getWebPlayerInfo).toHaveBeenCalledWith({ bvid: song.bvid, cid: 1 });
+  expect(getLyric).toHaveBeenCalledWith("https://aisubtitle.hdslb.com/manual.json");
+  expect(saved[key].lyrics).toBe("[00:00.500]开门\n[00:02.125]请进");
+  expect(result?.method).toBe("caption");
+  expect(result).toBe(useVideoTask.getState().last);
+  expect(picture).not.toHaveBeenCalled();
+  expect(install).not.toHaveBeenCalled();
+  expect(extract).not.toHaveBeenCalled();
+});
+
+test.each(["absent", "translated", "untrusted", "unavailable"])(
+  "字幕轨 %s 时只提取原视频画面，保存时间对应的双语行",
+  async reason => {
+    match.mockResolvedValueOnce(null);
+    if (reason === "unavailable") vi.mocked(getWebPlayerInfo).mockRejectedValueOnce("offline");
+    else
+      provideTracks(
+        reason === "translated"
+          ? [{ type: 1, ai_type: 1, subtitle_url: "//aisubtitle.hdslb.com/other.json" }]
+          : reason === "untrusted"
+            ? [{ type: 0, subtitle_url: "https://not-hdslb.com/x.json" }]
+            : [],
+      );
+    picture.mockResolvedValueOnce(clip);
+    extract.mockResolvedValueOnce({
+      duration: 5000,
+      ocrCalls: 6,
+      cues: [],
+      frames: [
+        { time: 500, lines: ["车站北门", "North gate"], samples: 6 },
+        { time: 2000, lines: ["设有电梯", "Elevator here"], samples: 6 },
+        { time: 3500, lines: ["欢迎乘坐", "Welcome"], samples: 6 },
+      ],
+    });
+    const result = await extractCurrentLyrics(song);
+    expect(result?.method).toBe("visual");
+    expect(getLyric).not.toHaveBeenCalled();
+    expect(picture).toHaveBeenCalledWith(song.bvid, song.cid, expect.any(Number), expect.any(Function));
+    expect(saved[key].lyrics).toBe("[00:00.500]车站北门\n[00:02.000]设有电梯\n[00:03.500]欢迎乘坐");
+    expect(saved[key].tLyrics).toBe("[00:00.500]North gate\n[00:02.000]Elevator here\n[00:03.500]Welcome");
+    expect(release).toHaveBeenCalledWith(clip.id);
+    expect(picker).not.toHaveBeenCalled();
+  },
+);
+
+test("取消临时画面请求会通知原生层并清理迟到的预览，不写入旧歌", async () => {
+  match.mockResolvedValueOnce(null);
+  provideTracks([]);
+  const wait = Promise.withResolvers<VideoLyricSource>();
+  picture.mockReturnValueOnce(wait.promise);
+  const task = extractCurrentLyrics(song);
+  await vi.waitFor(() => expect(picture).toHaveBeenCalledOnce());
+  cancelVideoTask();
+  wait.resolve(clip);
+  await task;
+  expect(cancel).toHaveBeenCalledWith("online", picture.mock.calls[0][2]);
+  expect(release).toHaveBeenCalledWith(clip.id);
+  expect(install).not.toHaveBeenCalled();
+  expect(setStore).not.toHaveBeenCalled();
+});
+
+test("无授权画面时保留现有歌词，不把其他来源匹配结果当视频字幕", async () => {
+  match.mockResolvedValueOnce(null);
+  provideTracks([]);
+  picture.mockRejectedValueOnce("没有可用的画面");
+  expect(await extractCurrentLyrics(song)).toBeUndefined();
+  expect(saved[key]).toEqual(original);
+  expect(setStore).not.toHaveBeenCalled();
+  expect(picker).not.toHaveBeenCalled();
 });
 
 test("只点一次就完成匹配、增强包准备、自动选框、校时、保存和刷新，不调用选择器", async () => {

@@ -93,7 +93,7 @@ fn content_range(headers: &HeaderMap) -> Result<(u64, u64, u64), Error> {
 }
 
 /// 探测和下载共用协议检查。206 中的 Content-Length 仅代表当前分片。
-fn validate(response: &Response<Body>, start: u64, end: u64) -> Result<u64, Error> {
+pub(super) fn validate(response: &Response<Body>, start: u64, end: u64) -> Result<u64, Error> {
     let headers = response.headers();
     if headers
         .get("Content-Encoding")

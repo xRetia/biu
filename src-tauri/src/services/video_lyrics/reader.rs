@@ -79,8 +79,7 @@ fn open(path: &Path) -> Result<(IMFSourceReader, u64), String> {
         }
 
         // 在创建解码器前先检查源尺寸，输出格式改变时还会再次检查。
-        let (width, height) =
-            dimensions(&reader.GetCurrentMediaType(VIDEO).map_err(|_| UNSUPPORTED)?)?;
+        dimensions(&reader.GetCurrentMediaType(VIDEO).map_err(|_| UNSUPPORTED)?)?;
         let media = MFCreateMediaType().map_err(|_| UNSUPPORTED)?;
         media
             .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
@@ -95,9 +94,7 @@ fn open(path: &Path) -> Result<(IMFSourceReader, u64), String> {
                 .and_then(|_| reader.SetCurrentMediaType(VIDEO, None, &media))
                 .is_ok()
             {
-                if u64::from(width) * u64::from(height) >= 1920 * 1080 {
-                    limit_decoder_threads(&reader);
-                }
+                limit_decoder_threads(&reader);
                 return Ok((reader, (duration / TICKS_PER_MS).max(1)));
             }
         }

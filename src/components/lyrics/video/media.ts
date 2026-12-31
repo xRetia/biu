@@ -32,7 +32,7 @@ export function releaseVideo(source: VideoSource) {
 export async function matchVideo(target: VideoLyricTarget, signal: AbortSignal) {
   signal.throwIfAborted();
   const source = await api().match(target);
-  if (signal.aborted) await releaseVideo(source);
+  if (source && signal.aborted) await releaseVideo(source);
   signal.throwIfAborted();
   return source;
 }
@@ -48,6 +48,30 @@ export async function openVideo(signal: AbortSignal, task?: MediaDownloadTask) {
 }
 
 let nextJob = 0;
+
+/** 只传公开的稿件与分 P 标识，后端自行选择允许读取的独立画面轨。 */
+export async function fetchPicture(
+  target: Extract<VideoLyricTarget, { kind: "online" }>,
+  signal: AbortSignal,
+  notify: (percent: number) => void,
+) {
+  signal.throwIfAborted();
+  const bridge = api();
+  const jobId = ++nextJob;
+  const cancel = () => void bridge.cancel("online", jobId).catch(() => {});
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const picture = await bridge.picture(target.bvid, target.cid, jobId, p => {
+      if (!signal.aborted) notify(p);
+    });
+    if (signal.aborted) await releaseVideo(picture);
+    signal.throwIfAborted();
+    return picture;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 async function withJob<T>(
   source: VideoSource,
   signal: AbortSignal,

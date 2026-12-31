@@ -5,6 +5,8 @@ export const videoLyrics: VideoLyricAPI = {
   install: (sourceId, jobId, offline, notify, automatic = false) =>
     invoke("video_lyrics_install", { sourceId, jobId, offline, automatic, updates: new Channel<number>(notify) }),
   match: target => invoke("video_lyrics_match", { target }),
+  picture: (bvid, cid, jobId, notify) =>
+    invoke("video_lyrics_picture", { bvid, cid, jobId, updates: new Channel<number>(notify) }),
   open: download => invoke("video_lyrics_open", { download: download ?? null }),
   extract: (options, notify) =>
     invoke("video_lyrics_extract", {

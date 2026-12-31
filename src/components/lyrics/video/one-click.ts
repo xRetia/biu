@@ -16,7 +16,8 @@ import { serializeLrcToText } from "../get-lyrics";
 import { songLyricsCacheKey } from "../local-lyrics";
 import { calibrateLyrics } from "./calibrate";
 import { validVerses } from "./editor";
-import { defaultRegion, extractVideoLyrics, installModel, matchVideo, releaseVideo } from "./media";
+import { defaultRegion, extractVideoLyrics, installModel, matchVideo, releaseVideo, fetchPicture } from "./media";
+import { readUploadedCaptions } from "./uploaded";
 
 interface Running {
   key: string;
@@ -27,7 +28,8 @@ interface Running {
   committing?: boolean;
 }
 
-interface Applied {
+export interface Applied {
+  method: "local" | "visual" | "caption";
   key: string;
   bvid?: string;
   text: string;
@@ -76,20 +78,40 @@ async function recognize(
   signal: AbortSignal,
   progress: (label: string, fraction: number) => void,
 ) {
-  const source = await matchVideo(target, signal);
+  let source = await matchVideo(target, signal);
+  const method: Applied["method"] = source ? "local" : "visual";
+  if (!source) {
+    if (target.kind !== "online") throw new Error("未找到匹配的本地视频");
+    progress("检查原视频字幕", 0.01);
+    const captions = await readUploadedCaptions(target, duration, signal).catch(() => undefined);
+    signal.throwIfAborted();
+    if (captions)
+      return {
+        ...captions,
+        method: "caption" as const,
+        expected: duration,
+        enhanced: false,
+        hasVoice: false,
+        selectedRegion: undefined,
+      };
+    progress("读取原视频画面", 0.03);
+    source = await fetchPicture(target, signal, value => progress("读取原视频画面", 0.03 + value * 0.0027));
+  }
+  const input = source;
+  const start = method === "visual" ? 0.3 : 0.01;
   try {
     const expected = source.audioDurationMs ?? duration;
     if (target.kind === "local" && (!Number.isFinite(expected) || expected <= 0)) {
       throw new Error("无法确认本地歌曲时长，可在「从视频提取歌词」中手动校对");
     }
     let enhanced = false;
-    progress("准备识别模型", 0.01);
+    progress("准备识别模型", start);
     try {
       enhanced = await installModel(
         source,
         false,
         signal,
-        value => progress("准备识别模型", 0.01 + value * 0.0008),
+        value => progress("准备识别模型", start + value * 0.0008),
         true,
       );
     } catch {
@@ -98,30 +120,31 @@ async function recognize(
     }
     const read = (usePack: boolean) => {
       signal.throwIfAborted();
-      progress(usePack ? "定位字幕区域" : "使用系统 OCR 定位字幕", 0.1);
+      const base = start + 0.09;
+      progress(usePack ? "定位字幕区域" : "使用系统 OCR 定位字幕", base);
       return extractVideoLyrics(
-        source,
+        input,
         defaultRegion,
         "light",
         signal,
-        (label, fraction) => progress(label, 0.1 + fraction * 0.88),
+        (label, fraction) => progress(label, base + fraction * (0.98 - base)),
         expected,
         { enhanced: usePack, simplify: usePack, autoRegion: true },
       );
     };
     try {
-      return { ...(await read(enhanced)), enhanced, expected };
+      return { ...(await read(enhanced)), enhanced, expected, method };
     } catch (error) {
       signal.throwIfAborted();
       if (!enhanced || !/WinML|字幕模型|增强包|未识别到文字|没有连续出现的字幕/.test(detail(error))) throw error;
-      return { ...(await read(false)), enhanced: false, expected };
+      return { ...(await read(false)), enhanced: false, expected, method };
     }
   } finally {
     await releaseVideo(source);
   }
 }
 
-export async function extractCurrentLyrics(item: PlayData) {
+export async function extractCurrentLyrics(item: PlayData): Promise<Applied | undefined> {
   const target = targetFor(item);
   const key = songLyricsCacheKey(item);
   if (!target || !key || useVideoTask.getState().pending) return;
@@ -139,17 +162,24 @@ export async function extractCurrentLyrics(item: PlayData) {
     signal.throwIfAborted();
     const result = await recognize(target, duration, signal, progress);
     signal.throwIfAborted();
-    const { selectedRegion } = result;
+    const { selectedRegion, method } = result;
     if (!validVerses(result.verses, result.duration) || (result.verses.length === 1 && result.duration > 30000)) {
       throw new Error("未识别到可靠的连续歌词，请在「从视频提取歌词」中手动框选");
     }
     // 同名本地视频可能是另一个剪辑；在线分 P 已按 BV 和 cid 精确匹配。
     if (target.kind === "local" && Math.abs(result.duration - result.expected) > 3000)
       throw new Error("同名视频和歌曲时长不符，请手动选择对应版本");
-    const aligned = result.hasVoice ? calibrateLyrics(before, result.verses, result.duration) : undefined;
+    const raw: VideoVerse[] = result.verses;
+    const aligned =
+      (result.hasVoice || method === "caption") && !raw.some(row => row.secondary)
+        ? calibrateLyrics(before, raw, result.duration)
+        : undefined;
     const verses = aligned?.verses ?? result.verses;
     const text = aligned?.text ?? serializeLrcToText(verses);
-    const translated = aligned?.translated;
+    const translated =
+      aligned?.translated ??
+      (serializeLrcToText(raw.flatMap(row => (row.secondary ? [{ time: row.time, text: row.secondary }] : []))) ||
+        undefined);
     let previous: MusicLyrics | undefined;
     progress("保存歌词", 0.99);
     const saved = await saveSelectedLyrics(key, bvid, text, translated, old => {
@@ -167,21 +197,27 @@ export async function extractCurrentLyrics(item: PlayData) {
     }
     const last = useVideoTask.getState().last;
     if (last?.key === key && previous?.lyrics === text && last.text === text) previous = last.previous;
+    const applied: Applied = { key, bvid, text, translated, verses, previous, selectedRegion, method };
     useVideoTask.setState({
-      last: { key, bvid, text, translated, verses, previous, selectedRegion },
+      last: applied,
       change: { key, lyrics: text, tLyrics: translated },
     });
     addToast({
       title: "已为「" + name + "」应用 " + verses.length + " 句歌词",
       description: aligned?.delta
         ? "原歌词与画面吻合，时间已整体" + (aligned.delta > 0 ? "延后" : "提前") + Math.abs(aligned.delta) + " 毫秒"
-        : !result.hasVoice
-          ? "缺少可靠音轨，已按字幕出现时间分行"
-          : !result.enhanced
-            ? "已使用 Windows 系统识别"
-            : undefined,
+        : method === "caption"
+          ? "已使用原视频上传的字幕"
+          : method === "visual"
+            ? "已按原视频画面的时间显示字幕"
+            : !result.hasVoice
+              ? "缺少可靠音轨，已按字幕出现时间分行"
+              : !result.enhanced
+                ? "已使用 Windows 系统识别"
+                : undefined,
       color: "success",
     });
+    return applied;
   } catch (error) {
     if (!signal.aborted) addToast({ title: "未替换原歌词", description: detail(error), color: "warning" });
   } finally {

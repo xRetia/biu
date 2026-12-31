@@ -149,6 +149,9 @@ fn candidates<'a>(
             continue;
         }
         rows.push((y, h));
+        // 小号拉丁字的上下伸部（如 j、p、y）容易超出主要笔画投影。
+        // 若删掉这些字形，行内空隙就会把前后半句误分成不同候选。
+        let allowance = h.div_ceil(3);
         let band: Vec<_> = parts
             .iter()
             .filter(|p| {
@@ -157,8 +160,8 @@ fn candidates<'a>(
                 // 亮背景透过“口”字等空心笔画时，会在描边内留下近乎实心的色块。
                 let solid = w.min(tall) > h / 4 && p.area * 10 > 9 * w * tall;
                 !solid
-                    && p.top + h / 4 >= seed_top
-                    && p.bottom <= seed_bottom + h / 4
+                    && p.top + allowance >= seed_top
+                    && p.bottom <= seed_bottom + allowance
                     && p.area >= (h * h / 220).max(3)
                     && w <= h * 3 / 2
                     && (p.area >= h * h / 90 || (seed_top..seed_bottom).contains(&p.middle()))
@@ -419,6 +422,27 @@ mod tests {
             }
         }
         image
+    }
+
+    #[test]
+    fn a_descender_does_not_split_a_row_or_drop_its_prefix() {
+        let mut image = caption(1, 0, 255);
+        // 4 个字形之间的间隔小于行高。给第 2 个字形加一段低于基线的笔画。
+        for y in 34..41 {
+            image[(112, y)][0] = 0;
+            image[(113, y)][0] = 0;
+        }
+        let rows = locate(&image);
+        assert_eq!(rows.len(), 1);
+        let line = &rows[0];
+        let ink = |x| (0..line.height()).any(|y| line[(x, y)][0] == 0);
+        let first = (0..line.width()).find(|&x| ink(x)).unwrap();
+        let last = (0..line.width()).rev().find(|&x| ink(x)).unwrap();
+        assert_eq!(last - first + 1, 90);
+        assert_eq!(
+            line.as_raw().iter().filter(|&&p| p == 0).count(),
+            image.as_raw().iter().filter(|&&p| p == 0).count()
+        );
     }
 
     #[test]

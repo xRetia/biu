@@ -13,6 +13,7 @@ import { clockLabel, validVerses } from "@/components/lyrics/video/editor";
 import {
   defaultRegion,
   extractVideoLyrics,
+  fetchPicture,
   findVideoDownload,
   installModel,
   matchVideo,
@@ -149,7 +150,15 @@ export default function VideoLyricsTab({
     const ref = targetFor(target);
     if (!ref || !canReview || !last) return;
     void run("打开上次提取结果", async signal => {
-      const next = await matchVideo(ref, signal);
+      const local = await matchVideo(ref, signal);
+      const next =
+        local ??
+        (ref.kind === "online"
+          ? await fetchPicture(ref, signal, percent =>
+              setProgress({ label: "读取原视频画面", fraction: percent / 100 }),
+            )
+          : undefined);
+      if (!next) throw new Error("暂时无法重新打开原视频");
       if (signal.aborted) {
         await releaseVideo(next);
         return;
@@ -266,7 +275,12 @@ export default function VideoLyricsTab({
       canReview &&
       last &&
       verses.length === last.verses.length &&
-      verses.every((line, i) => line.time === last.verses[i].time && line.text === last.verses[i].text);
+      verses.every(
+        (line, i) =>
+          line.time === last.verses[i].time &&
+          line.text === last.verses[i].text &&
+          line.secondary === last.verses[i].secondary,
+      );
     const text = unchanged
       ? last.text
       : serializeLrcToText(verses.map(line => ({ time: line.time, text: cleanCaption(line.text) })));
@@ -277,8 +291,14 @@ export default function VideoLyricsTab({
         const path = await window.electron.saveTextFile?.(filename, text);
         if (path) addToast({ title: "LRC 已导出", color: "success" });
       } else if (onAdoptLyrics) {
-        const saved =
-          unchanged && last.translated ? await onAdoptLyrics(text, last.translated) : await onAdoptLyrics(text);
+        const translated = unchanged
+          ? last.translated
+          : serializeLrcToText(
+              verses.flatMap(line =>
+                line.secondary?.trim() ? [{ time: line.time, text: cleanCaption(line.secondary) }] : [],
+              ),
+            );
+        const saved = translated ? await onAdoptLyrics(text, translated) : await onAdoptLyrics(text);
         if (saved) addToast({ title: "已采用视频歌词", color: "success" });
       }
     } catch {
@@ -310,7 +330,7 @@ export default function VideoLyricsTab({
           </div>
           <h3 className="text-base font-semibold">识别画面中的歌词</h3>
           <p className="text-default-500 text-sm">
-            自动匹配已下载的当前分 P 或本地同名视频，识别并应用歌词。也可以手动选择视频逐句校对。
+            自动匹配当前分 P 的视频或字幕。没有本地视频时，会尝试读取 UP 主上传的字幕或原视频画面。
           </p>
           <div className="flex flex-wrap justify-center gap-2">
             {!progress && <QuickVideoButton item={target} onStart={onAutoStart} />}

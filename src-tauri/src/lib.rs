@@ -159,6 +159,8 @@ pub fn run() {
             #[cfg(windows)]
             commands::video_lyrics::video_lyrics_match,
             #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_picture,
+            #[cfg(windows)]
             commands::video_lyrics::video_lyrics_open,
             #[cfg(windows)]
             commands::video_lyrics::video_lyrics_extract,

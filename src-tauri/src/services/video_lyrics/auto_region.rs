@@ -89,19 +89,21 @@ fn select(frames: &[Vec<Row>], fallback: Region) -> Option<Selection> {
     }
     let &(_, best, mut top, mut bottom) = tracks.iter().max_by_key(|t| t.0)?;
     // 合并相邻的双语两行。较远的片名、进度条仍留在选框之外。
-    if let Some(&(_, _, a, b)) = tracks
+    let pair = tracks
         .iter()
         .filter(|&&(_, row, a, b)| {
             row.contrast == best.contrast
                 && (b <= top || a >= bottom)
                 && (row.mid - best.mid).abs() <= (best.height.max(row.height) * 2.5).min(14.0)
         })
-        .max_by_key(|t| t.0)
-    {
+        .max_by_key(|t| t.0);
+    if let Some(&(_, _, a, b)) = pair {
         top = top.min(a);
         bottom = bottom.max(b);
     }
-    let region = if fallback.x <= 4.0
+    // 两行稳定共现时贴近这两行，减少片头标志、动态标题混入。小号副行也能获得更多有效像素。
+    let region = if pair.is_none()
+        && fallback.x <= 4.0
         && fallback.x + fallback.width >= 96.0
         && fallback.height <= 30.0
         && top >= fallback.y + 1.0

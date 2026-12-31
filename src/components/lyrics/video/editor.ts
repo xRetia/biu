@@ -39,9 +39,11 @@ export function mergeNext(lines: VideoVerse[], index: number) {
   const left = lines[index],
     right = lines[index + 1];
   if (!left || !right) return lines;
+  const secondary = cleanCaption([left.secondary, right.secondary].filter(Boolean).join(" "));
   return lines.toSpliced(index, 2, {
     time: left.time,
     text: cleanCaption(left.text.trim() + " " + right.text.trim()),
+    ...(secondary ? { secondary } : {}),
     review: false,
   });
 }
@@ -61,7 +63,7 @@ export function splitAt(lines: VideoVerse[], index: number, cursor: number, play
   return lines.toSpliced(
     index,
     1,
-    { time: line.time, text: left, review: false },
+    { time: line.time, text: left, review: !!line.secondary, ...(line.secondary ? { secondary: line.secondary } : {}) },
     { time, text: right, review: !exact },
   );
 }

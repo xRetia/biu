@@ -96,7 +96,13 @@ declare global {
       updates: (percent: number) => void,
       automatic?: boolean,
     ) => Promise<boolean>;
-    match: (target: VideoLyricTarget) => Promise<VideoLyricSource>;
+    match: (target: VideoLyricTarget) => Promise<VideoLyricSource | null>;
+    picture: (
+      bvid: string,
+      cid: string,
+      jobId: number,
+      updates: (percent: number) => void,
+    ) => Promise<VideoLyricSource>;
     open: (download?: { id: string; bvid: string; cid: string }) => Promise<VideoLyricSource | null>;
     extract: (options: VideoLyricOptions, updates: (value: VideoLyricProgress) => void) => Promise<VideoLyricAnalysis>;
     cancel: (sourceId: string, jobId: number) => Promise<void>;

@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router";
 
-import { Button } from "@heroui/react";
-import { RiPlayFill } from "@remixicon/react";
+import { addToast, Button } from "@heroui/react";
+import { RiFilmLine, RiPlayFill } from "@remixicon/react";
 import clx from "classnames";
 
 import { formatNumber } from "@/common/utils/number";
@@ -16,6 +16,8 @@ import type { ContextMenuItem } from "../context-menu";
 import ContextMenu from "../context-menu";
 import OperationMenu from "./operation";
 import { getMusicListItemGrid } from "./styles";
+
+const extractLyricsKey = "extract-video-lyrics";
 
 interface Props {
   title: ReactNode;
@@ -62,8 +64,29 @@ const MusicListItem = ({
 
   const gridCols = getMusicListItemGrid(isCompact, hidePubTime);
 
+  // Windows 才有视频歌词桥。稍后再看等页面会隐藏受限稿件的视频操作。
+  const videoId = type === "mv" && window.electron?.videoLyrics ? bvid?.trim() : undefined;
+  const canExtract =
+    videoId && !menus.some(item => item.key === extractLyricsKey || (item.key === "download-video" && item.hidden));
+  const items = canExtract ? [...menus] : menus;
+  if (canExtract) {
+    const downloadIndex = items.findIndex(item => item.key === "download-audio" || item.key === "download-video");
+    items.splice(downloadIndex < 0 ? items.length : downloadIndex, 0, {
+      key: extractLyricsKey,
+      icon: <RiFilmLine size={18} />,
+      label: "一键提取歌词",
+    });
+  }
+
+  function handleMenuAction(key: string) {
+    if (key !== extractLyricsKey || !canExtract) return onMenuAction?.(key);
+    void import("@/components/lyrics/video/from-list")
+      .then(({ extractListLyrics }) => extractListLyrics(videoId))
+      .catch(() => addToast({ title: "提取歌词失败，请重试", color: "danger" }));
+  }
+
   return (
-    <ContextMenu items={menus} onAction={onMenuAction}>
+    <ContextMenu items={items} onAction={handleMenuAction}>
       <Button
         as="div"
         radius="md"
@@ -162,7 +185,7 @@ const MusicListItem = ({
 
           {/* 7. 操作 */}
           <div className="flex h-full items-center justify-end">
-            {Boolean(menus.length) && <OperationMenu items={menus} onAction={onMenuAction} />}
+            {Boolean(items.length) && <OperationMenu items={items} onAction={handleMenuAction} />}
           </div>
         </div>
       </Button>

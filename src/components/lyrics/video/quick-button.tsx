@@ -67,7 +67,7 @@ export default function QuickVideoButton({ item, overlay = false, visible = true
             variant={overlay ? "light" : "flat"}
             color={overlay ? "default" : "primary"}
             className={overlay ? "text-white" : "font-medium"}
-            title="自动匹配本地视频、识别、校时并替换当前歌词"
+            title="自动使用原视频字幕或画面提取歌词，成功后替换当前歌词"
             startContent={<RiFilmLine size={15} />}
             onPress={() => {
               if (!item || useVideoTask.getState().pending) return;

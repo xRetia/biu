@@ -72,7 +72,7 @@ pub struct DownloadRef {
 pub async fn video_lyrics_match(
     window: WebviewWindow,
     target: source::Target,
-) -> Result<Preview, String> {
+) -> Result<Option<Preview>, String> {
     check_main(&window)?;
     let generation = video_lyrics::begin_selection()?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -81,9 +81,9 @@ pub async fn video_lyrics_match(
                 let manager = window
                     .try_state::<DownloadManager>()
                     .ok_or("下载列表不可用")?;
-                let video = source::downloaded(&manager.get_task_list(), &bvid, &cid).ok_or(
-                    "没有找到当前分 P 已下载的视频，可在「从视频提取歌词」中手动选择本地文件",
-                )?;
+                let Some(video) = source::downloaded(&manager.get_task_list(), &bvid, &cid) else {
+                    return Ok(None);
+                };
                 (video, None)
             }
             source::Target::Local { id } => {
@@ -101,10 +101,33 @@ pub async fn video_lyrics_match(
         };
         let mut preview = video_lyrics::open(&path, generation)?;
         preview.audio_duration_ms = audio_duration_ms;
-        Ok::<_, String>(preview)
+        Ok::<_, String>(Some(preview))
     })
     .await
     .map_err(|_| "本地视频匹配失败")?
+}
+
+#[tauri::command]
+pub async fn video_lyrics_picture(
+    window: WebviewWindow,
+    bvid: String,
+    cid: String,
+    job_id: u32,
+    updates: Channel<u8>,
+) -> Result<Preview, String> {
+    check_main(&window)?;
+    let root = window
+        .path()
+        .app_cache_dir()
+        .map_err(|_| "无法定位临时画面目录")?;
+    let task = video_lyrics::online::Request::begin(job_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        task.fetch(&root, &bvid, &cid, |value| {
+            updates.send(value).map_err(|_| "歌词窗口已关闭".to_owned())
+        })
+    })
+    .await
+    .map_err(|_| "读取视频画面失败")?
 }
 
 // 只允许通过原生文件对话框或已完成的当前分 P 选择视频。前端不传入任意文件路径。

@@ -115,23 +115,38 @@ export default function VideoVerseEditor({ verses, duration, playhead, onSeek, o
             >
               {clockLabel(line.time)}
             </button>
-            <input
-              aria-label={"第 " + (i + 1) + " 句歌词"}
-              value={line.text}
-              maxLength={300}
-              className={clsx(
-                "focus:ring-primary min-w-0 grow rounded-md bg-transparent px-1 py-1 text-sm outline-none focus:ring-1",
-                active === i && "text-primary",
+            <div className="flex min-w-0 grow flex-col">
+              <input
+                aria-label={"第 " + (i + 1) + " 句歌词"}
+                value={line.text}
+                maxLength={300}
+                className={clsx(
+                  "focus:ring-primary min-w-0 grow rounded-md bg-transparent px-1 py-1 text-sm outline-none focus:ring-1",
+                  active === i && "text-primary",
+                )}
+                onFocus={() => choose(i)}
+                onSelect={e => {
+                  caret.current = e.currentTarget.selectionStart ?? 0;
+                }}
+                onChange={e => {
+                  setUndo(verses);
+                  onChange(verses.with(i, { ...line, text: e.target.value, review: false }));
+                }}
+              />
+              {line.secondary !== undefined && (
+                <input
+                  aria-label={"第 " + (i + 1) + " 句副行"}
+                  value={line.secondary}
+                  maxLength={300}
+                  className="text-default-500 focus:ring-primary min-w-0 rounded-md bg-transparent px-1 py-1 text-xs outline-none focus:ring-1"
+                  onFocus={() => choose(i)}
+                  onChange={event => {
+                    setUndo(verses);
+                    onChange(verses.with(i, { ...line, secondary: event.target.value, review: false }));
+                  }}
+                />
               )}
-              onFocus={() => choose(i)}
-              onSelect={e => {
-                caret.current = e.currentTarget.selectionStart ?? 0;
-              }}
-              onChange={e => {
-                setUndo(verses);
-                onChange(verses.with(i, { ...line, text: e.target.value, review: false }));
-              }}
-            />
+            </div>
             {line.review && <span className="text-warning-600 mr-1 shrink-0 text-xs">核对</span>}
           </div>
         ))}

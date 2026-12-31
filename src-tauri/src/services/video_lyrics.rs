@@ -4,6 +4,7 @@ mod frames;
 mod lines;
 mod model;
 mod ocr;
+pub mod online;
 pub mod pack;
 mod reader;
 pub mod source;
@@ -43,6 +44,8 @@ struct Source {
     path: PathBuf,
     // 选中至校对结束期间不允许其他进程替换文件或改写内容。
     _file: File,
+    // 先释放文件句柄再清理临时画面，用户选择的本地文件不会设置此字段。
+    _temporary: Option<online::PictureFile>,
     last_job: u32,
     previews: Vec<Weak<TcpStream>>,
 }
@@ -108,12 +111,16 @@ struct Session {
     source: Option<Source>,
     active: Option<Active>,
     generation: u64,
+    fetching: Option<u32>,
+    last_fetch: u32,
 }
 
 static SESSION: Mutex<Session> = Mutex::new(Session {
     source: None,
     active: None,
     generation: 0,
+    fetching: None,
+    last_fetch: 0,
 });
 
 fn session() -> MutexGuard<'static, Session> {
@@ -143,10 +150,19 @@ pub fn begin_selection() -> Result<u64, String> {
         return Err(BUSY.into());
     }
     state.generation = state.generation.wrapping_add(1);
+    state.fetching = None;
     Ok(state.generation)
 }
 
 pub fn open(path: &Path, generation: u64) -> Result<Preview, String> {
+    open_source(path, generation, None)
+}
+
+fn open_source(
+    path: &Path,
+    generation: u64,
+    temporary: Option<online::PictureFile>,
+) -> Result<Preview, String> {
     if !local_video(path) {
         return Err("请选择本地视频文件".into());
     }
@@ -180,6 +196,7 @@ pub fn open(path: &Path, generation: u64) -> Result<Preview, String> {
         id: id.clone(),
         path,
         _file: file,
+        _temporary: temporary,
         last_job: 0,
         previews: Vec::new(),
     });
@@ -242,6 +259,14 @@ pub fn check_install(id: &str, job: u32) -> Result<(), String> {
 
 pub fn cancel(id: &str, job: u32) {
     let mut state = session();
+    if id == "online" {
+        state.last_fetch = state.last_fetch.max(job);
+        if state.fetching == Some(job) {
+            state.generation = state.generation.wrapping_add(1);
+            state.fetching = None;
+        }
+        return;
+    }
     if let Some(source) = state.source.as_mut().filter(|s| s.id == id) {
         // cancel 可能早于 spawn_blocking 内实际创建进程。
         source.last_job = source.last_job.max(job);
@@ -266,6 +291,8 @@ pub fn release(id: &str) {
 pub fn shutdown() {
     let mut state = session();
     state.generation = state.generation.wrapping_add(1);
+    state.fetching = None;
+    state.last_fetch = 0;
     state.active.take();
     state.source.take();
 }
@@ -308,7 +335,9 @@ pub fn extract(
             _limit: limits()?,
             child: Command::new(std::env::current_exe().map_err(|_| "找不到播放器程序")?)
                 .arg(worker::ARG)
-                .creation_flags(0x08000000 | 0x00004000) // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
+                // 在繁忙的机器上低优先级进程可能数分钟得不到运行时间。
+                // 保持普通调度，限制解码和模型的并行度，保留作业的内存上限。
+                .creation_flags(0x08000000) // CREATE_NO_WINDOW
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())

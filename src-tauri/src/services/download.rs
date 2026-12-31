@@ -17,6 +17,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::services::bili::{self, HttpRequest};
 use crate::services::storage;
 
+#[cfg(windows)]
+pub(crate) mod lyric_frames;
 mod transfer;
 #[cfg(test)]
 mod transfer_tests;
