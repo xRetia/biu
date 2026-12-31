@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { extractListLyrics, useListLyrics } from "@/components/lyrics/video/from-list";
 import ListLyricsResult from "@/components/lyrics/video/list-result";
-import { useVideoTask, type Applied } from "@/components/lyrics/video/one-click";
+import { manualLyricsChosen, useVideoTask, type Applied } from "@/components/lyrics/video/one-click";
 
 const mocks = vi.hoisted(() => ({
   current: vi.fn(),
@@ -19,10 +19,10 @@ vi.mock("@/store/play-list", () => ({ usePlayList: { getState: () => ({ getPlayI
 vi.mock("@/service/web-interface-view", () => ({ getWebInterfaceView: mocks.view }));
 vi.mock("@/service/ai-lyrics", () => ({ getLyric: vi.fn() }));
 vi.mock("@/service/web-player", () => ({ getWebPlayerInfo: vi.fn() }));
-vi.mock("@/components/lyrics/video/one-click", async () => {
-  const { create } = await import("zustand");
+vi.mock("@/components/lyrics/video/one-click", async original => {
+  const api = await original<typeof import("@/components/lyrics/video/one-click")>();
   return {
-    useVideoTask: create(() => ({})),
+    ...api,
     extractCurrentLyrics: mocks.extract,
     cancelVideoTask: mocks.cancel,
     undoVideoLyrics: mocks.undo,
@@ -185,6 +185,53 @@ test("元数据等待中立即显示进度，重复点击只查一次，取消�
   wait.resolve({ code: 0, data: video });
   await act(() => task);
   expect(mocks.extract).not.toHaveBeenCalled();
+  expect(host.textContent).toBe("");
+});
+
+test.each([true, false])("等候元数据时手动选词只保护对应分 P（选中目标 %s）", async samePart => {
+  const wait = Promise.withResolvers<unknown>();
+  mocks.view.mockReturnValueOnce(wait.promise);
+  let task!: Promise<void>;
+  act(() => {
+    task = extractListLyrics(video.bvid);
+  });
+  act(() => button("后台继续")!.click());
+  act(() => {
+    if (samePart) manualLyricsChosen(applied.key);
+    manualLyricsChosen("BVselected-20");
+    manualLyricsChosen("BVother-10");
+  });
+  wait.resolve({ code: 0, data: video });
+  await act(() => task);
+  expect(mocks.extract).toHaveBeenCalledTimes(samePart ? 0 : 1);
+  expect(useListLyrics.getState().request).toBeUndefined();
+
+  // 新的显式提取不受上一次等待期间的手选影响。
+  await act(() => extractListLyrics(video.bvid));
+  expect(mocks.extract).toHaveBeenCalledTimes(samePart ? 1 : 2);
+});
+
+test("取消后立即重试，旧元数据响应不能解除新请求的手选保护", async () => {
+  const first = Promise.withResolvers<unknown>();
+  const second = Promise.withResolvers<unknown>();
+  mocks.view.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  let oldTask!: Promise<void>;
+  let newTask!: Promise<void>;
+  act(() => {
+    oldTask = extractListLyrics(video.bvid);
+  });
+  act(() => button("取消提取")!.click());
+  expect(useVideoTask.getState().onManualChoice).toBeUndefined();
+  act(() => {
+    newTask = extractListLyrics(video.bvid);
+  });
+  first.resolve({ code: 0, data: video });
+  await act(() => oldTask);
+  act(() => manualLyricsChosen(applied.key));
+  second.resolve({ code: 0, data: video });
+  await act(() => newTask);
+  expect(mocks.extract).not.toHaveBeenCalled();
+  expect(useVideoTask.getState().onManualChoice).toBeUndefined();
   expect(host.textContent).toBe("");
 });
 

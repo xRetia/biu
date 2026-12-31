@@ -166,7 +166,8 @@ impl Model {
         // SAFETY: 同步推理已经结束，TensorFloat 的形状、对齐和缓冲区长度已核验。
         // 引用仅供本次解码读取，持有 tensor 和 reference 直到解码结束。
         let scores = unsafe { std::slice::from_raw_parts(ptr, len) };
-        Ok(decode(scores, &self.dictionary))
+        let (text, confidence) = decode(scores, &self.dictionary);
+        Ok((restore_word_gaps(text, image), confidence))
     }
 }
 
@@ -251,10 +252,84 @@ fn decode(scores: &[f32], dictionary: &[String]) -> (String, f32) {
     (text, sum / count.max(1) as f32)
 }
 
+// 紧凑的英文短句中，CTC 有时吞掉 ! 或 ? 后的空格。只有字形逐一对应、
+// 标点右侧留白至少是左侧的两倍并且达到词间距时，才按画面补空格。
+fn restore_word_gaps(text: String, image: &image::GrayImage) -> String {
+    let bytes = text.as_bytes();
+    if !text.is_ascii()
+        || !bytes
+            .windows(2)
+            .any(|w| matches!(w[0], b'!' | b'?') && w[1].is_ascii_alphabetic())
+    {
+        return text;
+    }
+    let mut columns = vec![false; image.width() as usize];
+    for row in image.as_raw().chunks_exact(columns.len()) {
+        for (ink, &pixel) in columns.iter_mut().zip(row) {
+            *ink |= pixel < 128;
+        }
+    }
+    let mut gaps = Vec::new();
+    let mut end = 0;
+    for (x, ink) in columns.into_iter().enumerate() {
+        if ink {
+            if end > 0 && x > end {
+                gaps.push(x - end);
+            }
+            end = x + 1;
+        }
+    }
+    // 连笔、断笔时不能可靠地把像素间隔对应到识别出的字符。
+    if gaps.len() + 1 != bytes.iter().filter(|c| !c.is_ascii_whitespace()).count() {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut glyph = 0;
+    for (i, &byte) in bytes.iter().enumerate() {
+        if !byte.is_ascii_whitespace() {
+            if glyph >= 2
+                && byte.is_ascii_alphabetic()
+                && matches!(bytes[i - 1], b'!' | b'?')
+                && gaps[glyph - 1] * 3 >= image.height() as usize
+                && gaps[glyph - 1] >= 2 * gaps[glyph - 2]
+            {
+                out.push(' ');
+            }
+            glyph += 1;
+        }
+        out.push(char::from(byte));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::{GrayImage, Luma};
+
+    #[test]
+    fn restores_only_visually_separated_words_after_punctuation() {
+        let mut row = GrayImage::from_pixel(86, 30, Luma([255]));
+        // 五个独立字形，左右有边距。两个标点后都有明显的词间距。
+        for x in [5, 14, 30, 39, 55] {
+            for y in 4..26 {
+                for col in x..x + 4 {
+                    row[(col, y)] = Luma([0]);
+                }
+            }
+        }
+        let read = |text: &str| restore_word_gaps(text.into(), &row);
+        assert_eq!(read("A!B?C"), "A! B? C");
+        assert_eq!(read("A! B?C"), "A! B? C");
+        assert_eq!(read("A! B? C"), "A! B? C");
+        assert_eq!(read("A.B.C"), "A.B.C");
+        assert_eq!(read("甲!乙?丙"), "甲!乙?丙");
+        assert_eq!(read("A!BC"), "A!BC");
+        // 间距太小或仅有普通字距，不按英文标点规则强行插入空格。
+        assert_eq!(read("AB!CD"), "AB!CD");
+        row[(24, 12)] = Luma([0]);
+        assert_eq!(restore_word_gaps("A!B?C".into(), &row), "A!B?C");
+    }
 
     #[test]
     fn ctc_keeps_repeats_separated_by_blank_and_averages_emissions() {

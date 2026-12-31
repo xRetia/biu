@@ -383,6 +383,48 @@ test.each(["same", "new", "outside"])("提取期间优先保留用户刚选择�
   expect(useVideoTask.getState().last).toBeUndefined();
 });
 
+test.each([true, false])("提取时仅译文变化，手动选词优先且自动补译不取消提取（手选 %s）", async manual => {
+  const wait = Promise.withResolvers<VideoLyricAnalysis>();
+  extract.mockReturnValueOnce(wait.promise);
+  saved[key] = { ...original, tLyrics: undefined };
+  const running = extractCurrentLyrics(song);
+  await vi.waitFor(() => expect(extract).toHaveBeenCalledOnce());
+  const translation = "[00:00.100]New translation";
+  if (manual) {
+    await saveSelectedLyrics(key, song.bvid, original.lyrics!, translation);
+    manualLyricsChosen(key);
+  } else {
+    saved[key].tLyrics = translation;
+  }
+  wait.resolve(analysis);
+  await running;
+  expect(saved[key].lyrics).toBe(manual ? original.lyrics : text);
+  if (!manual) await undoVideoLyrics(key);
+  expect(saved[key].tLyrics).toBe(translation);
+});
+
+test.each([true, false])("连续提取正文相同时，只有译文相同才合并撤销（译文相同 %s）", async sameTranslation => {
+  const bilingual = (first: string): VideoLyricAnalysis => ({
+    ...analysis,
+    frames: [
+      { time: 0, lines: ["入口在左侧", first], samples: 6 },
+      { time: 1500, lines: ["请排队", "Please line up"], samples: 7 },
+      { time: 3250, lines: ["扶好栏杆", "Hold the rail"], samples: 7 },
+    ],
+    cues: [],
+  });
+  const first = "Entrance on the left";
+  extract.mockResolvedValueOnce(bilingual(first)).mockResolvedValueOnce(bilingual(sameTranslation ? first : "Go left"));
+  await extractCurrentLyrics(song);
+  const firstVersion = saved[key];
+  expect(firstVersion.tLyrics).toContain(first);
+  await extractCurrentLyrics(song);
+  expect(saved[key].lyrics).toBe(firstVersion.lyrics);
+  expect(saved[key].tLyrics).toContain(sameTranslation ? first : "Go left");
+  await undoVideoLyrics(key);
+  expect(saved[key]).toEqual(sameTranslation ? original : firstVersion);
+});
+
 test("连续点击提取后撤销能恢复最初的版本，后续手动选择不受旧撤销影响", async () => {
   await extractCurrentLyrics(song);
   await extractCurrentLyrics(song);

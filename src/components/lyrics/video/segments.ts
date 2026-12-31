@@ -19,6 +19,7 @@ interface Track {
   promoted?: number;
   votes: Map<string, number>;
   subtitles?: Map<string, number>;
+  stableSecondary?: string;
   samples: number;
   latest: string;
 }
@@ -108,6 +109,9 @@ function trackRows(frames: SubtitleFrame[], duration: number, cues: VocalCue[]) 
     const rows = frame.lines.map(cleanCaption).filter(text => key(text));
     const sub =
       layout && rows.length === 2 && layout === script(rows[0]) + "-" + script(rows[1]) ? rows.pop() : undefined;
+    const subKey = sub && key(sub);
+    // 解码器可以把连续画面压成一条记录。未压缩时也要求新副行至少出现两帧。
+    const stableSub = sub && (frame.samples >= 2 || cleanCaption(frames[i + 1]?.lines[1] ?? "") === sub);
     for (const [row, text] of rows.entries()) {
       const signature = key(text);
       let score = 0,
@@ -115,8 +119,13 @@ function trackRows(frames: SubtitleFrame[], duration: number, cues: VocalCue[]) 
       for (const track of active) {
         if (track.end > frame.time) continue;
         const fit = similarity(track.latest, signature);
-        if (sub && fit < 3 && track.samples >= 2 && frame.samples >= 2 && track.subtitles && !track.subtitles.has(sub))
-          continue;
+        if (sub && track.samples >= 2 && track.subtitles && !track.subtitles.has(sub)) {
+          // 同一句逐字展开时，副行只增减标点不能把未显示完的前半句单独留下。
+          if (fit < 3 && frame.samples >= 2 && subKey !== track.stableSecondary) continue;
+          // 再次起唱时，主行可能相同而副行已换词。不能把两屏分别投票拼成一组。
+          if (newPhrase && stableSub && subKey && track.stableSecondary && !similarity(track.stableSecondary, subKey))
+            continue;
+        }
         // 新起唱恰逢稳定文案改变时，保护只差一字的复唱，避免投票把新句当成错字。
         if (newPhrase && rows.length === 1 && ((track.samples >= 4 && fit < 3) || frame.time > track.end)) continue;
         if (fit > score) {
@@ -137,6 +146,7 @@ function trackRows(frames: SubtitleFrame[], duration: number, cues: VocalCue[]) 
       if (sub) {
         best.subtitles ??= new Map();
         best.subtitles.set(sub, (best.subtitles.get(sub) ?? 0) + frame.samples);
+        if (stableSub) best.stableSecondary = subKey;
       }
     }
   }
@@ -161,15 +171,19 @@ function trackRows(frames: SubtitleFrame[], duration: number, cues: VocalCue[]) 
             support = count;
           }
         }
-        const secondary = t.subtitles && [...t.subtitles].sort((a, b) => b[1] - a[1])[0]?.[0];
-        return { text, secondary, start: t.promoted ?? t.start, end: t.end, review: support * 2 < t.samples, support };
+        const secondary = t.subtitles && [...t.subtitles].sort((a, b) => b[1] - a[1])[0];
+        const review = support * 2 <= t.samples || (!!secondary && secondary[1] * 2 <= t.samples);
+        return { text, secondary: secondary?.[0], start: t.promoted ?? t.start, end: t.end, review, support };
       })
       .sort((a, b) => a.start - b.start)
   );
 }
 
 function joinWords(left: string, right: string) {
-  return /[a-z0-9]$/i.test(left) && /^[a-z0-9]/i.test(right) ? left + " " + right : left + right;
+  if (/\b[a-z]\.$/i.test(left) && /^[a-z]\./i.test(right)) return left + right;
+  const wordBoundary = /[a-z0-9]$/i.test(left) && /^[a-z0-9]/i.test(right);
+  const afterPunctuation = /[a-z0-9][.,!?;:]+$/i.test(left) && /^[a-z]/i.test(right);
+  return wordBoundary || afterPunctuation ? left + " " + right : left + right;
 }
 
 interface Span extends VideoVerse {

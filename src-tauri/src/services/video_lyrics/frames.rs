@@ -194,15 +194,19 @@ impl<'a> Crop<'a> {
             Contrast::Original => 0,
             _ => {
                 let regular = (peak * 82 + 50) / 100;
-                // 低清画面放大后细笔画更灰。参考背景高光，避免同时带入过多亮色杂线。
-                let threshold = if upscale {
+                let background = brightest(10);
+                // 低清小字的逗号尾部和撇号可能只剩半亮的像素。仅在背景明显
+                // 比文字暗时用两者的中点分割，避免把复杂画面中的高光当成笔画。
+                if upscale && peak >= 190 && background * 3 <= peak {
+                    ((peak + background) / 2).max(112) as u8
+                } else if upscale {
                     ((peak * 70 + 50) / 100)
-                        .max(brightest(10) + 24)
+                        .max(background + 24)
                         .min(regular)
+                        .clamp(152, 210) as u8
                 } else {
-                    regular
-                };
-                threshold.clamp(152, 210) as u8
+                    regular.clamp(152, 210) as u8
+                }
             }
         };
         // 缺少亮度范围元数据。仅在高光接近电视白且极少像素明显越界时还原显示灰度。
@@ -387,6 +391,33 @@ mod tests {
             assert!(sample(120, 160).is_some());
             assert!(sample(120, 120).is_some());
             assert!(sample(75, 235).is_some());
+        }
+    }
+
+    #[test]
+    fn low_resolution_keeps_antialiased_strokes_on_clean_backgrounds() {
+        // 低清画面中，逗号尾部或撇号可能只有一个像素，比字干灰很多。
+        for contrast in [Contrast::Light, Contrast::Dark] {
+            let render = |background| {
+                let mut pixels = [background; 80 * 24];
+                for row in pixels.chunks_mut(80).skip(4).take(14) {
+                    row[14..18].fill(234);
+                }
+                pixels[18 * 80 + 24] = 146;
+                if contrast == Contrast::Dark {
+                    pixels.iter_mut().for_each(|p| *p = 255 - *p);
+                }
+                Sampler::new(FULL, contrast)
+                    .unwrap()
+                    .sample(80, 24, 80, &pixels)
+                    .unwrap()
+                    .unwrap()
+            };
+            let clear = render(16);
+            assert_eq!(clear[(73, 55)][0], 0);
+            assert_eq!(clear[(70, 55)][0], 255);
+            // 复杂或明亮背景沿用较高阈值，不把背景亮点也并入文字。
+            assert_eq!(render(136)[(73, 55)][0], 255);
         }
     }
 

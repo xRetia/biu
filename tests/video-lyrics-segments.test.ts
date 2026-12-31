@@ -48,6 +48,65 @@ test("只有一次不同文字体系同屏时保留原有折行规则", () => {
   const rows = segmentLyrics(screen(0, 2000, "请到", "Platform 2"), [], 2000);
   expect(rows).toEqual([{ time: 0, text: "请到Platform 2", review: true }]);
 });
+
+test.each([
+  ["Wait,", "come in", "Wait, come in"],
+  ["Go!!!", "Next stop", "Go!!! Next stop"],
+  ["We're done.", "Take care", "We're done. Take care"],
+  ["well-", "known", "well-known"],
+  ["3.", "14", "3.14"],
+  ["In the U.", "S.A.", "In the U.S.A."],
+  ["e.", "g.", "e.g."],
+  ["下一站，", "终点", "下一站，终点"],
+])("同屏折行合并时保留词间空格与标点 %s / %s", (a, b, expected) => {
+  expect(result(screen(0, 2000, a, b))).toEqual([[0, expected]]);
+});
+
+test.each([true, false])("相同主行再次起唱且副行换词时分别保留两组字幕，压缩帧 %s", compressed => {
+  const pairs = [
+    ["Ready", "准备出发"],
+    ["READY!", "请系好安全带"],
+    ["Turn left", "向左转"],
+    ["Keep going", "继续行驶"],
+  ];
+  const frames = pairs.flatMap((lines, i) =>
+    compressed ? [{ time: i * 1000, lines, samples: 4 }] : screen(i * 1000, (i + 1) * 1000, ...lines),
+  );
+  const cues = pairs.map((_, i) => voice(i * 1000 + 25, i * 1000 + 800));
+  const rows = segmentLyrics(frames, cues, 4000);
+  expect(rows.map(({ time, text, secondary }) => [time, text, secondary])).toEqual(
+    pairs.map((pair, i) => [cues[i].time, ...pair]),
+  );
+});
+
+test("副行一帧误读或仅标点变化，即使出现重音也不拆句", () => {
+  const frames = [
+    ...screen(0, 1000, "Ready", "准备出发"),
+    ...screen(1000, 1250, "Ready", "无关杂字"),
+    ...screen(1250, 2000, "Ready", "准备出发！"),
+    ...screen(2000, 3000, "Turn left", "向左转"),
+    ...screen(3000, 4000, "Keep going", "继续行驶"),
+  ];
+  const rows = segmentLyrics(frames, [voice(25, 750), voice(1050, 1500), voice(2100, 2700)], 4000);
+  expect(rows.map(row => row.secondary)).toEqual(["准备出发", "向左转", "继续行驶"]);
+});
+
+test("主行逐渐显现时，副行仅补上标点不额外拆出半句", () => {
+  const frames = [
+    { time: 0, lines: ["Ready", "准备出发"], samples: 4 },
+    { time: 1000, lines: ["Ready n", "准备出发！"], samples: 1 },
+    { time: 1250, lines: ["Ready now", "准备出发！"], samples: 3 },
+    { time: 2000, lines: ["Turn left", "向左转"], samples: 4 },
+    { time: 3000, lines: ["Keep going", "继续行驶"], samples: 4 },
+  ];
+  expect(segmentLyrics(frames, [], 4000).map(row => row.text)).toEqual(["Ready now", "Turn left", "Keep going"]);
+});
+
+test("同一行的标点投票持平时保留原读数并提醒校对", () => {
+  const frames = [...screen(0, 1000, "Wait. please"), ...screen(1000, 2000, "Wait, please")];
+  expect(segmentLyrics(frames, [voice(25, 1900)], 2000)).toMatchObject([{ text: "Wait. please", review: true }]);
+});
+
 test("一句内部的弱重音不能把跨屏短语切断", () => {
   const f = [...screen(500, 2000, "门口的"), ...screen(2000, 3600, "长椅")];
   expect(result(f, [voice(620, 1940), voice(2010, 3100, 0.5)])).toEqual([[620, "门口的长椅"]]);

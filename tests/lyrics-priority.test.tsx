@@ -50,7 +50,7 @@ vi.mock("@/components/lyrics-search-modal/qqmusic-tab", () => ({ default: () => 
 vi.mock("@/components/lyrics-search-modal/kugou-tab", () => ({ default: () => null }));
 vi.mock("@/components/lyrics-search-modal/subtitle-tab", () => ({ default: () => null }));
 vi.mock("@/components/lyrics-search-modal/video-lyrics-tab", () => ({
-  default: ({ onAdoptLyrics }: { onAdoptLyrics: (text: string) => Promise<boolean> }) => {
+  default: ({ onAdoptLyrics }: { onAdoptLyrics: (text: string, translated?: string) => Promise<boolean> }) => {
     mocks.chooseVideo.mockImplementation(onAdoptLyrics);
     return null;
   },
@@ -170,6 +170,26 @@ test("采用视频歌词沿用手动歌词优先级，清除旧译文并通知�
       name,
       expect.objectContaining({ type: "lyricsCacheRefresh", localKey: "local-fixture" }),
     );
+  }
+});
+
+test("校对双语视频歌词后采用，保留译文并在主窗与原文一起显示", async () => {
+  vi.stubGlobal("electron", { ...window.electron, videoLyrics: {} });
+  const lyrics = "[00:01.500]入口在左侧";
+  const tLyrics = "[00:01.500]Entrance on the left";
+  saved["local-fixture"] = { lyrics, tLyrics: "[00:01.500]Old translation", externalSource: "user" };
+  settingsState.showLyricsTranslation = true;
+  try {
+    await act(async () => root.render(<Lyrics />));
+    await openVideoTab();
+    await act(async () => {
+      expect(await mocks.chooseVideo(lyrics, tLyrics)).toBe(true);
+    });
+    expect(saved["local-fixture"]).toMatchObject({ lyrics, tLyrics, externalSource: "user" });
+    expect(host.textContent).toContain("Entrance on the left");
+    expect(host.textContent).not.toContain("Old translation");
+  } finally {
+    settingsState.showLyricsTranslation = false;
   }
 });
 

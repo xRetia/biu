@@ -319,13 +319,13 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
                   }}
                   onAdoptLyrics={
                     mediaKey
-                      ? async text => {
+                      ? async (text, translated) => {
                           const current = usePlayList.getState().getPlayItem();
                           if (current?.id !== playId || songLyricsCacheKey(current) !== mediaKey) {
                             addToast({ title: "歌曲已切换，未替换歌词", color: "warning" });
                             return false;
                           }
-                          return handleAdoptLyrics(text);
+                          return handleAdoptLyrics(text, translated);
                         }
                       : undefined
                   }

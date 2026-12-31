@@ -41,6 +41,7 @@ export interface Applied {
 
 interface VideoTask {
   pending?: Running;
+  onManualChoice?: (key: string) => void;
   last?: Applied;
   change?: { key: string; lyrics?: string; tLyrics?: string };
 }
@@ -63,7 +64,8 @@ export function cancelVideoTask() {
 
 // 包括用户在提取过程中再次明确选择了同一份歌词的情形。
 export function manualLyricsChosen(key: string) {
-  const { pending, last } = useVideoTask.getState();
+  const { pending, last, onManualChoice } = useVideoTask.getState();
+  onManualChoice?.(key);
   if (pending?.key === key) cancelVideoTask();
   if (last?.key === key) useVideoTask.setState({ last: undefined });
 }
@@ -196,7 +198,9 @@ export async function extractCurrentLyrics(item: PlayData): Promise<Applied | un
       return;
     }
     const last = useVideoTask.getState().last;
-    if (last?.key === key && previous?.lyrics === text && last.text === text) previous = last.previous;
+    if (last?.key === key && previous?.lyrics === text && last.text === text && last.translated === translated) {
+      previous = last.previous;
+    }
     const applied: Applied = { key, bvid, text, translated, verses, previous, selectedRegion, method };
     useVideoTask.setState({
       last: applied,

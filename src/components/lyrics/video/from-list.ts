@@ -56,6 +56,11 @@ async function resolveItem(bvid: string): Promise<PlayData> {
   };
 }
 
+function clearRequest() {
+  if (useVideoTask.getState().onManualChoice) useVideoTask.setState({ onManualChoice: undefined });
+  useListLyrics.setState({ request: undefined });
+}
+
 export function closeListLyrics(id: symbol, cancel = false) {
   const { request } = useListLyrics.getState();
   if (request?.id !== id) return;
@@ -68,7 +73,7 @@ export function closeListLyrics(id: symbol, cancel = false) {
     if (pending.committing) return;
     cancelVideoTask();
   }
-  useListLyrics.setState({ request: undefined });
+  clearRequest();
 }
 
 export async function extractListLyrics(bvid: string) {
@@ -85,11 +90,23 @@ export async function extractListLyrics(bvid: string) {
   }
   const id = Symbol();
   const current = () => useListLyrics.getState().request;
+  // 查询元数据时还不知道目标 cid。只记录本次等待中该稿件手选过的分 P，自动补译不触发。
+  const manualKeys = new Set<string>();
+  useVideoTask.setState({
+    onManualChoice: key => {
+      if (key.startsWith(`${bvid}-`)) manualKeys.add(key);
+    },
+  });
   useListLyrics.setState({ request: { id, bvid, title: bvid } });
   try {
     const item = await resolveItem(bvid);
     const request = current();
     if (request?.id !== id) return;
+    useVideoTask.setState({ onManualChoice: undefined });
+    if (manualKeys.has(`${bvid}-${item.cid}`)) {
+      addToast({ title: "已保留你新选择的歌词" });
+      return;
+    }
     if (useVideoTask.getState().pending) {
       addToast({ title: "已有视频正在提取歌词" });
       return;
@@ -109,6 +126,6 @@ export async function extractListLyrics(bvid: string) {
     if (current()?.id === id) addToast({ title: "无法读取原视频信息，请稍后重试", color: "warning" });
   } finally {
     const view = current();
-    if (view?.id === id && !view.result) useListLyrics.setState({ request: undefined });
+    if (view?.id === id && !view.result) clearRequest();
   }
 }
