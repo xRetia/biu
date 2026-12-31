@@ -238,6 +238,7 @@ function resetSessionFlags() {
   helloAt = 0;
   pendingHostRecovery = false;
   pendingLocalControl = undefined;
+  pendingRoomTrackMetaHydration = undefined;
   selfElectedUnsynced = false;
   fallbackRoomSwitching = false;
 }
@@ -405,6 +406,24 @@ function hydrateRoomTrackMeta(tracks: string[]) {
     if (target && target.cover && !target.cover.includes("/bfs/storyff/") && target.ownerName) continue;
     ensureTrackMeta(payload);
   }
+}
+
+let pendingRoomTrackMetaHydration: string[] | undefined;
+
+/** 进房后先等房主身份确定，只有确认是房客才补全房间曲目信息；房主以本地队列为准 */
+function scheduleRoomTrackMetaHydration(tracks: string[]) {
+  pendingRoomTrackMetaHydration = tracks;
+  flushRoomTrackMetaHydration();
+}
+
+function flushRoomTrackMetaHydration() {
+  if (!pendingRoomTrackMetaHydration) return;
+  const store = useSyncplayStore.getState();
+  if (!store.hostName) return;
+  if (store.hostName === store.username) return;
+  const tracks = pendingRoomTrackMetaHydration;
+  pendingRoomTrackMetaHydration = undefined;
+  hydrateRoomTrackMeta(tracks);
 }
 
 function toPlayItem(track: SyncplayTrack): PlayItem {
@@ -796,6 +815,7 @@ function scheduleHostElection(delay = 150) {
   hostElectionTimer = setTimeout(() => {
     hostElectionTimer = undefined;
     evaluateHostElection();
+    flushRoomTrackMetaHydration();
   }, delay);
 }
 
@@ -1020,7 +1040,7 @@ function mirrorRoomPlaylist(tracks: string[]) {
   }
   const same = current.length === next.length && current.every((item, index) => item.id === next[index].id);
   if (same) {
-    hydrateRoomTrackMeta(tracks);
+    scheduleRoomTrackMetaHydration(tracks);
     return false;
   }
   withSyncplayBypass(() => {
@@ -1030,7 +1050,7 @@ function mirrorRoomPlaylist(tracks: string[]) {
       if (state.nextId && !next.some(item => item.id === state.nextId)) state.nextId = undefined;
     });
   });
-  hydrateRoomTrackMeta(tracks);
+  scheduleRoomTrackMetaHydration(tracks);
   return !onlyExpandedParts(current, next);
 }
 
@@ -2267,6 +2287,7 @@ function handleTransportMessage(seq: number, text: string) {
     try {
       protocol?.handleIncoming(parsed);
       handleMessage(parsed);
+      flushRoomTrackMetaHydration();
     } catch (error) {
       log.warn("[syncplay] drop malformed message", String(error));
     }

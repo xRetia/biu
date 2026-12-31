@@ -29,6 +29,7 @@ import {
 import { encodeSyncplayFile } from "@/common/utils/syncplay-file";
 import { getSyncplayHooks, isSyncplayActive } from "@/common/utils/syncplay-hooks";
 import { encodeRoomControl } from "@/common/utils/syncplay-room-control";
+import { getWebInterfaceView } from "@/service/web-interface-view";
 import { audio, usePlayList } from "@/store/play-list";
 import { useSyncplayStore } from "@/store/syncplay";
 import * as audioProxy from "@/tauri/audio-proxy";
@@ -541,6 +542,63 @@ describe("一起听控制器（连接状态恢复 / 消息健壮性 / 房主来�
     });
 
     expect(useSyncplayStore.getState().playlist).toEqual([track]);
+  });
+
+  it("进房身份未定时不补全房间曲目元数据，确认是房客后才补全", async () => {
+    vi.mocked(getWebInterfaceView).mockClear();
+    const mvTrack = {
+      id: "m1",
+      type: "mv" as const,
+      bvid: "BV1room411c7mD",
+      cid: "cid-2",
+      pageIndex: 2,
+      title: "房间曲目",
+    };
+    const file = encodeSyncplayFile({
+      type: "mv",
+      bvid: mvTrack.bvid,
+      cid: mvTrack.cid,
+      pageIndex: mvTrack.pageIndex,
+      title: mvTrack.title,
+    })!;
+    usePlayList.setState({ list: [mvTrack], playId: mvTrack.id });
+    audio.src = "https://cdn.test/existing.m4s";
+
+    const socket = await joinFakeRoom("me");
+    socket.serverSend({ Set: { playlistChange: { user: "boss", files: [file] } } });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(getWebInterfaceView).not.toHaveBeenCalled();
+
+    socket.serverSend({ Set: { biuRoom: { host: "boss" } } });
+    await vi.waitFor(() => expect(getWebInterfaceView).toHaveBeenCalledWith({ bvid: mvTrack.bvid }));
+  });
+
+  it("房主进房不补全房间曲目元数据", async () => {
+    vi.mocked(getWebInterfaceView).mockClear();
+    const mvTrack = {
+      id: "m1",
+      type: "mv" as const,
+      bvid: "BV1host411c7mD",
+      cid: "cid-2",
+      pageIndex: 2,
+      title: "房主曲目",
+    };
+    const file = encodeSyncplayFile({
+      type: "mv",
+      bvid: mvTrack.bvid,
+      cid: mvTrack.cid,
+      pageIndex: mvTrack.pageIndex,
+      title: mvTrack.title,
+    })!;
+    usePlayList.setState({ list: [mvTrack], playId: mvTrack.id });
+    audio.src = "https://cdn.test/existing.m4s";
+
+    const socket = await joinFakeRoom("me");
+    socket.serverSend({ Set: { playlistChange: { user: "me", files: [file] } } });
+    socket.serverSend({ Set: { biuRoom: { host: "me" } } });
+    expect(useSyncplayStore.getState().hostName).toBe("me");
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(getWebInterfaceView).not.toHaveBeenCalled();
   });
 
   it("selectSyncplayIndex 对非房主拒绝发送 playlistIndex", async () => {
