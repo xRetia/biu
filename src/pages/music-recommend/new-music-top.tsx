@@ -238,7 +238,7 @@ const NewMusicTop = ({ onLayoutChange }: NewMusicTopProps) => {
                         <div className="line-clamp-1 text-xs">{`${formatNumber(item.total_vv ?? 0)}播放`}</div>
                       </div>
                     )}
-                    <div className="pointer-events-none absolute right-2 bottom-8 z-40 opacity-0 transition-opacity duration-200 ease-out group-hover:opacity-100">
+                    <div className="pointer-events-none absolute right-2 bottom-2 z-40 opacity-0 transition-opacity duration-200 ease-out group-hover:opacity-100">
                       <div className="bg-primary rounded-full shadow-2xl">
                         <div className="flex h-10 w-10 items-center justify-center">
                           <RiPlayFill className="text-white" size={26} />
