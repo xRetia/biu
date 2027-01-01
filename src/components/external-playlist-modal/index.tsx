@@ -678,7 +678,7 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
               </>
             ) : (
               <Button
-                variant="light"
+                variant="flat"
                 className="text-primary font-medium"
                 onPress={() => void openKugouLogin()}
                 isLoading={kugouLoginLoading}
