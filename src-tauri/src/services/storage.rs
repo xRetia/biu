@@ -7,7 +7,7 @@ use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::Sha512;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
 type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
@@ -33,11 +33,7 @@ struct AppSettingsSyncState {
 }
 
 fn store_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("路径错误: {:?}", error))?
-        .join("store");
+    let dir = crate::services::paths::data_dir(app)?.join("store");
     fs::create_dir_all(&dir).map_err(|error| format!("创建存储目录失败: {:?}", error))?;
     Ok(dir)
 }
@@ -238,10 +234,7 @@ fn file_mtime_ms(path: &Path) -> u64 {
 }
 
 fn sync_state_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("路径错误: {:?}", error))?;
+    let dir = crate::services::paths::data_dir(app)?;
     let _ = fs::create_dir_all(&dir);
     Ok(dir.join(APP_SETTINGS_SYNC_FILE))
 }

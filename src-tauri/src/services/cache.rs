@@ -108,14 +108,8 @@ struct StoragePaths {
 
 impl StoragePaths {
     fn from_app(app: &AppHandle) -> Result<Self, String> {
-        let data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|error| format!("路径错误: {:?}", error))?;
-        let cache_dir = app
-            .path()
-            .app_cache_dir()
-            .map_err(|error| format!("路径错误: {:?}", error))?;
+        let data_dir = crate::services::paths::data_dir(app)?;
+        let cache_dir = crate::services::paths::cache_dir(app)?;
         Ok(Self {
             data_dir,
             cache_dir,

@@ -1,15 +1,13 @@
 use std::path::Path;
 
 use serde_json::Value;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::services::local_music;
 
 #[tauri::command]
 pub async fn scan_local_music(app: AppHandle, dirs: Vec<String>) -> Vec<Value> {
-    let data_dir = app
-        .path()
-        .app_data_dir()
+    let data_dir = crate::services::paths::data_dir(&app)
         .unwrap_or_else(|_| std::env::temp_dir().join("biu-local-music"));
     tauri::async_runtime::spawn_blocking(move || local_music::scan(&dirs, &data_dir))
         .await
@@ -18,9 +16,7 @@ pub async fn scan_local_music(app: AppHandle, dirs: Vec<String>) -> Vec<Value> {
 
 #[tauri::command]
 pub fn delete_local_music_file(app: AppHandle, file_path: String) -> bool {
-    let data_dir = app
-        .path()
-        .app_data_dir()
+    let data_dir = crate::services::paths::data_dir(&app)
         .unwrap_or_else(|_| std::env::temp_dir().join("biu-local-music"));
     local_music::delete_file(&file_path, &data_dir)
 }
