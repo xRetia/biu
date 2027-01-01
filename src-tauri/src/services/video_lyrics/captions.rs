@@ -217,6 +217,8 @@ enum Kind {
     Elsewhere,
     /// 个别字换成了别的字。
     Replaced,
+    /// 还是这些字，位置慢慢挪开了，合成图里已经看不清。
+    Spread,
 }
 
 /// 屏幕上新出现、还没有确认的笔画。移动的背景偶尔也像字，但不会一直停在原来的像素上。
@@ -1048,6 +1050,10 @@ pub(super) struct Tracker {
     /// 摇摆的字幕对不上以后认出的是哪些字、从什么时候开始。
     coming: Option<(u64, Vec<Line>)>,
     probe_at: u64,
+    /// 连续几次没有找到字幕。
+    misses: u8,
+    /// 各行歌词有没有亮到过平常的阈值。
+    lit: Vec<bool>,
 }
 
 impl Tracker {
@@ -1058,6 +1064,7 @@ impl Tracker {
         rows: Vec<Place>,
         layout: Layout,
     ) -> Self {
+        let lit = vec![false; rows.len()];
         Self {
             region,
             contrast,
@@ -1075,6 +1082,8 @@ impl Tracker {
             ghost: None,
             coming: None,
             probe_at: 0,
+            misses: 0,
+            lit,
         }
     }
 
@@ -1288,7 +1297,7 @@ impl Tracker {
         if !force && frames::same_edges(&self.seen, &self.outline) {
             return Ok(None);
         }
-        let mut image = crop.render(self.full, self.contrast, levels.cutoff, levels.expand)?;
+        let image = crop.render(self.full, self.contrast, levels.cutoff, levels.expand)?;
         let expected: Vec<Band> = self
             .rows
             .iter()
@@ -1301,6 +1310,9 @@ impl Tracker {
             })
             .collect();
         let mut best = lines::locate(&image, &expected, self.layout);
+        for (lit, band) in self.lit.iter_mut().zip(&expected) {
+            *lit |= best.lines.iter().any(|l| band.holds(l.top, l.bottom));
+        }
         let bright = best.bright;
         let (mut faint, mut narrow) = (false, None);
         let placed = |lines: &[Line]| {
@@ -1317,7 +1329,7 @@ impl Tracker {
                 && placed(&found.lines)
                 && (found.score > best.score || !placed(&best.lines))
             {
-                (image, best, faint) = (strict, found, true);
+                (best, faint) = (found, true);
             }
         }
         // 字外面有强光，几个字连成一片时会漏掉。收紧阈值，认出的字明显更多才采用。
@@ -1339,12 +1351,53 @@ impl Tracker {
                         && found.lines.len() >= best.lines.len()
                         && size(&found.lines) * 10 > size(&best.lines) * 9)
             {
-                (image, best, narrow) = (strict, found, Some(cutoff));
+                (best, narrow) = (found, Some(cutoff));
+            }
+        }
+        // 画面很亮时平常的阈值也高，很细的笔画会断得连不成行。已知的歌词行有空着的，就放宽再认一次。
+        // 没有字幕的时候不必每次都试，出现的时刻随后会沿历史画面回溯。
+        let filled = |lines: &[Line]| {
+            let taken = |b: &&Band| lines.iter().any(|l| b.holds(l.top, l.bottom));
+            expected.iter().filter(taken).count()
+        };
+        let idle = best.lines.is_empty() && !force && self.held.is_none();
+        if idle {
+            self.misses = (self.misses + 1) % 4;
+        }
+        let wanted = levels.loose.filter(|_| {
+            // 按描边认出来的，只有另一行还空着时才再认。
+            (!faint || filled(&best.lines) > 0)
+                && narrow.is_none()
+                && expected.len() <= 2
+                && filled(&best.lines) < expected.len()
+        });
+        let later = idle && self.misses != 0 && wanted.is_some();
+        if let Some(cutoff) = wanted.filter(|_| !later) {
+            let loose = crop.render(self.full, self.contrast, cutoff, false)?;
+            let mut found = lines::locate(&loose, &expected, self.layout);
+            // 新认出的一行在平常的阈值下也该有不少笔画，只是断开了。整行都暗的是还没唱到的歌词。
+            // 从来没有亮过的那一行，本来就是这么暗。两行都还没有的时候，多半只是画面里的东西。
+            let begun = expected.len() == 1 || filled(&best.lines) > 0;
+            let dim = |line: &Line| {
+                let taken = |l: &Line| overlaps(line, l) || overlaps(l, line);
+                let usual = expected
+                    .iter()
+                    .zip(&self.lit)
+                    .any(|(b, lit)| !lit && b.holds(line.top, line.bottom));
+                !(begun && usual) && !best.lines.iter().any(taken) && !line.is_inked(&image)
+            };
+            found.lines.retain(|line| !dim(line));
+            if filled(&found.lines) > filled(&best.lines) {
+                (best, faint) = (found, false);
             }
         }
         let lines = best.lines;
         if lines.is_empty() {
             std::mem::swap(&mut self.seen, &mut self.outline);
+            if later {
+                // 静止的画面也要留到放宽认过一次为止。
+                self.seen.clear();
+            }
             return Ok(None);
         }
         self.seen.clear();
@@ -1497,6 +1550,7 @@ impl Tracker {
             (false, ..) => Kind::Elsewhere,
             (_, true, _) => Kind::More,
             (.., true) => Kind::Longer,
+            _ if held.smeared(&found, luma) => Kind::Spread,
             _ => {
                 held.pending = None;
                 return Ok(None);
@@ -1515,7 +1569,16 @@ impl Tracker {
                 let Some(mut fresh) = Held::new(time, found, crop, luma)? else {
                     return Ok(None);
                 };
-                fresh.keep_new_strokes(&held.lines);
+                if kind == Kind::Spread {
+                    // 只看挪到了新位置的笔画，一闪而过的图案不会一直停在那里。
+                    let cols = held.grid.cols;
+                    fresh.pairs.retain(|p| {
+                        let at = p.ink as usize;
+                        held.faded(at % cols, at / cols, luma)
+                    });
+                } else {
+                    fresh.keep_new_strokes(&held.lines);
+                }
                 fresh.start = appeared(&fresh, &self.history, held.start);
                 Box::new(Pending {
                     kind,
@@ -1533,8 +1596,10 @@ impl Tracker {
             return Ok(None);
         }
         let since = pending.fresh.start;
-        if kind == Kind::Longer || (kind == Kind::More && since <= held.start) {
-            // 逐字出现，或首帧漏掉的一行。仍是同一屏字幕。
+        if matches!(kind, Kind::Longer | Kind::Spread)
+            || (kind == Kind::More && since <= held.start)
+        {
+            // 逐字出现、字距拉开，或首帧漏掉的一行。仍是同一屏字幕。
             next.start = held.start;
             next.before = held.before.take();
             self.held = Some(next);
@@ -1634,6 +1699,54 @@ impl Held {
             fewer,
             home,
             homes,
+        })
+    }
+
+    /// 画面里这一点是笔画，在合成图里却早已不是。
+    fn faded(&self, tx: usize, ty: usize, luma: &[u8]) -> bool {
+        let (p, grid) = (&self.patch, self.grid);
+        let zoom = p.width as f64 / (p.right - p.left) as f64;
+        let map = |v: usize, origin: usize| (v as f64 - origin as f64) * zoom;
+        let (x, y) = (map(tx * grid.dx, p.left), map(ty * grid.dy, p.top));
+        if x < 0.0 || y < 0.0 || x as usize >= p.width || y as usize >= p.height {
+            return false;
+        }
+        let merged = f32::from(self.fused[y as usize * p.width + x as usize]);
+        let middle = (self.ink_level + self.rim_level) / 2.0;
+        // 比别的字暗一些的字一直都在，合成前后一样亮。
+        let change = (f32::from(luma[ty * grid.cols + tx]) - merged).abs();
+        (merged > middle) != self.bright && change * 2.0 > (self.ink_level - self.rim_level).abs()
+    }
+
+    /// 画面里清清楚楚的字，在合成图里有没有一个字以上已经不见了。
+    fn smeared(&self, found: &Found, luma: &[u8]) -> bool {
+        if self.faint || found.faint || found.bright != self.bright || self.merged == 0 {
+            return false;
+        }
+        let (grid, scale) = (self.grid, self.scale);
+        let span = |from: usize, to: usize, step: usize, count: usize| {
+            let at = |v: usize| (v as f64 / scale / step as f64) as usize;
+            at(from)..(at(to) + 1).min(count)
+        };
+        found.lines.iter().any(|line| {
+            let unit = (line.height() / 2).max(4);
+            let mut chunks = vec![(0, 0); (line.right - line.left) / unit + 2];
+            for ty in span(line.top, line.bottom, grid.dy, grid.rows) {
+                for tx in span(line.left, line.right, grid.dx, grid.cols) {
+                    let x = ((tx * grid.dx) as f64 * scale) as usize;
+                    let y = ((ty * grid.dy) as f64 * scale) as usize;
+                    if line.covers(x, y) {
+                        let (all, gone) = &mut chunks[x.saturating_sub(line.left) / unit];
+                        *all += 1;
+                        *gone += u16::from(self.faded(tx, ty, luma));
+                    }
+                }
+            }
+            // 字和字之间的空隙里没有笔画。
+            chunks.retain(|c| c.0 >= SOLID);
+            chunks
+                .windows(2)
+                .any(|pair| pair.iter().all(|&(all, gone)| gone * 2 > all))
         })
     }
 
@@ -1984,6 +2097,84 @@ mod tests {
         assert_eq!(found.len(), 1);
         let clear = contrasts(&found[0].rows[0]);
         assert!(clear.iter().all(|&c| c > 150), "{clear:?}");
+    }
+
+    #[test]
+    fn letters_drawn_apart_while_they_appear_are_all_kept() {
+        // 刚出现时挤在一起，半秒多以后才拉开到最后的位置。
+        let image = |time: u64| {
+            let still = frame(0, None);
+            let squeeze = 24.0 * (1.0 - time as f64 / 640.0).max(0.0);
+            let mut image = vec![110; W * H];
+            for n in 0..CHARS {
+                let by = squeeze * (1.0 - n as f64 / (CHARS - 1) as f64 * 2.0);
+                let from = LEFT + n * (SIZE + 8) - 4;
+                let to = from.wrapping_add_signed(by.round() as isize);
+                for y in 280..340 {
+                    for x in 0..SIZE + 8 {
+                        let p = still[y * W + from + x];
+                        if p != 110 {
+                            image[y * W + to + x] = p;
+                        }
+                    }
+                }
+            }
+            image
+        };
+        let found = sway(image, |_| 0.0);
+        let row = &found.last().unwrap().rows[0];
+        let clear = contrasts(row);
+        assert!(clear.iter().all(|&c| c > 100), "{clear:?}");
+        let still = sway(|_| frame(0, None), |_| 0.0);
+        let width = still[0].rows[0].fused.width();
+        assert!(row.fused.width().abs_diff(width) <= 12);
+    }
+
+    #[test]
+    fn a_grey_row_is_read_unless_it_has_been_bright_before() {
+        // 上下两行，下面一行可以调暗。
+        let screen = |grey: bool| {
+            let bright = frame(0, None);
+            let mut image = bright.clone();
+            image.copy_within(280 * W..340 * W, 210 * W);
+            for p in &mut image[280 * W..] {
+                if grey && *p > 180 {
+                    *p = 180;
+                }
+            }
+            image
+        };
+        let place = |top: usize| Place {
+            mid: (top + SIZE / 2) as f64 / H as f64 * 100.0,
+            height: SIZE as f64 / H as f64 * 100.0,
+        };
+        let rows = |image: &dyn Fn(u64) -> Option<bool>| -> Vec<usize> {
+            let region = Region {
+                x: 0.0,
+                y: 50.0,
+                width: 100.0,
+                height: 50.0,
+            };
+            let places = vec![place(220), place(290)];
+            let mut tracker = Tracker::new(region, Contrast::Light, places, Layout::Centred);
+            let mut found = Vec::new();
+            for time in (0..4000).step_by(40) {
+                let image = image(time).map_or_else(|| vec![110; W * H], screen);
+                let size = (W as u32, H as u32);
+                found.extend(tracker.frame(time, size, W, &image, 1920).unwrap());
+            }
+            found.extend(tracker.finish(4000));
+            found.iter().map(|c| c.rows.len()).collect()
+        };
+        // 译文一直是灰的。
+        assert_eq!(rows(&|_| Some(true)), [2]);
+        // 唱到时会变亮，灰的是还没唱到的下一句。
+        let sung = |time: u64| match time {
+            0..1600 => Some(false),
+            1600..2200 => None,
+            _ => Some(true),
+        };
+        assert_eq!(rows(&sung), [2, 1]);
     }
 
     #[test]

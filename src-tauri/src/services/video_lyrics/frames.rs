@@ -161,6 +161,8 @@ pub(super) struct Levels {
     pub faint: Option<[u8; 3]>,
     /// 字周围有强光时，几个字会连成一片。这个阈值只留下最亮的笔画。
     pub strict: Option<u8>,
+    /// 笔画很细的字在明亮的画面里达不到平常的阈值，另需尝试的更低阈值。
+    pub loose: Option<u8>,
 }
 
 pub(super) struct Sampler {
@@ -416,6 +418,8 @@ impl<'a> Crop<'a> {
             faint,
             strict: Some((peak - peak / 17) as u8)
                 .filter(|&c| !matches!(contrast, Contrast::Original) && c > cutoff),
+            loose: Some((cutoff - cutoff / 5).max(152))
+                .filter(|&c| !matches!(contrast, Contrast::Original) && c + 16 <= cutoff),
         })
     }
 

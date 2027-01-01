@@ -28,6 +28,26 @@ pub(super) struct Place {
     pub height: f64,
 }
 
+impl Place {
+    /// 各个画面里的同一行，取高度居中的一次。旁边的图案只会让一行显得更高，位置也跟着偏。
+    fn typical(rows: &[&Row]) -> Option<Self> {
+        let mut rows = rows.to_vec();
+        rows.sort_by(|a, b| a.height.total_cmp(&b.height));
+        rows.get(rows.len().saturating_sub(1) / 2).map(|row| Self {
+            mid: row.mid,
+            height: row.height,
+        })
+    }
+
+    fn top(&self) -> f64 {
+        self.mid - self.height / 2.0
+    }
+
+    fn bottom(&self) -> f64 {
+        self.mid + self.height / 2.0
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Row {
     contrast: Contrast,
@@ -124,7 +144,7 @@ fn sightings(frames: &[Vec<Row>], place: Place, wanted: impl Fn(&Row) -> bool) -
 // 竖排字幕的画面先转置，再按一行来找。level 是没有转置的画面里不要求居中的各行，shape 是原画面高与宽之比。
 fn select_vertical(frames: &[Vec<Row>], level: &[Vec<Row>], shape: f64) -> Option<Selection> {
     // 转置后的百分比以画面宽度为准，换算成和横排相同的像素余量。
-    let turned = select(frames, None, shape)?;
+    let turned = select(frames, None, Some(shape))?;
     // 画面里的竖线条比横排更容易凑成一列，至少一半画面在同一列有字才算。
     let column = turned.rows[0]?;
     let seen = sightings(frames, column, |_| true);
@@ -176,7 +196,7 @@ fn select_vertical(frames: &[Vec<Row>], level: &[Vec<Row>], shape: f64) -> Optio
     if level.iter().filter(|rows| !single(rows)).count() * 2 >= seen {
         return None;
     }
-    let across = select(&level, None, 1.0).and_then(|s| s.rows[0]);
+    let across = select(&level, None, None).and_then(|s| s.rows[0]);
     if across.is_some_and(|row| sightings(&level, row, |_| true) >= seen) {
         return None;
     }
@@ -198,7 +218,9 @@ fn select_vertical(frames: &[Vec<Row>], level: &[Vec<Row>], shape: f64) -> Optio
     })
 }
 
-fn select(frames: &[Vec<Row>], fallback: Option<Region>, shape: f64) -> Option<Selection> {
+// 竖排的画面已经转置，column 是原画面高与宽之比。
+fn select(frames: &[Vec<Row>], fallback: Option<Region>, column: Option<f64>) -> Option<Selection> {
+    let shape = column.unwrap_or(1.0);
     let mut tracks = Vec::new();
     let least = frames.len().div_ceil(3).clamp(2, 4);
     for seed in frames.iter().flatten() {
@@ -226,6 +248,9 @@ fn select(frames: &[Vec<Row>], fallback: Option<Region>, shape: f64) -> Option<S
             + usize::from(changing) * 28
             + usize::from(seed.mid >= 70.0) * 2
             + usize::from(seed.contrast == Contrast::Light);
+        let Some(place) = Place::typical(&votes) else {
+            continue;
+        };
         votes.extend(pairs.iter().flatten());
         let top = votes
             .iter()
@@ -238,39 +263,59 @@ fn select(frames: &[Vec<Row>], fallback: Option<Region>, shape: f64) -> Option<S
         // 上下两行经常一起出现，而不是偶尔有一句太长。
         let steady = pairs.len() >= least;
         let halves = pairs.first().copied();
-        tracks.push((score, seed, (top, bottom), halves, steady, changing));
+        tracks.push((score, seed, (top, bottom), halves, steady, changing, place));
     }
+    // 紧贴在歌词上方、只占一小段的小字是注音。竖排的在右边，转置以后在下方。
+    let ruby = |(row, small): (&Row, Place), (over, large): (&Row, Place)| {
+        let gap = if column.is_some() {
+            small.top() - large.bottom()
+        } else {
+            large.top() - small.bottom()
+        };
+        let narrow = |frame: &Vec<Row>| {
+            let small = frame.iter().find(|r| row.matches(r))?;
+            let large = frame.iter().find(|r| over.matches(r) && !row.matches(r))?;
+            Some(small.width * 3.0 < large.width * 2.0)
+        };
+        let close = (small.mid < large.mid) != column.is_some() && gap < small.height;
+        close && small.height * 2.0 < large.height && {
+            let seen: Vec<bool> = frames.iter().filter_map(narrow).collect();
+            seen.iter().filter(|&&n| n).count() * 2 > seen.len()
+        }
+    };
     // 一直不变的是片名。歌词再少也会换，找不到时交给下一轮取样或默认选框。
-    let &(_, best, (mut top, mut bottom), halves, steady, _) =
-        tracks.iter().filter(|t| t.5).max_by_key(|t| t.0)?;
-    let place = |row: &Row| Place {
-        mid: row.mid,
-        height: row.height,
-    };
-    let mut rows = [Some(place(best)), None, None, None];
-    if let Some([upper, lower]) = halves {
-        (rows[1], rows[2]) = (Some(place(upper)), Some(place(lower)));
+    let &(_, best, (mut top, mut bottom), halves, steady, _, main) = tracks
+        .iter()
+        .filter(|t| t.5 && !tracks.iter().any(|o| o.5 && ruby((t.1, t.6), (o.1, o.6))))
+        .max_by_key(|t| t.0)?;
+    let mut rows = [Some(main), None, None, None];
+    if let Some(halves) = halves {
+        [rows[1], rows[2]] = halves.map(|half| Place::typical(&[half]));
     }
-    // 单独一行时，译文紧跟在这一行旁边，会落在上下两行的范围里。
-    let (above, below) = match halves {
-        Some(_) => (best.mid - best.height / 2.0, best.mid + best.height / 2.0),
-        None => (top, bottom),
-    };
     let half = |row: &Row| halves.is_some_and(|h| h.iter().any(|x| x.matches(row)));
+    let (upper, lower) = (top, bottom);
     // 合并相邻的双语两行。较远的片名、进度条仍留在选框之外。
     let pair = tracks
         .iter()
-        .filter(|&&(_, row, (a, b), _, _, changing)| {
+        .filter(|&&(_, row, (a, b), _, _, changing, place)| {
+            // 一直不变的多半是片名，和歌词的范围稍有重叠就不算。
+            let apart = if changing || halves.is_some() {
+                place.bottom() <= main.top() || place.top() >= main.bottom()
+            } else {
+                b <= upper || a >= lower
+            };
             row.contrast == best.contrast
                 // 两行已经齐了，一直不变的片名不算。
                 && (changing || !steady)
-                && (b <= above || a >= below)
+                // 单独一行时，译文紧跟在这一行旁边，会落在上下两行的范围里。
+                && apart
                 && !half(row)
-                && (row.mid - best.mid).abs() <= (best.height.max(row.height) * 2.5).min(14.0)
+                && !ruby((row, place), (best, main))
+                && (place.mid - main.mid).abs() <= (main.height.max(place.height) * 2.5).min(14.0)
         })
         .max_by_key(|t| t.0);
-    if let Some(&(_, row, (a, b), ..)) = pair {
-        rows[if halves.is_none() { 1 } else { 3 }] = Some(place(row));
+    if let Some(&(_, _, (a, b), .., place)) = pair {
+        rows[if halves.is_none() { 1 } else { 3 }] = Some(place);
         top = top.min(a);
         bottom = bottom.max(b);
     }
@@ -353,13 +398,13 @@ pub(super) fn detect(path: &Path, fallback: Region, enhanced: bool) -> Option<Se
             return None;
         }
         // 只在最后才出现的是制作名单。
-        let found = select(&all, Some(fallback), 1.0)?;
+        let found = select(&all, Some(fallback), None)?;
         let Region { y, height, .. } = found.region;
         let inside = |r: &Row| r.contrast == found.contrast && (y..y + height).contains(&r.mid);
         let early = |(rows, t): (&Vec<Row>, &u64)| t * 4 < duration * 3 && rows.iter().any(inside);
         all.iter().zip(&at).any(early).then_some(found)
     };
-    select(&frames, Some(fallback), 1.0)
+    select(&frames, Some(fallback), None)
         .or_else(vertical)
         .or_else(again)
 }
@@ -415,7 +460,7 @@ mod tests {
             (336, true),
         ] {
             let frames = [4, 5, 9].map(|n| frame(light, &[(top, n)]));
-            let found = select(&frames, Some(DEFAULT), 1.0).unwrap();
+            let found = select(&frames, Some(DEFAULT), None).unwrap();
             let region = found.region;
             assert_eq!(
                 found.contrast,
@@ -440,10 +485,79 @@ mod tests {
         for n in [4, 8, 6] {
             frames.push(frame(true, &[(120, n), (160, n + 1), (298, 12)]));
         }
-        let region = select(&frames, Some(DEFAULT), 1.0).unwrap().region;
+        let region = select(&frames, Some(DEFAULT), None).unwrap().region;
         assert!(region.y < 120.0 / 3.6);
         assert!(region.y + region.height > 182.0 / 3.6);
         assert!(region.y + region.height < 298.0 / 3.6);
+    }
+
+    #[test]
+    fn small_kana_above_a_line_and_a_fixed_title_are_not_a_second_line() {
+        let row = |mid: f64, height: f64, width: f64| Row {
+            contrast: Contrast::Light,
+            mid,
+            height,
+            width,
+            ink: [width as u32; 16],
+        };
+        let line = |width: f64| row(80.0, 6.0, width);
+        let count = |frames: &[Vec<Row>]| {
+            let found = select(frames, Some(DEFAULT), None).unwrap();
+            found.rows.iter().flatten().count()
+        };
+        // 注音有时和下面的字连在一起，被当成更高的一行。
+        let kana = |width: f64| vec![line(width), row(75.0, 2.4, width * 0.3)];
+        let tall = |width: f64| vec![row(78.5, 9.0, width)];
+        let frames = [kana(40.0), kana(60.0), tall(50.0), kana(70.0), kana(30.0)];
+        assert_eq!(count(&frames), 1);
+        // 每次取样都有注音时，票数和歌词一样多，仍以歌词为准。
+        let frames = [40.0, 60.0, 50.0, 70.0, 30.0].map(kana);
+        let found = select(&frames, Some(DEFAULT), None).unwrap();
+        assert!(found.rows[0].unwrap().mid == 80.0 && found.rows[1].is_none());
+        // 竖排的注音在右边，转置以后在下方。左边的小字是另一列。
+        let after = |width: f64| vec![line(width), row(85.0, 2.4, width * 0.3)];
+        let columns = |frames: [Vec<Row>; 5]| {
+            let found = select(&frames, None, Some(1.0)).unwrap();
+            found.rows.iter().flatten().count()
+        };
+        assert_eq!(columns([40.0, 60.0, 50.0, 70.0, 30.0].map(after)), 1);
+        assert_eq!(columns(frames), 2);
+        // 一样宽的小字是译文。
+        let translated = |width: f64| vec![line(width), row(75.0, 2.4, width + 4.0)];
+        let frames = [40.0, 60.0, 50.0, 70.0, 30.0].map(translated);
+        assert_eq!(count(&frames), 2);
+        // 一直不变的片名，和歌词的范围稍有重叠。
+        let titled = |width: f64| vec![line(width), row(74.0, 5.0, 20.0)];
+        let frames = [
+            titled(40.0),
+            titled(60.0),
+            tall(50.0),
+            titled(70.0),
+            titled(30.0),
+        ];
+        assert_eq!(count(&frames), 1);
+    }
+
+    #[test]
+    fn a_picture_taken_for_part_of_one_line_does_not_hide_the_line_below() {
+        let row = |mid: f64, height: f64, width: f64| Row {
+            contrast: Contrast::Light,
+            mid,
+            height,
+            width,
+            ink: [width as u32; 16],
+        };
+        let pair = |width: f64| vec![row(82.5, 11.0, width), row(93.8, 7.0, width + 8.0)];
+        // 有两次取样把字旁边的图案算进了上面一行的高度。
+        let tall = |width: f64| vec![row(83.3, 16.0, width), row(93.8, 7.0, width + 8.0)];
+        let frames = [pair(40.0), pair(60.0), tall(50.0), tall(70.0), pair(30.0)];
+        let found = select(&frames, Some(DEFAULT), None).unwrap();
+        let mut rows: Vec<Place> = found.rows.iter().flatten().copied().collect();
+        rows.sort_by(|a, b| a.mid.total_cmp(&b.mid));
+        assert_eq!(rows.len(), 2);
+        assert!((rows[0].mid - 82.5).abs() < 0.5 && (rows[0].height - 11.0).abs() < 0.5);
+        assert!((rows[1].mid - 93.8).abs() < 0.5);
+        assert!(found.region.y + found.region.height > 97.0);
     }
 
     #[test]
@@ -453,7 +567,7 @@ mod tests {
         let double = |n| frame(true, &[(224, n), (256, n - 2)]);
         // 两种排法各自的票数都不够，合起来才是同一处字幕。
         let few = [vec![blank(); 5], vec![single(8), double(11), single(5)]].concat();
-        let found = select(&few, Some(DEFAULT), 1.0).unwrap();
+        let found = select(&few, Some(DEFAULT), None).unwrap();
         let Region { y, height, .. } = found.region;
         assert!(y < 224.0 / 3.6 && y + height > 278.0 / 3.6, "{y} {height}");
         let mut mids: Vec<f64> = found.rows.iter().flatten().map(|r| r.mid * 3.6).collect();
@@ -465,19 +579,19 @@ mod tests {
 
         // 第一轮只碰到两次，加密取样后够数。
         let sparse = [vec![blank(); 6], vec![single(8), double(11)]].concat();
-        assert!(select(&sparse, Some(DEFAULT), 1.0).is_none());
+        assert!(select(&sparse, Some(DEFAULT), None).is_none());
         let more = [vec![blank(); 6], vec![single(6), double(9)]].concat();
-        assert!(select(&[sparse.clone(), more].concat(), Some(DEFAULT), 1.0).is_some());
+        assert!(select(&[sparse.clone(), more].concat(), Some(DEFAULT), None).is_some());
         // 只有片名一直不变时不算，第一轮每个画面都有它也一样。
         let title = [vec![blank(); 12], vec![single(8); 4]].concat();
-        assert!(select(&title, Some(DEFAULT), 1.0).is_none());
+        assert!(select(&title, Some(DEFAULT), None).is_none());
         let cover = |lyric: &[(u32, u32)]| frame(true, &[&[(24, 10)], lyric].concat());
         let covered = [
             vec![cover(&[]); 6],
             vec![cover(&[(300, 7)]), cover(&[(300, 9)])],
         ]
         .concat();
-        assert!(select(&covered, Some(DEFAULT), 1.0).is_none());
+        assert!(select(&covered, Some(DEFAULT), None).is_none());
     }
 
     #[test]
@@ -552,14 +666,14 @@ mod tests {
 
     #[test]
     fn blank_frames_and_unrelated_single_sightings_leave_the_caller_in_control() {
-        assert!(select(&[], Some(DEFAULT), 1.0).is_none());
+        assert!(select(&[], Some(DEFAULT), None).is_none());
         let blank = frame(true, &[]);
         let candidates = frame(true, &[(165, 6), (205, 7)]);
         assert!(!candidates.is_empty());
         assert!(select(
             &[blank, candidates, frame(false, &[(165, 8)])],
             Some(DEFAULT),
-            1.0
+            None
         )
         .is_none());
     }

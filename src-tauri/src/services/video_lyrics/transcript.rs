@@ -25,6 +25,8 @@ const MAX_INK: usize = 32 * 1024 * 1024;
 const MAX_LINES: usize = 8000;
 /// 真正的一句歌词不会这么短。
 const BLUR_MS: u64 = 500;
+/// 一闪而过，来不及看清。
+const FLASH_MS: u64 = 200;
 const STRAY_MS: u64 = 1000;
 const MAX_TEXT: usize = 1024 * 1024;
 /// 本机读不出、交给看图模型辨认的画面上限，避免背景复杂的视频产生大量无用请求。
@@ -72,6 +74,13 @@ struct Group {
     rows: Vec<(usize, usize)>,
 }
 
+impl Entry {
+    /// 在同一行的高度上。
+    fn level_with(&self, other: &Self) -> bool {
+        (self.mid - other.mid).abs() < self.height * 0.5
+    }
+}
+
 impl Draft {
     /// 本机读出了文字的各行。启用看图模型时，同一屏里可能还有只留了画面的行。
     fn read(&self) -> impl Iterator<Item = &Entry> {
@@ -86,7 +95,7 @@ impl Draft {
         }
         let better = if self.same_text(&next) {
             next.weakest() > self.weakest()
-        } else if self.is_blur_of(&next) || self.is_start_of(&next) {
+        } else if self.is_blur_of(&next) || self.is_flash_of(&next) || self.is_part_of(&next) {
             true
         } else if next.is_blur_of(self) {
             false
@@ -122,25 +131,45 @@ impl Draft {
 
     /// 淡入淡出的几百毫秒里字还很浅，可能单独成段，并且读错个别字。
     fn is_blur_of(&self, clear: &Self) -> bool {
-        self.end < self.start + BLUR_MS
-            && self.weakest() < LIKELY.min(clear.weakest())
-            && self
-                .read()
-                .all(|row| clear.read().any(|r| r.text.resembles(&row.text)))
+        self.is_brief() && self.weakest() < LIKELY.min(clear.weakest()) && self.resembles(clear)
     }
 
-    /// 字幕逐字出现时，最先露出的几个字会单独成段。它们在同一行的同一高度，并且原样包含在下一段里。
-    fn is_start_of(&self, whole: &Self) -> bool {
-        self.end < self.start + BLUR_MS
-            && self.read().all(|row| {
-                let part = row.text.classes();
-                whole.read().any(|r| {
-                    let all = r.text.classes();
-                    (r.mid - row.mid).abs() < r.height * 0.5
-                        && all.len() > part.len()
-                        && all.windows(part.len()).any(|w| w == part)
-                })
+    /// 一闪而过，和停留得久的那一段只差个别字。认得更全的留给后面决定。
+    fn is_flash_of(&self, clear: &Self) -> bool {
+        self.end < self.start + FLASH_MS
+            && !clear.is_brief()
+            && !clear.is_within(self)
+            && self.resembles(clear)
+    }
+
+    fn resembles(&self, other: &Self) -> bool {
+        self.read()
+            .all(|row| other.read().any(|r| r.text.resembles(&row.text)))
+    }
+
+    /// 字幕逐字出现或者字距还在拉开时，认出的几个字会单独成段，短得不会是一句歌词。
+    fn is_part_of(&self, whole: &Self) -> bool {
+        self.is_brief() && self.is_within(whole)
+    }
+
+    /// 每一行都在另一段的同一高度上，字也都在那一行里。
+    fn is_within(&self, whole: &Self) -> bool {
+        self.read().all(|row| {
+            whole.read().any(|r| {
+                r.level_with(row)
+                    && (row.text.is_part_of(&r.text) || row.text.classes() == r.text.classes())
             })
+        })
+    }
+
+    /// 里面有没有这一行字，位置也一样。
+    fn shows(&self, row: &Entry) -> bool {
+        self.read()
+            .any(|r| r.level_with(row) && r.text.classes() == row.text.classes())
+    }
+
+    fn is_brief(&self) -> bool {
+        self.end < self.start + BLUR_MS
     }
 
     fn weakest(&self) -> f32 {
@@ -175,6 +204,190 @@ fn without_strays(mut drafts: Vec<Draft>) -> Vec<Draft> {
     }
     drafts.retain(|d| !d.rows.is_empty());
     drafts
+}
+
+// 一直挂在角落里的转载声明之类的小字，没有歌词时会被单独认出来。它有自己的一行，比歌词小得多，
+// 从头到尾都是同一句，多半的间奏里都在。反复唱的几个字、只在唱到时才出现的译文都不是这样。
+fn without_notices(mut drafts: Vec<Draft>) -> Vec<Draft> {
+    /// 没有这么多不同的字，不像是一句声明。
+    const WORDS: usize = 8;
+    /// 同一个位置上认出来的各行，以哪一屏的哪一行表示。
+    struct Spot {
+        mid: f32,
+        height: f32,
+        rows: Vec<(usize, usize)>,
+        varied: bool,
+    }
+    let at = |&(i, k): &(usize, usize)| &drafts[i].rows[k];
+    let mut spots: Vec<Spot> = Vec::new();
+    for (i, draft) in drafts.iter().enumerate() {
+        for (k, row) in draft.rows.iter().enumerate() {
+            if row.text.glyphs.is_empty() {
+                continue;
+            }
+            let here = |s: &&mut Spot| {
+                (s.mid - row.mid).abs() < s.height.min(row.height) * 0.5
+                    && s.height <= row.height * 1.5
+                    && row.height <= s.height * 1.5
+            };
+            match spots.iter_mut().find(here) {
+                Some(spot) => spot.rows.push((i, k)),
+                None => spots.push(Spot {
+                    mid: row.mid,
+                    height: row.height,
+                    rows: vec![(i, k)],
+                    varied: false,
+                }),
+            }
+        }
+    }
+    for spot in &mut spots {
+        let mut heights: Vec<f32> = spot.rows.iter().map(|r| at(r).height).collect();
+        heights.sort_by(f32::total_cmp);
+        spot.height = heights[(heights.len() - 1) / 2];
+        let first = &at(&spot.rows[0]).text;
+        spot.varied = !spot.rows.iter().all(|r| at(r).text.repeats(first));
+    }
+    let lyrics = spots.iter().filter(|s| s.varied);
+    let Some(main) = lyrics.max_by_key(|s| s.rows.len()) else {
+        return drafts;
+    };
+    // 没有歌词的各段时间。
+    let mut sung: Vec<(u64, u64)> = spots
+        .iter()
+        .filter(|s| s.varied)
+        .flat_map(|s| s.rows.iter().map(|r| (drafts[r.0].start, drafts[r.0].end)))
+        .collect();
+    sung.sort_unstable();
+    let gaps: Vec<(u64, u64)> = sung
+        .windows(2)
+        .map(|w| (w[0].1, w[1].0))
+        .filter(|g| g.0 + BLUR_MS <= g.1)
+        .collect();
+    let notice = |s: &&Spot| {
+        let within = |g: &&(u64, u64)| {
+            s.rows
+                .iter()
+                .any(|r| drafts[r.0].start < g.1 && g.0 < drafts[r.0].end)
+        };
+        let alone = |r: &&(usize, usize)| drafts[r.0].read().count() == 1;
+        let apart = |m: &Spot| (s.mid - m.mid).abs() >= (s.height + m.height) / 2.0;
+        !s.varied
+            && s.height * 3.0 <= main.height * 2.0
+            && s.rows.len() >= 3
+            && s.rows.iter().filter(alone).count() >= 2
+            && gaps.iter().filter(within).count() * 2 >= gaps.len()
+            && spots.iter().filter(|m| m.varied).all(apart)
+            && at(&s.rows[0]).text.variety() >= WORDS
+    };
+    let mut unwanted: Vec<(usize, usize)> = spots
+        .iter()
+        .filter(notice)
+        .flat_map(|s| s.rows.iter().copied())
+        .collect();
+    // 从后往前去掉，前面的编号不变。
+    unwanted.sort_unstable();
+    for (i, k) in unwanted.into_iter().rev() {
+        drafts[i].rows.remove(k);
+    }
+    drafts.retain(|d| !d.rows.is_empty());
+    drafts
+}
+
+/// 依次合并首尾相接的同一句。
+fn joined(drafts: Vec<Draft>) -> Vec<Draft> {
+    let mut kept: Vec<Draft> = Vec::new();
+    for draft in drafts {
+        if let Some(draft) = match kept.last_mut() {
+            Some(last) => last.join(draft),
+            None => Some(draft),
+        } {
+            kept.push(draft);
+        }
+    }
+    kept
+}
+
+// 双语两行往往不在同一时刻换，中间有一两百毫秒是前一句的一行配着后一句的另一行，单独成段没有意义。
+// 换的一刹那认全了、随后有的字或有一行看不清的，仍是那一屏。退场时只剩几个字的，仍是前一屏。
+fn without_handovers(drafts: Vec<Draft>) -> Vec<Draft> {
+    let mut kept: Vec<Draft> = Vec::new();
+    let mut drafts = drafts.into_iter().peekable();
+    while let Some(draft) = drafts.next() {
+        if !draft.is_brief() || draft.blank() {
+            kept.push(draft);
+            continue;
+        }
+        let mut next = drafts
+            .peek_mut()
+            .filter(|n| n.start <= draft.end + 40 && !n.blank());
+        let pause = |l: &Draft| l.end + 40 < draft.start;
+        if let Some(last) = kept.last_mut().filter(|l| !pause(l)) {
+            // 已经有一行换成了后一屏的，算后一屏的开头。
+            let arrived = |n: &Draft| draft.read().any(|r| n.shows(r) && !last.shows(r));
+            if draft.is_part_of(last)
+                || draft.is_flash_of(last) && !next.as_deref().is_some_and(arrived)
+            {
+                last.end = draft.end;
+                continue;
+            }
+        }
+        if let Some(next) = next.as_deref_mut() {
+            let last = kept.last().filter(|l| l.end + BLUR_MS >= draft.start);
+            // 前一句的那一行可能读得稍有不同，或者只剩几个字。停顿以后又唱一遍的，是后一句自己的。
+            let stale = |row: &Entry| {
+                let again = || {
+                    next.read().any(|n| {
+                        n.level_with(row)
+                            && (n.text.is_part_of(&row.text)
+                                || n.text.classes() == row.text.classes())
+                    })
+                };
+                last.is_some_and(|l| {
+                    let left = |r: &Entry| {
+                        r.level_with(row)
+                            && (r.text.resembles(&row.text) || row.text.is_part_of(&r.text))
+                    };
+                    l.read().any(left) && !(pause(l) && again())
+                })
+            };
+            let whole = || {
+                next.read().all(|row| draft.shows(row))
+                    || next.read().count() == draft.read().count() && next.is_within(&draft)
+            };
+            let close = last.is_some_and(|l| !pause(l));
+            if draft.read().any(|row| next.shows(row))
+                && draft
+                    .read()
+                    .all(|row| next.shows(row) || close && stale(row))
+            {
+                next.start = draft.start;
+                continue;
+            }
+            if draft.weakest() >= LIKELY && !draft.read().any(stale) && whole() {
+                next.start = draft.start;
+                next.rows = draft.rows;
+                continue;
+            }
+        }
+        // 到最后才认全，或者末尾多认出一点的，仍是前一屏。
+        let fuller = |l: &&mut Draft| {
+            !pause(l)
+                && !l.blank()
+                && l.read().count() == draft.read().count()
+                && l.is_within(&draft)
+        };
+        match kept.last_mut().filter(fuller) {
+            Some(last) => {
+                last.end = draft.end;
+                if next.is_none() && draft.weakest() >= LIKELY {
+                    last.rows = draft.rows;
+                }
+            }
+            None => kept.push(draft),
+        }
+    }
+    kept
 }
 
 pub(super) struct Transcript {
@@ -528,20 +741,12 @@ impl Transcript {
         client: Option<&Client>,
         progress: impl Fn(usize, usize) + Sync,
     ) -> (Vec<Verse>, Option<Report>) {
-        let mut drafts: Vec<Draft> = Vec::new();
-        let kept = without_strays(std::mem::take(&mut self.drafts));
+        let kept = without_notices(without_strays(std::mem::take(&mut self.drafts)));
         let (kept, blank): (Vec<_>, Vec<_>) =
             kept.into_iter().partition(|d| d.read().next().is_some());
         // 画面里的杂字去掉以后，整屏都没有读出来。
         self.unread.extend(blank);
-        for draft in kept {
-            if let Some(draft) = match drafts.last_mut() {
-                Some(last) => last.join(draft),
-                None => Some(draft),
-            } {
-                drafts.push(draft);
-            }
-        }
+        let mut drafts = joined(without_handovers(joined(kept)));
         let symbol = |class| self.model.symbol(class).to_owned();
         let mut sheets: Vec<Sheet> = drafts
             .iter_mut()
@@ -649,6 +854,161 @@ mod tests {
     }
 
     #[test]
+    fn a_small_notice_that_never_changes_is_not_part_of_the_lyrics() {
+        const NOTICE: [u16; 9] = [51, 52, 53, 54, 55, 56, 57, 58, 59];
+        let small = |start: u64, mid: f32, classes: &[u16]| {
+            let mut row = draft(start, start + 400, mid, classes);
+            row.rows[0].height = 20.0;
+            row
+        };
+        // 五句歌词，每句后面空着的时候只剩下那一行小字。
+        let song = |mid: f32, texts: &[&[u16]], alone: bool| -> usize {
+            let mut all = Vec::new();
+            for n in 0..5u16 {
+                let start = u64::from(n) * 2_000;
+                let mut lyric = draft(start, start + 1_500, 100.0, &[n, n + 1]);
+                let text = texts.get(usize::from(n)).copied();
+                if let Some(text) = text.filter(|_| !alone) {
+                    lyric.rows.extend(small(start, mid, text).rows);
+                }
+                all.push(lyric);
+                if let Some(text) = text.filter(|_| alone) {
+                    all.push(small(start + 1_500, mid, text));
+                }
+            }
+            let kept = without_notices(all);
+            kept.iter().map(|d| d.rows.len()).sum()
+        };
+        let same: [&[u16]; 5] = [&NOTICE; 5];
+        assert_eq!(song(190.0, &same[..3], true), 5);
+        // 和歌词一样多，或者有一次多认出旁边的几个字，也一样。
+        assert_eq!(song(190.0, &same, true), 5);
+        let longer: Vec<u16> = (48..62).collect();
+        assert_eq!(song(190.0, &[&NOTICE, &longer, &NOTICE], true), 5);
+        // 内容会变的是译文。总和歌词一起出现的，是反复唱的那一句的译文。
+        let other: Vec<u16> = (70..79).collect();
+        assert_eq!(song(190.0, &[&NOTICE, &other, &NOTICE], true), 8);
+        assert_eq!(song(190.0, &same[..3], false), 8);
+        // 就在歌词那一行上的，是没有高个子字母的和声。
+        assert_eq!(song(104.0, &same[..3], true), 8);
+        // 反复唱的几个字，总共没有几个不同的字。
+        let hook: &[u16] = &[7, 8, 7, 8, 7, 8, 7, 8, 7, 8];
+        assert_eq!(song(190.0, &[hook; 3], true), 8);
+        // 只在副歌后面出现、别的间奏里都没有的，是和声。
+        let mut all: Vec<Draft> = (0..12u16)
+            .map(|n| {
+                let start = u64::from(n) * 2_000;
+                draft(start, start + 1_500, 100.0, &[n, n + 1])
+            })
+            .collect();
+        for n in [9, 5, 1] {
+            all.insert(n + 1, small(n as u64 * 2_000 + 1_500, 190.0, &NOTICE));
+        }
+        assert_eq!(without_notices(all).len(), 15);
+    }
+
+    #[test]
+    fn two_rows_changing_a_moment_apart_do_not_make_a_screen_of_their_own() {
+        // 上面一行和下面一行，各用一个字代表。
+        let both = |start: u64, end: u64, upper: u16, lower: u16| {
+            let mut both = draft(start, end, 60.0, &[upper, 9]);
+            both.rows.extend(draft(start, end, 120.0, &[lower, 8]).rows);
+            both
+        };
+        let screens = |drafts: Vec<Draft>| -> Vec<(u64, u64, usize)> {
+            let kept = without_handovers(drafts);
+            kept.iter()
+                .map(|d| (d.start, d.end, d.rows.len()))
+                .collect()
+        };
+        let (first, last) = (|| both(0, 2_000, 1, 2), || both(2_150, 4_000, 3, 4));
+        // 下面一行先换。
+        let found = screens(vec![first(), both(2_000, 2_150, 1, 4), last()]);
+        assert_eq!(found, [(0, 2_000, 2), (2_000, 4_000, 2)]);
+        // 停留得久，或者有一行前后都没有，照样留着。
+        let found = screens(vec![first(), both(2_000, 2_150, 1, 5), last()]);
+        assert_eq!(found.len(), 3);
+        let held = screens(vec![both(0, 1_000, 1, 2), both(1_000, 2_150, 1, 4), last()]);
+        assert_eq!(held.len(), 3);
+        // 刚换上时认全了两行，随后只剩下面一行认得出。
+        let lower = || draft(2_150, 4_000, 120.0, &[4, 8]);
+        let found = screens(vec![first(), both(2_000, 2_150, 3, 4), lower()]);
+        assert_eq!(found, [(0, 2_000, 2), (2_000, 4_000, 2)]);
+        // 两句只差几个字时，一闪而过的那一屏不能改掉前后两句。
+        let rows = |start: u64, end: u64, upper: &[u16], lower: &[u16]| {
+            let mut both = draft(start, end, 60.0, upper);
+            both.rows.extend(draft(start, end, 120.0, lower).rows);
+            both
+        };
+        for (upper, lower) in [
+            ([1, 2].as_slice(), [1, 2, 1, 2].as_slice()),
+            (&[1, 2, 1, 2], &[1, 2]),
+        ] {
+            let all = vec![
+                rows(0, 2_000, upper, &[5, 6]),
+                rows(2_000, 2_150, lower, &[5, 6]),
+                rows(2_150, 4_000, lower, &[5, 6, 5, 6]),
+            ];
+            let kept = joined(without_handovers(joined(all)));
+            let text = |i: usize, k: usize| kept[i].rows[k].text.classes();
+            assert_eq!(kept.len(), 2);
+            assert_eq!((text(0, 0), text(1, 0)), (upper.to_vec(), lower.to_vec()));
+            assert_eq!((text(0, 1), text(1, 1)), (vec![5, 6], vec![5, 6, 5, 6]));
+        }
+        // 上面一行是前一句的，已经走了，不能带到后面。
+        let found = screens(vec![first(), both(2_000, 2_150, 1, 4), lower()]);
+        assert_eq!(found, [(0, 2_000, 2), (2_000, 4_000, 1)]);
+        // 正在退场的那一行只剩几个字，或者读错了个别字，也一样。
+        let long = || rows(0, 2_000, &[1, 2, 3, 4, 5, 6], &[2, 8]);
+        for upper in [[5, 6].as_slice(), &[1, 2, 3, 4, 5, 7]] {
+            let fading = rows(2_000, 2_200, upper, &[4, 8]);
+            let found = screens(vec![long(), fading, draft(2_200, 5_000, 120.0, &[4, 8])]);
+            assert_eq!(found, [(0, 2_000, 2), (2_000, 5_000, 1)]);
+            let fading = rows(2_000, 2_200, upper, &[4, 8]);
+            let found = screens(vec![long(), fading, both(2_200, 5_000, 3, 4)]);
+            assert_eq!(found, [(0, 2_000, 2), (2_000, 5_000, 2)]);
+        }
+        // 前后两句很像时，先换上来的那一行算后一句的。
+        let screen = |start: u64, end: u64, upper: u16, lower: u16| {
+            rows(start, end, &[1, 2, 3, 4, upper], &[5, 6, 7, 8, lower])
+        };
+        let all = vec![
+            screen(0, 2_000, 10, 20),
+            screen(2_000, 2_150, 11, 20),
+            screen(2_150, 4_000, 11, 21),
+        ];
+        let kept = joined(without_handovers(joined(all)));
+        assert_eq!((kept.len(), kept[0].end, kept[1].start), (2, 2_000, 2_000));
+    }
+
+    #[test]
+    fn a_short_screen_after_a_long_one_stays_with_it() {
+        // 末尾一闪而过、读错一个字的，仍是前一句。
+        let long = || draft(0, 3_000, 100.0, &[1, 2, 3, 4, 5]);
+        let merge = |drafts: Vec<Draft>| joined(without_handovers(joined(drafts)));
+        let kept = merge(vec![long(), draft(3_000, 3_150, 100.0, &[1, 2, 3, 4, 6])]);
+        assert_eq!((kept.len(), kept[0].end), (1, 3_150));
+        assert_eq!(kept[0].rows[0].text.classes(), [1, 2, 3, 4, 5]);
+        // 最后才认全的，用认全的字。后面紧接着另一句时，多出来的可能是那一句的。
+        let full = || draft(3_000, 3_300, 100.0, &[1, 2, 3, 4, 5, 6]);
+        let kept = merge(vec![long(), full()]);
+        assert_eq!((kept.len(), kept[0].end), (1, 3_300));
+        assert_eq!(kept[0].rows[0].text.glyphs.len(), 6);
+        let other = draft(3_300, 5_000, 100.0, &[11, 12, 13]);
+        let kept = merge(vec![long(), full(), other]);
+        assert_eq!((kept.len(), kept[0].end), (2, 3_300));
+        assert_eq!(kept[0].rows[0].text.glyphs.len(), 5);
+        // 停顿以后又唱一遍，刚出现时认全了，随后只认出一半。
+        let kept = merge(vec![
+            long(),
+            draft(3_300, 3_600, 100.0, &[1, 2, 3, 4, 5]),
+            draft(3_600, 6_000, 100.0, &[3, 4, 5]),
+        ]);
+        assert_eq!((kept.len(), kept[1].start, kept[1].end), (2, 3_300, 6_000));
+        assert_eq!(kept[1].rows[0].text.glyphs.len(), 5);
+    }
+
+    #[test]
     fn a_line_left_for_the_vision_model_does_not_change_how_screens_are_joined() {
         let with_unread = |mut draft: Draft| {
             draft.rows.insert(
@@ -670,6 +1030,12 @@ mod tests {
         let mut first = with_unread(draft(1_000, 2_000, 100.0, &[7, 8]));
         assert!(first.join(draft(2_000, 3_000, 100.0, &[7, 8])).is_none());
         assert_eq!((first.end, first.rows.len()), (3_000, 2));
+        // 退场时只剩几个字，仍算这一句，没读出的那一行也还在。
+        let whole = with_unread(draft(1_000, 3_000, 100.0, &[7, 8, 9]));
+        let rest = draft(3_000, 3_300, 100.0, &[8, 9]);
+        let after = with_unread(draft(3_300, 5_000, 100.0, &[4, 5]));
+        let kept = without_handovers(vec![whole, rest, after]);
+        assert_eq!((kept.len(), kept[0].end, kept[0].rows.len()), (2, 3_300, 2));
         // 没读出的那一行后来才出现，也要留下，并按上下顺序排在前面。
         let mut late = draft(1_000, 2_000, 100.0, &[7, 8]);
         assert!(late
@@ -717,12 +1083,47 @@ mod tests {
         assert!(first.join(whole()).is_none());
         assert_eq!((first.start, first.end), (1_000, 3_000));
         assert_eq!(first.rows[0].text.classes(), [7, 8, 9, 5, 6]);
+        // 中间漏了一个字也一样。
+        let mut first = draft(1_000, 1_300, 100.0, &[7, 9, 6]);
+        assert!(first.join(whole()).is_none());
+        assert_eq!(first.rows[0].text.classes(), [7, 8, 9, 5, 6]);
+        // 先短暂地认全，随后有的字看不清了，以读得清楚的那一段为准。
+        let brief = || draft(1_000, 1_300, 100.0, &[7, 8, 9, 5, 6]);
+        let partial = || draft(1_300, 3_000, 100.0, &[8, 9]);
+        let kept = without_handovers(vec![brief(), partial()]);
+        assert_eq!((kept.len(), kept[0].start, kept[0].end), (1, 1_000, 3_000));
+        assert_eq!(kept[0].rows[0].text.classes(), [7, 8, 9, 5, 6]);
+        let mut unsure = brief();
+        unsure.rows[0].text.glyphs[0].options[0].1 = 0.7;
+        assert_eq!(without_handovers(vec![unsure, partial()]).len(), 2);
+        // 退场时只剩几个字，仍是前一句。
+        let last = draft(3_000, 3_300, 100.0, &[9, 5]);
+        let kept = without_handovers(vec![whole(), last]);
+        assert_eq!((kept.len(), kept[0].end), (1, 3_300));
+        // 新的一句先露出的几个字，前一句里也有，仍算新的一句。
+        let next = [draft(3_000, 3_300, 100.0, &[9, 5]), {
+            draft(3_300, 5_000, 100.0, &[9, 5, 4])
+        }];
+        let kept = joined(without_handovers(joined(
+            [whole()].into_iter().chain(next).collect(),
+        )));
+        assert_eq!((kept.len(), kept[0].end, kept[1].start), (2, 3_000, 3_000));
+        // 两段都够长，是意思不同的两句。
+        let mut long = draft(1_000, 1_600, 100.0, &[7, 8]);
+        assert!(long.join(draft(1_600, 3_000, 100.0, &[7, 8, 9])).is_some());
+        // 一闪而过、只差个别字的，以停留得久的那一段为准。
+        let mut flash = draft(1_150, 1_300, 100.0, &[7, 8, 9, 5, 4]);
+        assert!(flash.join(whole()).is_none());
+        assert_eq!(flash.rows[0].text.classes(), [7, 8, 9, 5, 6]);
+        let fuller = draft(1_150, 1_300, 100.0, &[7, 8, 9, 5, 6, 4]);
+        let kept = joined(without_handovers(joined(vec![fuller, whole()])));
+        assert_eq!((kept.len(), kept[0].rows[0].text.glyphs.len()), (1, 6));
         // 停留较久、不在同一行、中间有间隔，或后一句没有这些字时，各自成句。
         for mut other in [
             draft(700, 1_300, 100.0, &[9, 5]),
             draft(1_000, 1_300, 180.0, &[9, 5]),
             draft(1_000, 1_200, 100.0, &[9, 5]),
-            draft(1_000, 1_300, 100.0, &[9, 6]),
+            draft(1_000, 1_300, 100.0, &[6, 9]),
         ] {
             assert!(other.join(whole()).is_some());
         }

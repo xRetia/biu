@@ -217,6 +217,10 @@ struct Group {
     left: usize,
     right: usize,
     aligned: usize,
+    /// 像是写在这一行里的字，只是笔画太简单，没有一个能单独确定行高，如「して」。
+    written: bool,
+    /// 合并进来的空档有多宽。
+    gaps: usize,
 }
 
 /// 一行字在画面里怎么摆。
@@ -240,6 +244,12 @@ fn merge(groups: &mut Vec<Group>, first: usize, last: usize) {
             .max()
             .unwrap_or(0),
         aligned: groups[first..=last].iter().map(|g| g.aligned).sum(),
+        written: groups[first..=last].iter().any(|g| g.written),
+        gaps: groups[first..=last]
+            .windows(2)
+            .map(|g| g[1].left.saturating_sub(g[0].right))
+            .chain(groups[first..=last].iter().map(|g| g.gaps))
+            .sum(),
     };
     groups.splice(first..=last, [joined]);
 }
@@ -262,13 +272,15 @@ fn join_column(groups: &mut Vec<Group>, h: usize) {
 // 歌词里常用几个空格隔开前后半句。分开看时各自偏在一边，合起来正好居中，才是同一行。
 fn join_centred(groups: &mut Vec<Group>, h: usize, width: usize) {
     let mut best: Option<(usize, usize)> = None;
+    let text = |g: &Group| g.aligned > 0 || g.written;
     for first in 0..groups.len() {
         for last in first + 1..groups.len() {
             let gap = groups[last].left.saturating_sub(groups[last - 1].right);
-            if gap > 4 * h || groups[last - 1].aligned == 0 || groups[last].aligned == 0 {
+            if gap > 4 * h || !text(&groups[last - 1]) || !text(&groups[last]) {
                 break;
             }
-            let centred = (groups[first].left + groups[last].right).abs_diff(width) <= h;
+            let centred = (groups[first].left + groups[last].right).abs_diff(width) <= h
+                && groups[first..=last].iter().any(|g| g.aligned > 0);
             if centred && best.is_none_or(|(a, b)| last - first > b - a) {
                 best = Some((first, last));
             }
@@ -337,21 +349,18 @@ fn candidates<'a>(
         // 小号拉丁字的上下伸部（如 j、p、y）容易超出主要笔画投影。
         // 若删掉这些字形，行内空隙就会把前后半句误分成不同候选。
         let allowance = h.div_ceil(3);
-        let band: Vec<_> = parts
-            .iter()
-            .filter(|p| {
-                let w = p.right - p.left;
-                let tall = p.height();
-                // 亮背景透过“口”字等空心笔画时，会在描边内留下近乎实心的色块。
-                let solid = w.min(tall) > h / 4 && p.area * 10 > 9 * w * tall;
-                !solid
-                    && p.top + allowance >= seed_top
-                    && p.bottom <= seed_bottom + allowance
-                    && p.area >= (h * h / 220).max(3)
-                    && w <= h * 3 / 2
-                    && (p.area >= h * h / 90 || (seed_top..seed_bottom).contains(&p.middle()))
-            })
-            .collect();
+        let (band, others): (Vec<_>, Vec<_>) = parts.iter().partition(|p| {
+            let w = p.right - p.left;
+            let tall = p.height();
+            // 亮背景透过“口”字等空心笔画时，会在描边内留下近乎实心的色块。
+            let solid = w.min(tall) > h / 4 && p.area * 10 > 9 * w * tall;
+            !solid
+                && p.top + allowance >= seed_top
+                && p.bottom <= seed_bottom + allowance
+                && p.area >= (h * h / 220).max(3)
+                && w <= h * 3 / 2
+                && (p.area >= h * h / 90 || (seed_top..seed_bottom).contains(&p.middle()))
+        });
         let mut groups = Vec::new();
         let mut start = 0;
         while start < band.len() {
@@ -370,11 +379,27 @@ fn candidates<'a>(
                         && p.height().abs_diff(h) * 4 <= h
                 })
                 .count();
+            let parts = &band[start..end];
+            let top = parts.iter().map(|p| p.top).min().unwrap_or(0);
+            let bottom = parts.iter().map(|p| p.bottom).max().unwrap_or(0);
+            let strokes: usize = parts.iter().map(|p| p.runs.len()).sum();
+            let area: usize = parts.iter().map(|p| p.area).sum();
+            let written = parts.len() > 1
+                && top.abs_diff(seed_top) * 6 <= h
+                && bottom.abs_diff(seed_bottom) * 6 <= h
+                && strokes >= h * 2
+                && area * 2 <= (right - left) * (bottom - top)
+                // 旁边还夹着别的图案时，多半都是画面里的线条。
+                && !others.iter().any(|p| {
+                    p.left < right && p.right > left && p.top < bottom && p.bottom > top
+                });
             groups.push(Group {
                 members: start..end,
                 left,
                 right,
                 aligned,
+                written,
+                gaps: 0,
             });
             start = end;
         }
@@ -388,8 +413,12 @@ fn candidates<'a>(
             left,
             right,
             aligned,
+            gaps,
+            ..
         } in groups
         {
+            // 前后半句之间的空档里没有字。
+            let filled = right - left - gaps;
             let group = &band[members];
             // 竖排字幕从上往下写，起点固定，不居中。
             let offset = if layout == Layout::Centred {
@@ -398,27 +427,25 @@ fn candidates<'a>(
                 0
             };
             let strokes: usize = group.iter().map(|p| p.runs.len()).sum();
-            let projected_row = from_projection
-                && strokes >= right - left
-                && right - left > 2 * h
-                && group.len() >= 4;
+            let projected_row =
+                from_projection && strokes >= filled && right - left > 2 * h && group.len() >= 4;
             if (aligned == 0 && !projected_row)
                 || offset > width / 5
                 || (right - left) * 2 < h
                 || (!projected_row && aligned == 1 && offset > h)
-                || (!projected_row && aligned * 10 * h < right - left)
+                || (!projected_row && aligned * 10 * h < filled)
             {
                 continue;
             }
             let area: usize = group.iter().map(|p| p.area).sum();
-            if !projected_row && aligned == 1 && strokes * 2 < (right - left) * 3 {
+            if !projected_row && aligned == 1 && strokes * 2 < filled * 3 {
                 continue;
             }
             let top = group.iter().map(|p| p.top).min().unwrap();
             let bottom = group.iter().map(|p| p.bottom).max().unwrap();
             let size = (right - left) * (bottom - top);
             // 特粗的字体笔画能占到六成多，再满就是色块。
-            if area * 10 < size || area * 10 > size * 7 {
+            if area * 10 < filled * (bottom - top) || area * 10 > size * 7 {
                 continue;
             }
             let score = (aligned * h + if projected_row { right - left } else { 0 }) * width
@@ -659,6 +686,21 @@ impl Line {
             && y < self.ink.height() as usize
             && self.ink.as_raw()[y * self.ink.width() as usize + x] == 0
     }
+
+    /// 这一行的笔画在另一张同样大小的图里有没有四分之一也是笔画。
+    pub(super) fn is_inked(&self, image: &GrayImage) -> bool {
+        let (width, height) = (image.width() as usize, image.height() as usize);
+        let (mut all, mut inked) = (0, 0);
+        for y in self.top..self.bottom.min(height) {
+            for x in self.left..self.right.min(width) {
+                if self.covers(x, y) {
+                    all += 1;
+                    inked += usize::from(image.as_raw()[y * width + x] == 0);
+                }
+            }
+        }
+        inked * 4 >= all
+    }
 }
 
 /// 同一行字在前后两个画面里的关系。
@@ -838,16 +880,18 @@ fn extract(image: &GrayImage, tone: Tone, expected: &[Band], layout: Layout) -> 
                     shared * 6.0 <= b.height && (top..bottom).contains(&middle)
                 })
             };
-            // 紧贴在歌词上方、只占一小段的小字是注音。
+            // 紧贴在歌词上方、只占一小段的小字是注音。竖排的在右边，转置以后在下方。
             let wide = |l: &Candidate| {
                 let right = l.parts.iter().map(|p| p.right).max().unwrap_or(0);
                 right.saturating_sub(l.parts[0].left)
             };
-            let ruby = || {
-                line.bottom <= first.top
-                    && first.top - line.bottom < line.height()
-                    && wide(&line) * 3 < wide(first) * 2
+            let space = if layout == Layout::Column {
+                line.top.checked_sub(first.bottom)
+            } else {
+                first.top.checked_sub(line.bottom)
             };
+            let ruby =
+                || space.is_some_and(|s| s < line.height()) && wide(&line) * 3 < wide(first) * 2;
             let tiny = line.height() * 2 < first.height() && (expected.len() > 2 || ruby());
             if expects(first.top, first.bottom)
                 && !expects(line.top, line.bottom)
@@ -1043,6 +1087,43 @@ mod tests {
         let first = (0..ink.width()).find(marked).unwrap();
         let last = (0..ink.width()).rev().find(marked).unwrap();
         assert_eq!(last - first + 1, 140);
+    }
+
+    #[test]
+    fn simple_letters_set_apart_at_both_ends_belong_to_the_row() {
+        // 中间四个字，两头隔着空格各有几竖，单独看都不够宽，像「し」「う」这样简单的字。
+        let mut image = GrayImage::from_pixel(400, 60, image::Luma([255]));
+        for (x, y, p) in caption(1, 0, 255).enumerate_pixels() {
+            if p[0] == 0 && (72..168).contains(&x) && (12..34).contains(&y) {
+                image[(x + 80, y + 6)][0] = 0;
+            }
+        }
+        let bars = |image: &mut GrayImage, left: u32| {
+            for i in 0..3 {
+                paint(image, left + i * 14, 18, 3, 22);
+            }
+        };
+        let width = |image: &GrayImage| locate(image)[0].width();
+        let middle = width(&image);
+        bars(&mut image, 84);
+        // 只有一头有，合起来不在正中，可能是画面里的线条。
+        assert_eq!(width(&image), middle);
+        bars(&mut image, 400 - 84 - 31);
+        assert!(width(&image) > middle + 100);
+        // 笔画很细、两头隔得很远，空档不算进疏密。
+        let mut image = GrayImage::from_pixel(400, 60, image::Luma([255]));
+        for left in [176, 202] {
+            for (x, y, w, h) in [(0, 0, 22, 1), (0, 21, 22, 1), (0, 0, 1, 22), (21, 0, 1, 22)] {
+                paint(&mut image, left + x, 18 + y, w, h);
+            }
+            paint(&mut image, left + 6, 28, 10, 1);
+        }
+        let middle = width(&image);
+        for i in 0..3 {
+            paint(&mut image, 62 + i * 14, 18, 1, 22);
+            paint(&mut image, 400 - 62 - 29 + i * 14, 18, 1, 22);
+        }
+        assert!(width(&image) > middle + 200);
     }
 
     #[test]

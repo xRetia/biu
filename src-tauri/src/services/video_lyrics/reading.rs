@@ -39,6 +39,30 @@ impl Text {
 
     /// 大部分字按顺序相同。
     pub(super) fn resembles(&self, other: &Text) -> bool {
+        self.shared(other) * 5 >= self.glyphs.len().max(other.glyphs.len()) * 3
+    }
+
+    /// 是同一句话，只差个别字，或者有一次两头多认出几个字。
+    pub(super) fn repeats(&self, other: &Text) -> bool {
+        let least = self.glyphs.len().min(other.glyphs.len());
+        self.resembles(other) && self.shared(other) * 10 >= least * 9
+    }
+
+    /// 有多少个不同的字。
+    pub(super) fn variety(&self) -> usize {
+        let mut classes = self.classes();
+        classes.sort_unstable();
+        classes.dedup();
+        classes.len()
+    }
+
+    /// 只是少了几个字，其余的字和顺序都一样。
+    pub(super) fn is_part_of(&self, whole: &Text) -> bool {
+        self.glyphs.len() < whole.glyphs.len() && self.shared(whole) == self.glyphs.len()
+    }
+
+    /// 两行里按顺序相同的字数。
+    fn shared(&self, other: &Text) -> usize {
         let (a, b) = (self.classes(), other.classes());
         let mut row = vec![0usize; b.len() + 1];
         for x in &a {
@@ -53,7 +77,7 @@ impl Text {
                 diagonal = above;
             }
         }
-        row[b.len()] * 5 >= a.len().max(b.len()) * 3
+        row[b.len()]
     }
 
     /// 最没有把握的一个字。
