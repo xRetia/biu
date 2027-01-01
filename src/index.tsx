@@ -17,11 +17,11 @@ async function boot() {
     return;
   }
 
-  // 提前开始下载应用 chunk，与下面等待 bridgeReady / 迁移的 IPC 并行；
-  // bridge 模块加载时已同步注入 window.electron，提前 import 不会读到未初始化的桥接对象。
-  const appPromise = import("./app");
+  // 迁移可能用旧版 Electron 较新的数据覆盖 localStorage，必须等它完成后再加载应用模块：
+  // zustand persist 在模块求值时就会水合 localStorage，提前 import 会让旧内存状态在稍后写盘时
+  // 覆盖刚迁移进来的数据（播放队列、进度等）。启动阶段的 chunk 重叠加载因此让位于数据正确性。
   await Promise.all([bridgeReady, migrateLegacyLocalStorage()]);
-  const { App } = await appPromise;
+  const { App } = await import("./app");
   const root = createRoot(document.getElementById("root") as Element);
   root.render(
     <HashRouter>
