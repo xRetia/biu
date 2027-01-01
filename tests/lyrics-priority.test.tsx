@@ -84,9 +84,9 @@ beforeEach(() => {
   saved = { "local-fixture": { offset: 120, fontSize: 20 } };
   vi.stubGlobal("electron", {
     addFurigana: async (text: string) => `<ruby>${text}<rt>${text}</rt></ruby>`,
-    getStore: async () => structuredClone(saved),
-    setStore: async (_: string, entries: Record<string, MusicLyrics>) => {
-      saved = entries;
+    getLyricsCacheEntry: async (key: string) => structuredClone(saved[key]),
+    setLyricsCacheEntry: async (key: string, entry: MusicLyrics) => {
+      saved[key] = entry;
     },
     searchNeteaseSongs: async () => ({}),
   });

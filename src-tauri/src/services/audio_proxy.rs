@@ -73,10 +73,8 @@ pub fn start() -> Result<(), String> {
     std::thread::Builder::new()
         .name(String::from("biu-audio-proxy"))
         .spawn(move || {
-            for stream in listener.incoming() {
-                if let Ok(stream) = stream {
-                    std::thread::spawn(move || handle_connection(stream));
-                }
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || handle_connection(stream));
             }
         })
         .map_err(|error| format!("启动音频代理线程失败: {error:?}"))?;
@@ -263,7 +261,9 @@ fn handle_connection(mut stream: TcpStream) {
     }
 }
 
-fn read_request(reader: &mut BufReader<TcpStream>) -> Option<(String, String, Vec<(String, String)>)> {
+type RequestHead = (String, String, Vec<(String, String)>);
+
+fn read_request(reader: &mut BufReader<TcpStream>) -> Option<RequestHead> {
     let mut line = String::new();
     if reader.read_line(&mut line).ok()? == 0 {
         return None;
@@ -502,28 +502,6 @@ fn serve_remote(
     let _ = stream.flush();
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{allowed_origin, cors_headers};
-
-    #[test]
-    fn cors_only_reflects_tauri_origins() {
-        let allowed = vec![(String::from("Origin"), String::from("http://tauri.localhost"))];
-        assert_eq!(
-            allowed_origin(&allowed).as_deref(),
-            Some("http://tauri.localhost")
-        );
-        let denied = vec![(String::from("origin"), String::from("https://evil.example"))];
-        assert!(allowed_origin(&denied).is_none());
-        assert!(allowed_origin(&[]).is_none());
-        let headers = cors_headers(Some("tauri://localhost"));
-        assert!(headers.contains("Access-Control-Allow-Origin: tauri://localhost"));
-        let headers = cors_headers(None);
-        assert!(!headers.contains("Access-Control-Allow-Origin"));
-        assert!(!headers.contains("Access-Control-Allow-Private-Network"));
-    }
-}
-
 fn mime_for_path(path: &Path) -> &'static str {
     let ext = path
         .extension()
@@ -554,5 +532,27 @@ fn mime_for_ext(ext: Option<&str>) -> &'static str {
         Some("png") => "image/png",
         Some("webp") => "image/webp",
         _ => "audio/mp4",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{allowed_origin, cors_headers};
+
+    #[test]
+    fn cors_only_reflects_tauri_origins() {
+        let allowed = vec![(String::from("Origin"), String::from("http://tauri.localhost"))];
+        assert_eq!(
+            allowed_origin(&allowed).as_deref(),
+            Some("http://tauri.localhost")
+        );
+        let denied = vec![(String::from("origin"), String::from("https://evil.example"))];
+        assert!(allowed_origin(&denied).is_none());
+        assert!(allowed_origin(&[]).is_none());
+        let headers = cors_headers(Some("tauri://localhost"));
+        assert!(headers.contains("Access-Control-Allow-Origin: tauri://localhost"));
+        let headers = cors_headers(None);
+        assert!(!headers.contains("Access-Control-Allow-Origin"));
+        assert!(!headers.contains("Access-Control-Allow-Private-Network"));
     }
 }

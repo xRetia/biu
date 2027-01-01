@@ -8,10 +8,10 @@ pub mod download;
 pub mod font;
 pub mod furigana;
 pub mod legacy_ls;
+pub mod lyrics_cache;
 pub mod local_music;
 pub mod logger;
 pub mod paths;
-pub mod player;
 pub mod proxy;
 #[cfg(biu_ffmpeg_remux)]
 pub mod remux;

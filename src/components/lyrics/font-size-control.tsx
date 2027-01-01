@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, type RefObject } from "react";
 
 import { Popover, PopoverContent, Slider, Tooltip } from "@heroui/react";
 import { RiFontSize } from "@remixicon/react";
@@ -17,6 +17,8 @@ const FontSizeControl = ({ value, min = 12, max = 48, onChange, onOpenChange }: 
   const [open, setOpen] = useState(false);
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  // HeroUI 的 triggerRef 类型不含 null，React 19 的 useRef<T>(null) 返回 RefObject<T | null>
+  const popoverTriggerRef = triggerRef as unknown as RefObject<HTMLElement>;
   const step = 1;
 
   const handleOpenChange = useCallback(
@@ -29,7 +31,7 @@ const FontSizeControl = ({ value, min = 12, max = 48, onChange, onOpenChange }: 
 
   return (
     <Popover
-      triggerRef={triggerRef}
+      triggerRef={popoverTriggerRef}
       placement="left"
       showArrow={false}
       shouldCloseOnBlur={false}

@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { ErrorBoundary } from "react-error-boundary";
 import { Outlet, useLocation } from "react-router";
 
@@ -6,15 +6,8 @@ import { useFullScreenCovered } from "@/common/hooks/use-full-screen-covered";
 import log from "@/common/utils/log";
 import ConfirmModal from "@/components/confirm-modal";
 import Fallback from "@/components/error-fallback";
-import FavoritesSelectModal from "@/components/favorites-select-modal";
-import FullScreenPlayer from "@/components/full-screen-player";
-import ImagePreview from "@/components/image-preview";
 import { useListLyrics } from "@/components/lyrics/video/from-list";
 import MarqueeLights from "@/components/marquee-lights";
-import PlayListDrawer from "@/components/music-playlist-drawer";
-import ReleaseNoteModal from "@/components/release-note-modal";
-import SyncplayModal from "@/components/syncplay-modal";
-import VideoPagesDownloadSelectModal from "@/components/video-pages-download-select-modal";
 import PlayBar from "@/layout/playbar";
 import { useModalStore } from "@/store/modal";
 import { usePlayList } from "@/store/play-list";
@@ -25,6 +18,23 @@ import Navbar from "./navbar";
 import SideNav from "./side";
 
 const ListLyricsResult = React.lazy(() => import("@/components/lyrics/video/list-result"));
+// 弹窗类重组件按需加载：首次打开前不进入启动 chunk 集合
+const FavoritesSelectModal = React.lazy(() => import("@/components/favorites-select-modal"));
+const VideoPagesDownloadSelectModal = React.lazy(() => import("@/components/video-pages-download-select-modal"));
+const ReleaseNoteModal = React.lazy(() => import("@/components/release-note-modal"));
+const ImagePreview = React.lazy(() => import("@/components/image-preview"));
+const PlayListDrawer = React.lazy(() => import("@/components/music-playlist-drawer"));
+const FullScreenPlayer = React.lazy(() => import("@/components/full-screen-player"));
+const SyncplayModal = React.lazy(() => import("@/components/syncplay-modal"));
+
+/** 首次打开后才挂载（之后保持挂载以保留关闭动画）；避免启动时加载未用到的弹窗 chunk。 */
+function LazyMount({ when, children }: { when: boolean; children: React.ReactNode }) {
+  const [mounted, setMounted] = useState(when);
+  useEffect(() => {
+    if (when && !mounted) setMounted(true);
+  }, [when, mounted]);
+  return mounted ? children : null;
+}
 
 function ListLyricsPreview() {
   const visible = useListLyrics(s => Boolean(s.request && !s.request.hidden));
@@ -41,6 +51,12 @@ const Layout = () => {
   const playbarCollapsed = useSettings(s => s.playbarCollapsed);
   const syncplayModalOpen = useModalStore(s => s.isSyncplayModalOpen);
   const setSyncplayModalOpen = useModalStore(s => s.setSyncplayModalOpen);
+  const fullScreenOpen = useModalStore(s => s.isFullScreenPlayerOpen);
+  const favSelectOpen = useModalStore(s => s.isFavSelectModalOpen);
+  const videoPageDownloadOpen = useModalStore(s => s.isVideoPageDownloadModalOpen);
+  const releaseNoteOpen = useModalStore(s => s.isReleaseNoteModalOpen);
+  const playListDrawerOpen = useModalStore(s => s.isPlayListDrawerOpen);
+  const imagePreviewOpen = useModalStore(s => Boolean(s.imagePreviewData));
   const init = usePlayList(s => s.init);
   const fullScreenCovered = useFullScreenCovered();
 
@@ -91,15 +107,31 @@ const Layout = () => {
           </div>
         </div>
       </div>
-      <FavoritesSelectModal />
-      <ConfirmModal />
-      <VideoPagesDownloadSelectModal />
-      <ReleaseNoteModal />
-      <ImagePreview />
-      <PlayListDrawer />
-      <FullScreenPlayer />
-      <ListLyricsPreview />
-      <SyncplayModal isOpen={syncplayModalOpen} onOpenChange={setSyncplayModalOpen} />
+      <React.Suspense fallback={null}>
+        <LazyMount when={favSelectOpen}>
+          <FavoritesSelectModal />
+        </LazyMount>
+        <ConfirmModal />
+        <LazyMount when={videoPageDownloadOpen}>
+          <VideoPagesDownloadSelectModal />
+        </LazyMount>
+        <LazyMount when={releaseNoteOpen}>
+          <ReleaseNoteModal />
+        </LazyMount>
+        <LazyMount when={imagePreviewOpen}>
+          <ImagePreview />
+        </LazyMount>
+        <LazyMount when={playListDrawerOpen}>
+          <PlayListDrawer />
+        </LazyMount>
+        <LazyMount when={fullScreenOpen}>
+          <FullScreenPlayer />
+        </LazyMount>
+        <ListLyricsPreview />
+        <LazyMount when={syncplayModalOpen}>
+          <SyncplayModal isOpen={syncplayModalOpen} onOpenChange={setSyncplayModalOpen} />
+        </LazyMount>
+      </React.Suspense>
     </ErrorBoundary>
   );
 };

@@ -65,7 +65,7 @@ const MusicFavButton = () => {
   };
 
   return (
-    <IconButton onPress={handleOpen}>
+    <IconButton onPress={handleOpen} aria-label={isFav ? "取消收藏" : "收藏"}>
       {isFav ? <RiStarFill size={18} className="text-primary" /> : <RiStarLine size={18} />}
     </IconButton>
   );

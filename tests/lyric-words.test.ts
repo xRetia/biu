@@ -237,10 +237,12 @@ describe("网易云 YRC 逐字歌词接入", () => {
     getKugouLyrics: vi.fn(),
     getNeteaseLyrics: vi.fn(),
     getQQMusicLyrics: vi.fn(),
+    getLyricsCacheEntry: vi.fn(),
     getStore: vi.fn(),
     searchKugouSongs: vi.fn(),
     searchNeteaseSongs: vi.fn(),
     searchQQMusicSongs: vi.fn(),
+    setLyricsCacheEntry: vi.fn(),
     setStore: vi.fn(),
     translateLyrics: vi.fn(),
   };
@@ -252,10 +254,12 @@ describe("网易云 YRC 逐字歌词接入", () => {
     electronMock.getKugouLyrics.mockResolvedValue({});
     electronMock.getNeteaseLyrics.mockResolvedValue({});
     electronMock.getQQMusicLyrics.mockResolvedValue({});
+    electronMock.getLyricsCacheEntry.mockResolvedValue(undefined);
     electronMock.getStore.mockResolvedValue({});
     electronMock.searchKugouSongs.mockResolvedValue({ data: { lists: [] } });
     electronMock.searchNeteaseSongs.mockResolvedValue({ result: { songs: [] } });
     electronMock.searchQQMusicSongs.mockResolvedValue({ data: { song: { list: [] } } });
+    electronMock.setLyricsCacheEntry.mockResolvedValue(undefined);
     electronMock.setStore.mockResolvedValue(undefined);
     electronMock.translateLyrics.mockResolvedValue([]);
   });
@@ -340,8 +344,9 @@ describe("网易云 YRC 逐字歌词接入", () => {
       configurable: true,
       value: { request: async (_name: string, task: () => Promise<unknown>) => task() },
     });
-    electronMock.getStore.mockResolvedValue({
-      "BV9-9": { externalSource: "netease", lyrics: "[00:01.00]缓存第一句" },
+    electronMock.getLyricsCacheEntry.mockResolvedValue({
+      externalSource: "netease",
+      lyrics: "[00:01.00]缓存第一句",
     });
 
     try {

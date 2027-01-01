@@ -11,7 +11,7 @@ import type { WebPlayerParams } from "@/service/web-player";
 import { ReactComponent as LogoIcon } from "@/assets/icons/logo.svg";
 import { getPlayModeList } from "@/common/constants/audio";
 import { canReuseCachedLyrics, getLyricBindingKey } from "@/common/utils/lyrics-binding";
-import { readLyricsCacheEntry } from "@/common/utils/lyrics-cache";
+import { readLyricsCacheByKey, readLyricsCacheEntry } from "@/common/utils/lyrics-cache";
 import { createBroadcastChannel, toggleMiniMode, type MiniPlayerViewSettings } from "@/common/utils/mini-player";
 import Image from "@/components/image";
 import { getExternalPlaylistBoundLyrics, getLyricsAuto, parseLrcToLines } from "@/components/lyrics/get-lyrics";
@@ -19,7 +19,6 @@ import { localLyricsCacheKey, resolveLocalLyrics } from "@/components/lyrics/loc
 import MarqueeLights from "@/components/marquee-lights";
 import { usePlayProgress } from "@/store/play-progress";
 import { useSettings } from "@/store/settings";
-import { StoreNameMap } from "@shared/store";
 
 import { usePlayState } from "./play-state";
 import { useStyle } from "./use-style";
@@ -316,9 +315,8 @@ const MiniPlayer = () => {
       });
       if (requestId !== lyricsRequestIdRef.current) return;
 
-      const store = await window.electron.getStore(StoreNameMap.LyricsCache);
+      const cached = await readLyricsCacheByKey(key);
       if (requestId !== lyricsRequestIdRef.current) return;
-      const cached = store?.[key];
       setLyricOffset(typeof cached?.offset === "number" ? cached.offset : 0);
 
       if (result?.lyrics.length) {

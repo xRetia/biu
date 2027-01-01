@@ -31,6 +31,7 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "build:web": "rsbuild build",
+    "typecheck": "tsc --noEmit",
     "tauri": "tauri",
     "test": "vitest",
     "knip": "knip --no-exit-code --max-show-issues 5 --reporter github-actions",

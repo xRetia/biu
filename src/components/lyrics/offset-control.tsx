@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
 import { Popover, PopoverContent, Slider, Tooltip } from "@heroui/react";
 import { RiTimeLine } from "@remixicon/react";
@@ -19,6 +19,8 @@ const OffsetControl = ({ value, min = -5000, max = 5000, onChange, onOpenChange 
   const [open, setOpen] = useState(false);
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  // HeroUI 的 triggerRef 类型不含 null，React 19 的 useRef<T>(null) 返回 RefObject<T | null>
+  const popoverTriggerRef = triggerRef as unknown as RefObject<HTMLElement>;
   const wrapperRef = useRef<HTMLDivElement>(null);
   const step = 50;
 
@@ -48,7 +50,7 @@ const OffsetControl = ({ value, min = -5000, max = 5000, onChange, onOpenChange 
   return (
     <div ref={wrapperRef}>
       <Popover
-        triggerRef={triggerRef}
+        triggerRef={popoverTriggerRef}
         placement="left"
         showArrow={false}
         shouldCloseOnBlur={false}

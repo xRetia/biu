@@ -24,7 +24,7 @@ import {
 } from "@/common/utils/desktop-lyrics";
 import { wordSungFraction } from "@/common/utils/lyric-words";
 import { canReuseCachedLyrics, getLyricBindingKey } from "@/common/utils/lyrics-binding";
-import { readLyricsCacheEntry } from "@/common/utils/lyrics-cache";
+import { readLyricsCacheByKey, readLyricsCacheEntry } from "@/common/utils/lyrics-cache";
 import { sanitizeRubyHtml } from "@/common/utils/str";
 import {
   ensureLyricsTranslation,
@@ -37,7 +37,6 @@ import { localLyricsCacheKey, resolveLocalLyrics } from "@/components/lyrics/loc
 import MarqueeText from "@/components/marquee-text";
 import { useSettings } from "@/store/settings";
 import { warmupTranslationToken } from "@/tauri/translate";
-import { StoreNameMap } from "@shared/store";
 
 import { useTransparentDocument } from "./use-style";
 
@@ -488,9 +487,8 @@ const DesktopLyrics = () => {
       });
       if (requestId !== lyricsRequestIdRef.current) return;
 
-      const store = await window.electron.getStore(StoreNameMap.LyricsCache);
+      const cached = await readLyricsCacheByKey(key);
       if (requestId !== lyricsRequestIdRef.current) return;
-      const cached = store?.[key];
       offsetRef.current = typeof cached?.offset === "number" ? cached.offset : 0;
 
       const lines = result?.lyrics ?? [];

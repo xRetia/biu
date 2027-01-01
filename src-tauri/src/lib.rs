@@ -1,10 +1,7 @@
 mod commands;
 mod services;
-mod state;
 
 use tauri::Manager;
-
-use state::AppState;
 
 pub fn run() {
     // 同一可执行文件的提取进程不触发单实例唤醒，也不接触窗口、网络或用户设置。
@@ -48,7 +45,6 @@ pub fn run() {
                 services::bili::init_cookie_store(data_dir.join("cookies.json"));
                 services::furigana::init(data_dir.join("furigana-dict"), app.handle().clone());
             }
-            app.manage(AppState::new(0.8));
             app.manage(services::download::DownloadManager::new(app.handle().clone()));
             app.manage(services::syncplay::SyncplayManager::new());
             let window_manager = services::windows::WindowManager::new(app.handle().clone());
@@ -119,18 +115,13 @@ pub fn run() {
             commands::download::download_retry,
             commands::download::download_cancel,
             commands::download::download_clear,
-            commands::player::player_load,
-            commands::player::player_pause,
-            commands::player::player_resume,
-            commands::player::player_seek,
-            commands::player::player_set_volume,
-            commands::player::player_stop,
-            commands::player::player_status,
             commands::player::audio_stream_url,
             commands::player::fetch_audio,
             commands::store::store_get,
             commands::store::store_set,
             commands::store::store_clear,
+            commands::store::lyrics_cache_get,
+            commands::store::lyrics_cache_set,
             commands::store::legacy_local_storage_sync,
             commands::tray::tray_menu_action,
             commands::window::window_minimize,

@@ -263,7 +263,7 @@ const FullScreenPlayer = () => {
       onClose={close}
       placement="bottom"
       size="full"
-      backdrop="none"
+      backdrop="transparent"
       radius="none"
       isDismissable={false}
       hideCloseButton

@@ -9,6 +9,7 @@ fn aes_key() -> [u8; 32] {
     Sha256::digest(FALLBACK_KEY).into()
 }
 
+#[cfg(not(windows))]
 fn aes_encrypt(plain: &[u8]) -> Result<Vec<u8>, String> {
     use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
     type Encryptor = cbc::Encryptor<aes::Aes256>;
@@ -25,7 +26,7 @@ fn aes_encrypt(plain: &[u8]) -> Result<Vec<u8>, String> {
 fn aes_decrypt(data: &[u8]) -> Option<Vec<u8>> {
     use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
     type Decryptor = cbc::Decryptor<aes::Aes256>;
-    if data.len() < 32 || (data.len() - 16) % 16 != 0 {
+    if data.len() < 32 || !(data.len() - 16).is_multiple_of(16) {
         return None;
     }
     let iv = &data[..16];

@@ -74,10 +74,7 @@ fn show_and_focus_main(app: &AppHandle) {
 
 pub fn handle_action(app: &AppHandle, action: &str) {
     match action {
-        "close" => {
-            close_menu(app);
-            return;
-        }
+        "close" => close_menu(app),
         "toggle_play" => {
             let _ = app.emit_to("main", "player-command", "toggle");
         }

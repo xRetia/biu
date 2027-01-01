@@ -14,6 +14,7 @@ const VIDEO_FRAMES_CACHE_DIR: &str = "lyric-frames";
 const FURIGANA_DICT_DIR: &str = "furigana-dict";
 const COOKIE_FILE: &str = "cookies.json";
 const STORE_DIR: &str = "store";
+const LYRICS_CACHE_DIR: &str = "lyrics-cache";
 const LYRICS_CACHE_FILE: &str = "lyrics-cache.json";
 const LOGIN_STORE_FILES: [&str; 3] = ["user-login-info.json", "bbp-account.json", "kugou-account.json"];
 const APP_SETTINGS_STORE: &str = "app-settings";
@@ -35,48 +36,6 @@ const STORAGE_ITEM_IDS: [&str; 6] = [
 ];
 
 static STORAGE_OPERATION_LOCK: Mutex<()> = Mutex::new(());
-static IN_USE_AUDIO_PATHS: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
-
-/// 标记正在下载/载入的音频缓存文件；清理时跳过这些文件，避免删掉起播所需的音频。
-pub struct AudioCacheUsageGuard {
-    key: String,
-}
-
-impl Drop for AudioCacheUsageGuard {
-    fn drop(&mut self) {
-        let mut counts = IN_USE_AUDIO_PATHS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(index) = counts.iter().position(|(key, _)| key == &self.key) {
-            counts[index].1 = counts[index].1.saturating_sub(1);
-            if counts[index].1 == 0 {
-                counts.swap_remove(index);
-            }
-        }
-    }
-}
-
-pub fn track_audio_cache_path(path: &str) -> AudioCacheUsageGuard {
-    let key = path_key(Path::new(path));
-    let mut counts = IN_USE_AUDIO_PATHS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    if let Some(entry) = counts.iter_mut().find(|(item, _)| item == &key) {
-        entry.1 += 1;
-    } else {
-        counts.push((key.clone(), 1));
-    }
-    AudioCacheUsageGuard { key }
-}
-
-fn in_use_audio_paths() -> Vec<String> {
-    IN_USE_AUDIO_PATHS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .iter()
-        .map(|(key, _)| key.clone())
-        .collect()
-}
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -140,6 +99,10 @@ impl StoragePaths {
         self.store_dir().join(LYRICS_CACHE_FILE)
     }
 
+    fn lyrics_dir(&self) -> PathBuf {
+        self.store_dir().join(LYRICS_CACHE_DIR)
+    }
+
     fn cookie_file(&self) -> PathBuf {
         self.data_dir.join(COOKIE_FILE)
     }
@@ -156,7 +119,7 @@ impl StoragePaths {
             ITEM_AUDIO => vec![self.audio_dir()],
             ITEM_COVER => vec![self.cover_dir()],
             ITEM_VIDEO_FRAMES => vec![self.video_frames_dir()],
-            ITEM_LYRICS => vec![self.lyrics_file()],
+            ITEM_LYRICS => vec![self.lyrics_file(), self.lyrics_dir()],
             ITEM_FURIGANA => vec![self.furigana_dir()],
             ITEM_LOGIN => {
                 let mut paths = vec![self.cookie_file()];
@@ -247,7 +210,7 @@ fn add_protected_path(paths: &mut Vec<String>, value: Option<&str>) {
 }
 
 fn protected_paths(app: &AppHandle) -> Result<Vec<String>, String> {
-    let mut paths = in_use_audio_paths();
+    let mut paths: Vec<String> = Vec::new();
     if let Ok(download_dir) = app.path().download_dir() {
         add_protected_path(&mut paths, download_dir.to_str());
     }
@@ -433,6 +396,9 @@ fn clear_item(paths: &StoragePaths, protected: &[String], id: &str, errors: &mut
             if let Some(error) = clear_path("歌词缓存", &paths.lyrics_file(), protected) {
                 errors.push(error);
             }
+            if let Some(error) = clear_path("歌词缓存", &paths.lyrics_dir(), protected) {
+                errors.push(error);
+            }
         }
         ITEM_FURIGANA => {
             if let Some(error) = clear_path("假名注音词典", &paths.furigana_dir(), protected) {
@@ -534,11 +500,13 @@ mod tests {
 
     const LYRICS_CACHE_BYTES: &[u8] =
         br#"{"auto":{"lyrics":"abc","externalSource":"netease"}}"#;
+    const LYRICS_ENTRY_BYTES: &[u8] = b"entry!";
     const COOKIE_BYTES: &[u8] = b"cookies!!";
     const LOGIN_STORE_BYTES: [&[u8]; 3] = [b"login-state", b"bbp-state", b"kugou-state"];
 
     fn seed_all(paths: &StoragePaths) {
         write_file(&paths.lyrics_file(), LYRICS_CACHE_BYTES);
+        write_file(&paths.lyrics_dir().join("aa.json"), LYRICS_ENTRY_BYTES);
         write_file(&paths.furigana_dir().join("root.bin"), b"root");
         write_file(&paths.furigana_dir().join("lindera-ipadic/a.bin"), b"aaaaaa");
         write_file(&paths.audio_dir().join("BV1-1.m4s"), b"0123456789");
@@ -562,7 +530,7 @@ mod tests {
         assert_eq!(item_bytes(&info, ITEM_AUDIO), 10);
         assert_eq!(item_bytes(&info, ITEM_COVER), 8);
         assert_eq!(item_bytes(&info, ITEM_VIDEO_FRAMES), 5);
-        assert_eq!(item_bytes(&info, ITEM_LYRICS), LYRICS_CACHE_BYTES.len() as u64);
+        assert_eq!(item_bytes(&info, ITEM_LYRICS), (LYRICS_CACHE_BYTES.len() + LYRICS_ENTRY_BYTES.len()) as u64);
         assert_eq!(item_bytes(&info, ITEM_FURIGANA), 10);
         let login_bytes = COOKIE_BYTES.len() as u64
             + LOGIN_STORE_BYTES
@@ -601,34 +569,6 @@ mod tests {
         assert!(single_file.is_file());
         assert_eq!(path_size(&paths.audio_dir(), &file_only).unwrap(), 0);
 
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn in_use_audio_guard_protects_file_until_last_holder_drops() {
-        let root = temp_root();
-        let paths = test_paths(&root);
-        let in_use_file = paths.audio_dir().join("BV1-1.m4s");
-        let protected_file = paths.audio_dir().join("BV1-2.m4s");
-        write_file(&in_use_file, b"downloading");
-        write_file(&protected_file, b"cached");
-        let key = path_key(&in_use_file);
-
-        {
-            let _first = track_audio_cache_path(in_use_file.to_str().unwrap());
-            {
-                let _second = track_audio_cache_path(in_use_file.to_str().unwrap());
-                assert!(in_use_audio_paths().contains(&key));
-            }
-            assert!(in_use_audio_paths().contains(&key));
-            let protected = in_use_audio_paths();
-            assert_eq!(path_size(&paths.audio_dir(), &protected).unwrap(), 6);
-            remove_cache_path(&paths.audio_dir(), &protected).unwrap();
-            assert!(in_use_file.is_file());
-            assert!(!protected_file.exists());
-        }
-
-        assert!(!in_use_audio_paths().contains(&key));
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -683,6 +623,7 @@ mod tests {
         assert_eq!(item_bytes(&cleared, ITEM_FURIGANA), 0);
         assert_eq!(item_bytes(&cleared, ITEM_VIDEO_FRAMES), 0);
         assert!(!paths.lyrics_file().exists());
+        assert!(!paths.lyrics_dir().exists());
         assert!(!paths.furigana_dir().exists());
         assert!(paths.store_dir().join("app-settings.json").is_file());
         assert!(paths.store_dir().join("other.json").is_file());

@@ -315,6 +315,8 @@ const tauriElectron = {
   getStore: (name: string) => invoke("store_get", { name }),
   setStore: (name: string, value: unknown) => invoke("store_set", { name, value }),
   clearStore: (name: string) => invoke("store_clear", { name }),
+  getLyricsCacheEntry: (key: string) => invoke<MusicLyrics | undefined>("lyrics_cache_get", { key }),
+  setLyricsCacheEntry: (key: string, value: MusicLyrics) => invoke("lyrics_cache_set", { key, value }),
 
   getPlatform: () => detectPlatform(),
   getSystemVersion: () => systemVersion,
@@ -496,7 +498,6 @@ const tauriElectron = {
       { headers: NETEASE_HEADERS },
     ),
   searchQQMusicSongs: async (params: SearchSongByQQMusicParams): Promise<SearchSongByQQMusicResponse> => {
-    const smartboxPromise = searchQQMusicBySmartbox(params.keyword);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const res = await Promise.race<SearchSongByQQMusicResponse | null>([
@@ -519,7 +520,8 @@ const tauriElectron = {
     } finally {
       if (timer) clearTimeout(timer);
     }
-    return smartboxPromise;
+    // 常规搜索没结果时才用 smartbox 兜底，不预先并行发这条废请求
+    return searchQQMusicBySmartbox(params.keyword);
   },
   getQQMusicLyrics: (params: GetLyricsByQQMusicParams) =>
     httpJson<GetLyricsByQQMusicResponse>(

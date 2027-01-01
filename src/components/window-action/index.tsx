@@ -43,17 +43,17 @@ const WindowAction = () => {
     <div className="window-no-drag flex items-center justify-center">
       {!isFullScreen && (
         <>
-          <IconButton title="切换到迷你播放器" onPress={toggleMiniMode}>
+          <IconButton title="切换到迷你播放器" aria-label="切换到迷你播放器" onPress={toggleMiniMode}>
             <RiPictureInPicture2Line size={18} />
           </IconButton>
           <div className="ml-4 flex items-center justify-center">
-            <IconButton onPress={handleMinimize}>
+            <IconButton onPress={handleMinimize} aria-label="最小化窗口">
               <RiSubtractLine size={18} />
             </IconButton>
-            <IconButton onPress={handleMaximize}>
+            <IconButton onPress={handleMaximize} aria-label={isMaximized ? "取消最大化" : "最大化窗口"}>
               {isMaximized ? <RiFullscreenExitLine size={18} /> : <RiFullscreenLine size={18} />}
             </IconButton>
-            <IconButton onPress={handleClose} className="mr-2">
+            <IconButton onPress={handleClose} className="mr-2" aria-label="关闭窗口">
               <RiCloseLine size={18} />
             </IconButton>
           </div>

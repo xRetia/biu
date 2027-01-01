@@ -331,11 +331,10 @@ impl WindowManager {
             Ok(win) => {
                 let manager = self.clone();
                 let win_clone = win.clone();
-                win.on_window_event(move |event| match event {
-                    tauri::WindowEvent::Moved(position) => {
+                win.on_window_event(move |event| {
+                    if let tauri::WindowEvent::Moved(position) = event {
                         manager.on_mini_moved(&win_clone, *position);
                     }
-                    _ => {}
                 });
                 let _ = win.set_focus();
             }

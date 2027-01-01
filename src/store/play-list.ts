@@ -3,7 +3,7 @@ import { shuffle } from "es-toolkit/array";
 import { remove } from "es-toolkit/array";
 import { uniqueId } from "es-toolkit/compat";
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
 import { immer } from "zustand/middleware/immer";
 
 import { getPlayModeList, PlayMode } from "@/common/constants/audio";
@@ -629,6 +629,76 @@ const dedupePlayData = (items: PlayData[]) => {
 
   return { kept, removedIdToKeptId };
 };
+
+type PersistedPlayListState = Pick<
+  State,
+  | "isMuted"
+  | "volume"
+  | "playMode"
+  | "rate"
+  | "duration"
+  | "list"
+  | "playId"
+  | "nextId"
+  | "shouldKeepPagesOrderInRandomPlayMode"
+  | "useShuffleBagRandom"
+>;
+
+const PLAY_LIST_STORE_NAME = "play-list-store";
+/** 音量/时长等高频状态连续变化时合并写盘，避免每次 set 都全量 stringify + 写 localStorage。 */
+const PERSIST_FLUSH_DELAY_MS = 400;
+
+let pendingPersist: StorageValue<PersistedPlayListState> | null = null;
+let persistTimer: number | null = null;
+
+function flushPlayListPersist() {
+  if (persistTimer !== null) {
+    window.clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (!pendingPersist) return;
+  const value = pendingPersist;
+  pendingPersist = null;
+  try {
+    window.localStorage.setItem(PLAY_LIST_STORE_NAME, JSON.stringify(value));
+  } catch {
+    // 存储不可用或超配额时丢弃本次快照，不能阻塞交互
+  }
+}
+
+const playListStorage: PersistStorage<PersistedPlayListState> = {
+  getItem: name => {
+    try {
+      const raw = window.localStorage.getItem(name);
+      return raw ? (JSON.parse(raw) as StorageValue<PersistedPlayListState>) : null;
+    } catch {
+      return null;
+    }
+  },
+  setItem: (name, value) => {
+    if (name !== PLAY_LIST_STORE_NAME) return;
+    pendingPersist = value;
+    if (persistTimer === null) persistTimer = window.setTimeout(flushPlayListPersist, PERSIST_FLUSH_DELAY_MS);
+  },
+  removeItem: name => {
+    pendingPersist = null;
+    if (persistTimer !== null) {
+      window.clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    window.localStorage.removeItem(name);
+  },
+};
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushPlayListPersist);
+  window.addEventListener("beforeunload", flushPlayListPersist);
+  // 退出流程（托盘退出等不触发 beforeunload 的路径）由 legacy-local-storage 触发
+  window.addEventListener("biu:flush-persist", flushPlayListPersist);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushPlayListPersist();
+  });
+}
 
 export const usePlayList = create<State & Action>()(
   persist(
@@ -1521,6 +1591,7 @@ export const usePlayList = create<State & Action>()(
     }),
     {
       name: "play-list-store",
+      storage: playListStorage,
       partialize: state => ({
         isMuted: state.isMuted,
         volume: state.volume,

@@ -18,7 +18,7 @@
     "noEmit": true,
     "verbatimModuleSyntax": true,
     "forceConsistentCasingInFileNames": true,
-    "skipLibCheck": false
+    "skipLibCheck": true
   },
   "include": ["src", "shared", "tests", "rsbuild.config.ts"],
   "exclude": ["node_modules", "dist", "public"]

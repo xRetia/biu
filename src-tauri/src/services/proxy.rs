@@ -21,6 +21,8 @@ pub struct ProxySettings {
 }
 
 static AGENT: OnceLock<RwLock<Agent>> = OnceLock::new();
+/// `http_request` 命令专用 Agent：不跟随重定向（防 SSRF 绕过）、状态码作为数据返回。
+static REQUEST_AGENT: OnceLock<RwLock<Agent>> = OnceLock::new();
 static PROXY: RwLock<Option<Proxy>> = RwLock::new(None);
 static SETTINGS: OnceLock<RwLock<Option<ProxySettings>>> = OnceLock::new();
 
@@ -82,20 +84,36 @@ fn build_agent(proxy: Option<Proxy>) -> Agent {
     builder.build().into()
 }
 
+fn build_request_agent(proxy: Option<Proxy>) -> Agent {
+    let mut builder = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .tls_config(tls_config())
+        .timeout_global(Some(Duration::from_secs(30)));
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(Some(proxy));
+    }
+    builder.build().into()
+}
+
+fn replace_agent(lock: &'static OnceLock<RwLock<Agent>>, agent: Agent) {
+    if let Some(lock) = lock.get() {
+        if let Ok(mut guard) = lock.write() {
+            *guard = agent;
+        }
+    } else {
+        let _ = lock.set(RwLock::new(agent));
+    }
+}
+
 pub fn set(settings: &ProxySettings) {
     remember_settings(Some(settings.clone()));
     let proxy = build_proxy(settings);
     if let Ok(mut guard) = PROXY.write() {
         *guard = proxy.clone();
     }
-    let agent = build_agent(proxy);
-    if let Some(lock) = AGENT.get() {
-        if let Ok(mut guard) = lock.write() {
-            *guard = agent;
-        }
-    } else {
-        let _ = AGENT.set(RwLock::new(agent));
-    }
+    replace_agent(&AGENT, build_agent(proxy.clone()));
+    replace_agent(&REQUEST_AGENT, build_request_agent(proxy));
 }
 
 pub fn init_from_settings(app: &AppHandle) {
@@ -109,6 +127,7 @@ pub fn init_from_settings(app: &AppHandle) {
         None => {
             remember_settings(None);
             let _ = AGENT.get_or_init(|| RwLock::new(build_agent(None)));
+            let _ = REQUEST_AGENT.get_or_init(|| RwLock::new(build_request_agent(None)));
         }
     }
 }
@@ -135,4 +154,12 @@ pub fn agent() -> Agent {
     lock.read()
         .map(|guard| guard.clone())
         .unwrap_or_else(|_| build_agent(None))
+}
+
+/// 供 `http_request` 命令复用连接的共享 Agent（代理变更时由 `set` 重建）。
+pub fn request_agent() -> Agent {
+    let lock = REQUEST_AGENT.get_or_init(|| RwLock::new(build_request_agent(None)));
+    lock.read()
+        .map(|guard| guard.clone())
+        .unwrap_or_else(|_| build_request_agent(None))
 }

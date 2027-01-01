@@ -34,11 +34,11 @@ const electronMock = {
   getKugouLyrics: vi.fn(),
   getNeteaseLyrics: vi.fn(),
   getQQMusicLyrics: vi.fn(),
-  getStore: vi.fn(),
+  getLyricsCacheEntry: vi.fn(),
   searchKugouSongs: vi.fn(),
   searchNeteaseSongs: vi.fn(),
   searchQQMusicSongs: vi.fn(),
-  setStore: vi.fn(),
+  setLyricsCacheEntry: vi.fn(),
   translateLyrics: vi.fn(),
 };
 
@@ -61,11 +61,11 @@ beforeEach(() => {
   electronMock.getKugouLyrics.mockResolvedValue({});
   electronMock.getNeteaseLyrics.mockResolvedValue({ lrc: { lyric: LRC } });
   electronMock.getQQMusicLyrics.mockResolvedValue({});
-  electronMock.getStore.mockResolvedValue({});
+  electronMock.getLyricsCacheEntry.mockResolvedValue(undefined);
   electronMock.searchKugouSongs.mockResolvedValue({ data: { lists: [] } });
   electronMock.searchNeteaseSongs.mockResolvedValue({ result: { songs: [] } });
   electronMock.searchQQMusicSongs.mockResolvedValue({ data: { song: { list: [] } } });
-  electronMock.setStore.mockResolvedValue(undefined);
+  electronMock.setLyricsCacheEntry.mockResolvedValue(undefined);
   electronMock.translateLyrics.mockResolvedValue([]);
 });
 
@@ -797,7 +797,7 @@ describe("候选排序与时长选择", () => {
     ]);
     expect(result?.tLyrics).toEqual([]);
     expect(electronMock.translateLyrics).not.toHaveBeenCalled();
-    expect(electronMock.setStore).not.toHaveBeenCalled();
+    expect(electronMock.setLyricsCacheEntry).not.toHaveBeenCalled();
   });
 
   test("占位候选优先跳过，后面有真歌词的候选仍被选中", async () => {
@@ -869,7 +869,7 @@ describe("候选排序与时长选择", () => {
     });
 
     expect(result).toBeNull();
-    expect(electronMock.setStore).not.toHaveBeenCalled();
+    expect(electronMock.setLyricsCacheEntry).not.toHaveBeenCalled();
   });
 
   test("英文标题可通过翻译匹配平台条目的中文译名，拿到真实歌词", async () => {
@@ -2060,7 +2060,7 @@ describe("低置信兜底", () => {
     });
 
     expect(result?.lyrics).toEqual([{ time: 1000, text: "歌姬失格" }]);
-    expect(electronMock.setStore).not.toHaveBeenCalled();
+    expect(electronMock.setLyricsCacheEntry).not.toHaveBeenCalled();
   });
 
   test("只剩伴奏候选时仍返回无歌词", async () => {
@@ -2122,11 +2122,9 @@ describe("机器翻译兜底", () => {
       { time: 1000, text: "你好世界" },
       { time: 3000, text: "再见" },
     ]);
-    expect(electronMock.setStore).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        "BV1-1": expect.objectContaining({ tLyrics: "[00:01.000]你好世界\n[00:03.000]再见" }),
-      }),
+    expect(electronMock.setLyricsCacheEntry).toHaveBeenCalledWith(
+      "BV1-1",
+      expect.objectContaining({ tLyrics: "[00:01.000]你好世界\n[00:03.000]再见" }),
     );
   });
 
@@ -2257,9 +2255,9 @@ describe("机器翻译兜底", () => {
 describe("外部歌单歌词绑定", () => {
   test("有原平台 ID 时直接按 ID 拉取歌词，并写入带来源标记的缓存", async () => {
     const store: Record<string, any> = {};
-    electronMock.getStore.mockImplementation(async () => store);
-    electronMock.setStore.mockImplementation(async (_name: string, value: Record<string, any>) => {
-      Object.assign(store, value);
+    electronMock.getLyricsCacheEntry.mockImplementation(async (key: string) => store[key]);
+    electronMock.setLyricsCacheEntry.mockImplementation(async (key: string, entry: Record<string, any>) => {
+      store[key] = entry;
     });
     electronMock.getNeteaseLyrics.mockResolvedValue({
       lrc: { lyric: "[00:01.00]原平台歌词" },
@@ -2310,9 +2308,9 @@ describe("外部歌单歌词绑定", () => {
     const store: Record<string, any> = {
       "BV9-9": { lyrics: "[00:01.00]旧歌词", tLyrics: "[00:01.00]旧翻译", externalSource: "netease" },
     };
-    electronMock.getStore.mockImplementation(async () => store);
-    electronMock.setStore.mockImplementation(async (_name: string, value: Record<string, any>) => {
-      Object.assign(store, value);
+    electronMock.getLyricsCacheEntry.mockImplementation(async (key: string) => store[key]);
+    electronMock.setLyricsCacheEntry.mockImplementation(async (key: string, entry: Record<string, any>) => {
+      store[key] = entry;
     });
     electronMock.searchNeteaseSongs.mockResolvedValue({ result: { songs: [] } });
     electronMock.searchQQMusicSongs.mockResolvedValue({ data: { song: { list: [] } } });
@@ -2336,9 +2334,9 @@ describe("外部歌单歌词绑定", () => {
     const store: Record<string, any> = {
       "BV8-8": { lyrics: LRC, tLyrics: "", externalSource: "user" },
     };
-    electronMock.getStore.mockImplementation(async () => store);
-    electronMock.setStore.mockImplementation(async (_name: string, value: Record<string, any>) => {
-      Object.assign(store, value);
+    electronMock.getLyricsCacheEntry.mockImplementation(async (key: string) => store[key]);
+    electronMock.setLyricsCacheEntry.mockImplementation(async (key: string, entry: Record<string, any>) => {
+      store[key] = entry;
     });
     electronMock.getNeteaseLyrics.mockResolvedValue({ lrc: { lyric: "[00:02.00]新的原平台歌词" } });
 
@@ -2365,9 +2363,9 @@ describe("跨窗口单飞补翻 ensureLyricsTranslation", () => {
     const store: Record<string, any> = {
       "BV1-1": { lyrics: "[00:01.000]早い早い早い早い\n[00:03.000]追いつけないよ", externalSource: "netease" },
     };
-    electronMock.getStore.mockImplementation(async () => store);
-    electronMock.setStore.mockImplementation(async (_name: string, value: Record<string, any>) => {
-      Object.assign(store, value);
+    electronMock.getLyricsCacheEntry.mockImplementation(async (key: string) => store[key]);
+    electronMock.setLyricsCacheEntry.mockImplementation(async (key: string, entry: Record<string, any>) => {
+      store[key] = entry;
     });
     electronMock.translateLyrics.mockImplementation(async (texts: string[]) => {
       await new Promise(r => setTimeout(r, 20));
@@ -2398,7 +2396,7 @@ describe("跨窗口单飞补翻 ensureLyricsTranslation", () => {
         tLyrics: "[00:01.000]官方快\n[00:03.000]官方追不上",
       },
     };
-    electronMock.getStore.mockImplementation(async () => store);
+    electronMock.getLyricsCacheEntry.mockImplementation(async (key: string) => store[key]);
     electronMock.translateLyrics.mockResolvedValue(["机翻不应出现"]);
 
     const result = await ensureLyricsTranslation("BV1-2", lines, { bvid: "BV1" });
@@ -2416,6 +2414,6 @@ describe("跨窗口单飞补翻 ensureLyricsTranslation", () => {
 
     expect(result).toEqual([]);
     expect(electronMock.translateLyrics).not.toHaveBeenCalled();
-    expect(electronMock.setStore).not.toHaveBeenCalled();
+    expect(electronMock.setLyricsCacheEntry).not.toHaveBeenCalled();
   });
 });

@@ -2,12 +2,11 @@ import { useEffect, useState } from "react";
 import { useHref, useNavigate, useRoutes } from "react-router";
 
 import { HeroUIProvider, ToastProvider } from "@heroui/react";
-import { MotionGlobalConfig } from "framer-motion";
+import { MotionConfig, MotionGlobalConfig } from "framer-motion";
 import moment from "moment";
 
 import { TERMS_VERSION } from "@shared/settings/app-settings";
 
-import { getCookitFromBSite } from "./common/utils/cookie";
 import { handleDeepLink, retryPendingDeepLink } from "./common/utils/deep-link";
 import { startDesktopLyricsController } from "./common/utils/desktop-lyrics";
 import { toggleMiniMode } from "./common/utils/mini-player";
@@ -18,6 +17,7 @@ import SyncplayInviteModal from "./components/syncplay-invite-modal";
 import TermsGate from "./components/terms-gate";
 import Theme from "./components/theme";
 import routes from "./routes";
+import { warmRefreshCookieCheck } from "./service/request/request-interceptors";
 import { useAppUpdateStore } from "./store/app-update";
 import { useBBPTokenStore } from "./store/bbp-token";
 import { usePlayList } from "./store/play-list";
@@ -44,8 +44,10 @@ function AppContent() {
   const navigate = useNavigate();
   const setUpdate = useAppUpdateStore(s => s.setUpdate);
 
+  // 需要刷新 Cookie 时先在启动阶段预热，让刷新与首屏渲染/接口并行，
+  // 而不是让第一个接口请求串行等一轮 refreshCookie 链路
   useEffect(() => {
-    getCookitFromBSite();
+    warmRefreshCookieCheck();
   }, []);
 
   useEffect(() => {
@@ -272,36 +274,38 @@ export function App() {
 
   return (
     <HeroUIProvider navigate={navigate} useHref={useHref} locale="zh-CN">
-      <ToastProvider
-        placement="top-right"
-        toastOffset={64}
-        maxVisibleToasts={3}
-        toastProps={{
-          timeout: 2000,
-          color: "primary",
-          classNames: {
-            base: ["backdrop-blur-2xl backdrop-saturate-150 border border-white/10 dark:border-white/5 shadow-lg"],
-          },
-        }}
-        regionProps={{
-          classNames: {
-            base: "z-[99999]",
-          },
-        }}
-      />
-      {overlayWindow || settingsHydrated ? (
-        !overlayWindow && (termsAcceptedVersion ?? 0) < TERMS_VERSION ? (
-          <Theme>
-            <TermsGate />
-          </Theme>
-        ) : !overlayWindow && !loginGuideCompleted ? (
-          <Theme>
-            <LoginGuide />
-          </Theme>
-        ) : (
-          <AppContent />
-        )
-      ) : null}
+      <MotionConfig reducedMotion="user">
+        <ToastProvider
+          placement="top-right"
+          toastOffset={64}
+          maxVisibleToasts={3}
+          toastProps={{
+            timeout: 2000,
+            color: "primary",
+            classNames: {
+              base: ["backdrop-blur-2xl backdrop-saturate-150 border border-white/10 dark:border-white/5 shadow-lg"],
+            },
+          }}
+          regionProps={{
+            classNames: {
+              base: "z-[99999]",
+            },
+          }}
+        />
+        {overlayWindow || settingsHydrated ? (
+          !overlayWindow && (termsAcceptedVersion ?? 0) < TERMS_VERSION ? (
+            <Theme>
+              <TermsGate />
+            </Theme>
+          ) : !overlayWindow && !loginGuideCompleted ? (
+            <Theme>
+              <LoginGuide />
+            </Theme>
+          ) : (
+            <AppContent />
+          )
+        ) : null}
+      </MotionConfig>
     </HeroUIProvider>
   );
 }

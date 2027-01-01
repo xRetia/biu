@@ -17,7 +17,13 @@ const MusicPlayControl = () => {
 
   return (
     <div className="flex items-center justify-center gap-5">
-      <IconButton radius="full" onPress={prev} isDisabled={isEmptyPlayList || isSingle} className="size-8 min-w-8">
+      <IconButton
+        radius="full"
+        onPress={prev}
+        isDisabled={isEmptyPlayList || isSingle}
+        className="size-8 min-w-8"
+        aria-label="上一首"
+      >
         <RiSkipBackFill size={18} />
       </IconButton>
       <IconButton
@@ -27,10 +33,17 @@ const MusicPlayControl = () => {
         variant="solid"
         color="primary"
         className="size-10 min-w-10 text-white"
+        aria-label={isPlaying ? "暂停" : "播放"}
       >
         {isPlaying ? <RiPauseFill size={20} className="text-white" /> : <RiPlayFill size={20} className="text-white" />}
       </IconButton>
-      <IconButton radius="full" onPress={next} isDisabled={isEmptyPlayList || isSingle} className="size-8 min-w-8">
+      <IconButton
+        radius="full"
+        onPress={next}
+        isDisabled={isEmptyPlayList || isSingle}
+        className="size-8 min-w-8"
+        aria-label="下一首"
+      >
         <RiSkipForwardFill size={18} />
       </IconButton>
     </div>

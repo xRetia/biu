@@ -17,33 +17,35 @@ const getMixinKey = (orig: string) =>
     .join("")
     .slice(0, 32);
 
-// 获取最新的 img_key 和 sub_key
+function keysFromUrls(img_url?: string, sub_url?: string) {
+  return {
+    img_key: img_url?.slice(img_url.lastIndexOf("/") + 1, img_url.lastIndexOf(".")) ?? "",
+    sub_key: sub_url?.slice(sub_url.lastIndexOf("/") + 1, sub_url.lastIndexOf(".")) ?? "",
+  };
+}
+
+let wbiKeysPromise: Promise<{ img_key: string; sub_key: string }> | null = null;
+
+// 获取最新的 img_key 和 sub_key。登录态直接用用户信息里的 wbi_img；
+// 未登录时导航接口返回的签名键在进程内只取一次，避免每个签名请求都重打 nav。
 async function getWbiKeys() {
   const user = useUser.getState().user;
-  if (user) {
-    const { img_url, sub_url } = user?.wbi_img || {};
+  const userKeys =
+    user?.wbi_img?.img_url && user?.wbi_img?.sub_url ? keysFromUrls(user.wbi_img.img_url, user.wbi_img.sub_url) : null;
+  if (userKeys) return userKeys;
+  // 登录态但没有 wbi_img：不用未登录时缓存的匿名键
+  if (user) wbiKeysPromise = null;
+  if (wbiKeysPromise) return wbiKeysPromise;
 
-    return {
-      img_key: img_url?.slice(img_url.lastIndexOf("/") + 1, img_url.lastIndexOf(".")),
-      sub_key: sub_url?.slice(sub_url.lastIndexOf("/") + 1, sub_url.lastIndexOf(".")),
-    };
-  }
-
-  const getUserSignRes = await getUserInfo();
-
-  if (getUserSignRes?.data?.wbi_img) {
-    const { img_url, sub_url } = getUserSignRes?.data?.wbi_img || {};
-
-    return {
-      img_key: img_url?.slice(img_url.lastIndexOf("/") + 1, img_url.lastIndexOf(".")),
-      sub_key: sub_url?.slice(sub_url.lastIndexOf("/") + 1, sub_url.lastIndexOf(".")),
-    };
-  }
-
-  return {
-    img_key: "",
-    sub_key: "",
-  };
+  wbiKeysPromise = getUserInfo()
+    .then(getUserSignRes =>
+      keysFromUrls(getUserSignRes?.data?.wbi_img?.img_url, getUserSignRes?.data?.wbi_img?.sub_url),
+    )
+    .catch(() => ({ img_key: "", sub_key: "" }))
+    .finally(() => {
+      wbiKeysPromise = null;
+    });
+  return wbiKeysPromise;
 }
 
 // 为请求参数进行 wbi 签名

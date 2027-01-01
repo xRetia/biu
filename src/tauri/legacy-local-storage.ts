@@ -130,6 +130,8 @@ async function syncNow(allowApply: boolean): Promise<void> {
 }
 
 async function handleQuitRequested(): Promise<void> {
+  // 播放列表的节流落盘可能还有未刷新的快照，退出前先同步落盘再同步给旧版
+  window.dispatchEvent(new Event("biu:flush-persist"));
   try {
     const { usePlayProgress } = await import("@/store/play-progress");
     usePlayProgress.getState().saveCurrentTime(true);

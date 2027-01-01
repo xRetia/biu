@@ -17,8 +17,11 @@ async function boot() {
     return;
   }
 
+  // 提前开始下载应用 chunk，与下面等待 bridgeReady / 迁移的 IPC 并行；
+  // bridge 模块加载时已同步注入 window.electron，提前 import 不会读到未初始化的桥接对象。
+  const appPromise = import("./app");
   await Promise.all([bridgeReady, migrateLegacyLocalStorage()]);
-  const { App } = await import("./app");
+  const { App } = await appPromise;
   const root = createRoot(document.getElementById("root") as Element);
   root.render(
     <HashRouter>

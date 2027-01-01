@@ -157,19 +157,19 @@ test("本地全屏已有普通行级缓存时也不按标题联网升级", async
   const data = await resolveLocalLyrics({ id: "original", localOnly: true, title: "测试" });
   expect(data?.lyrics).toHaveLength(1);
   expect(searchNeteaseSongs).not.toHaveBeenCalled();
-  expect(setStore).not.toHaveBeenCalled();
+  expect(setLyricsCacheEntry).not.toHaveBeenCalled();
 });
 let saved: Record<string, MusicLyrics>;
-const getStore = vi.fn<() => Promise<Record<string, MusicLyrics>>>();
-const setStore = vi.fn<(name: string, value: Record<string, MusicLyrics>) => Promise<void>>();
+const getLyricsCacheEntry = vi.fn<(key: string) => Promise<MusicLyrics | undefined>>();
+const setLyricsCacheEntry = vi.fn<(key: string, value: MusicLyrics) => Promise<void>>();
 let root: Root | undefined;
 beforeEach(() => {
   useVideoTask.setState({}, true);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   saved = { [key]: { ...original }, "BVfixture-2": { lyrics: "other" } };
-  getStore.mockImplementation(async () => structuredClone(saved));
-  setStore.mockImplementation(async (_name, value) => {
-    saved = structuredClone(value);
+  getLyricsCacheEntry.mockImplementation(async (entryKey: string) => structuredClone(saved[entryKey]));
+  setLyricsCacheEntry.mockImplementation(async (entryKey, value) => {
+    saved[entryKey] = value;
   });
   match.mockResolvedValue(clip);
   install.mockResolvedValue(true);
@@ -177,8 +177,8 @@ beforeEach(() => {
   release.mockResolvedValue(undefined);
   cancel.mockResolvedValue(undefined);
   vi.stubGlobal("electron", {
-    getStore,
-    setStore,
+    getLyricsCacheEntry,
+    setLyricsCacheEntry,
     videoLyrics: { match, picture, extract, release, install, cancel, open: picker },
   });
   vi.stubGlobal(
@@ -274,7 +274,7 @@ test("取消临时画面请求会通知原生层并清理迟到的预览，不�
   expect(cancel).toHaveBeenCalledWith("online", picture.mock.calls[0][2]);
   expect(release).toHaveBeenCalledWith(clip.id);
   expect(install).not.toHaveBeenCalled();
-  expect(setStore).not.toHaveBeenCalled();
+  expect(setLyricsCacheEntry).not.toHaveBeenCalled();
 });
 
 test("无授权画面时保留现有歌词，不把其他来源匹配结果当视频字幕", async () => {
@@ -283,7 +283,7 @@ test("无授权画面时保留现有歌词，不把其他来源匹配结果当�
   picture.mockRejectedValueOnce("没有可用的画面");
   expect(await extractCurrentLyrics(song)).toBeUndefined();
   expect(saved[key]).toEqual(original);
-  expect(setStore).not.toHaveBeenCalled();
+  expect(setLyricsCacheEntry).not.toHaveBeenCalled();
   expect(picker).not.toHaveBeenCalled();
 });
 
@@ -388,20 +388,20 @@ test.each(["match", "prepare", "extract", "cache"])("在 %s 阶段取消，迟�
       return analysis;
     });
   if (stage === "cache")
-    getStore.mockResolvedValueOnce(structuredClone(saved)).mockImplementationOnce(async () => {
+    getLyricsCacheEntry.mockResolvedValueOnce(structuredClone(saved[key])).mockImplementationOnce(async () => {
       await wait.promise;
-      return saved;
+      return structuredClone(saved[key]);
     });
   const running = extractCurrentLyrics(song);
   await vi.waitFor(() =>
     stage === "cache"
-      ? expect(getStore).toHaveBeenCalledTimes(2)
+      ? expect(getLyricsCacheEntry).toHaveBeenCalledTimes(2)
       : expect({ match, prepare: install, extract }[stage]!).toHaveBeenCalledOnce(),
   );
   cancelVideoTask();
   wait.resolve();
   await running;
-  expect(setStore).not.toHaveBeenCalled();
+  expect(setLyricsCacheEntry).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
   expect(release).toHaveBeenCalledWith(clip.id);
   expect(saved[key]).toEqual(original);
@@ -419,7 +419,7 @@ test.each(["same", "new", "outside"])("提取期间优先保留用户刚选择�
   wait.resolve(analysis);
   await running;
   expect(saved[key].lyrics).toBe(wanted);
-  expect(setStore).toHaveBeenCalledOnce();
+  expect(setLyricsCacheEntry).toHaveBeenCalledOnce();
   expect(useVideoTask.getState().last).toBeUndefined();
 });
 
@@ -491,7 +491,7 @@ test.each(["missing", "empty", "invalid", "failed", "local-mismatch", "watermark
     if (condition === "missing") match.mockRejectedValueOnce("没有下载");
     if (condition === "empty") extract.mockResolvedValue({ ...analysis, frames: [] });
     if (condition === "invalid") extract.mockRejectedValue("解码中断");
-    if (condition === "failed") setStore.mockRejectedValueOnce(new Error("failed"));
+    if (condition === "failed") setLyricsCacheEntry.mockRejectedValueOnce(new Error("failed"));
     if (condition === "watermark")
       extract.mockResolvedValue({
         ...analysis,
@@ -525,10 +525,10 @@ test("队列没有时长时使用本地音频元数据，不明确或剪辑不�
   const local = { ...song, source: "local" as const, duration: undefined };
   await extractCurrentLyrics(local);
   expect(extract).not.toHaveBeenCalled();
-  expect(setStore).not.toHaveBeenCalled();
+  expect(setLyricsCacheEntry).not.toHaveBeenCalled();
   match.mockResolvedValueOnce({ ...clip, audioDurationMs: 65000 });
   await extractCurrentLyrics(local);
-  expect(setStore).not.toHaveBeenCalled();
+  expect(setLyricsCacheEntry).not.toHaveBeenCalled();
   match.mockResolvedValueOnce({ ...clip, audioDurationMs: 5000 });
   await extractCurrentLyrics(local);
   expect(saved["local-original"].lyrics).toBe(text);

@@ -1,5 +1,9 @@
-import { broadcastLyricsCacheRefresh, saveWordUpgrade, updateLyricsCacheByKey } from "@/common/utils/lyrics-cache";
-import { StoreNameMap } from "@shared/store";
+import {
+  broadcastLyricsCacheRefresh,
+  readLyricsCacheByKey,
+  saveWordUpgrade,
+  updateLyricsCacheByKey,
+} from "@/common/utils/lyrics-cache";
 
 import {
   getLyricsAuto,
@@ -83,8 +87,7 @@ export async function resolveLocalLyrics(
     return { lyrics, tLyrics };
   };
 
-  const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-  const cached = store?.[key];
+  const cached = await readLyricsCacheByKey(key);
   if (cached?.lyrics) {
     let lyrics = parseLrcToLines(cached.lyrics);
     if (lyrics.length) {

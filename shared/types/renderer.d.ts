@@ -128,6 +128,10 @@ declare global {
     setStore: <N extends StoreName>(name: N, value: StoreDataMap[N]) => Promise<void>;
     /** 清除指定name的存储值 */
     clearStore: (name: StoreName) => Promise<void>;
+    /** 读取单条歌词缓存（后端按条目分片存储，不做整库 JSON 往返） */
+    getLyricsCacheEntry: (key: string) => Promise<MusicLyrics | undefined>;
+    /** 写入单条歌词缓存 */
+    setLyricsCacheEntry: (key: string, value: MusicLyrics) => Promise<void>;
     /** 打开系统目录选择对话框，返回选中的目录路径 */
     selectDirectory: (title?: string) => Promise<string | null>;
     /** 显示指定路径的文件 */

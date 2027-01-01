@@ -1393,6 +1393,26 @@ async function cacheLyrics(
   }
 }
 
+/** B 站字幕结果写缓存：行级结果标记已检查过逐字升级，避免每次切回重跑整条字幕链。 */
+async function cacheBiliLyrics(
+  bvid: string | undefined,
+  cid: string | undefined,
+  lyrics: LyricLine[],
+  tLyrics: LyricLine[],
+  externalBindingKey?: string,
+) {
+  if (!bvid || !cid) return;
+  await cacheLyrics(
+    bvid,
+    cid,
+    serializeLrcToText(lyrics),
+    serializeLrcToText(tLyrics),
+    "bilibili",
+    externalBindingKey,
+    !hasWordTiming(lyrics),
+  );
+}
+
 /**
  * 统一出口：优先自带译文，没有非中文原文再走机器翻译，并回写缓存。
  *
@@ -1639,9 +1659,12 @@ async function runLyricsAuto({
     });
     if (more) {
       const tLyrics = more.tLyrics.length ? more.tLyrics : await translateLyricLines(more.lyrics);
+      await cacheBiliLyrics(bvid, cid, more.lyrics, tLyrics, externalBindingKey);
       return { lyrics: more.lyrics, tLyrics };
     }
-    return { lyrics: biliResult, tLyrics: await translateLyricLines(biliResult) };
+    const tLyrics = await translateLyricLines(biliResult);
+    await cacheBiliLyrics(bvid, cid, biliResult, tLyrics, externalBindingKey);
+    return { lyrics: biliResult, tLyrics };
   }
 
   // 2. 阶段顺序回退。第一阶段已经和 B 站字幕并行跑完，先记录结果；

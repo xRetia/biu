@@ -3,12 +3,11 @@ use tauri::AppHandle;
 
 use crate::services::storage;
 
-const ALLOWED_STORES: [&str; 10] = [
+const ALLOWED_STORES: [&str; 9] = [
     "app-settings",
     "user-login-info",
     "media-downloads",
     "shortcut-settings",
-    "lyrics-cache",
     "bbp-account",
     "desktop-lyrics",
     "kugou-account",
@@ -41,17 +40,36 @@ pub fn store_set(app: AppHandle, name: String, value: Value) -> Result<(), Strin
 }
 
 #[tauri::command]
+pub async fn lyrics_cache_get(app: AppHandle, key: String) -> Result<Option<Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::services::lyrics_cache::get(&app, &key))
+        .await
+        .map_err(|error| format!("后台任务失败: {error}"))?
+}
+
+#[tauri::command]
+pub async fn lyrics_cache_set(app: AppHandle, key: String, value: Value) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::services::lyrics_cache::set(&app, &key, &value))
+        .await
+        .map_err(|error| format!("后台任务失败: {error}"))?
+}
+
+#[tauri::command]
 pub fn store_clear(app: AppHandle, name: String) -> Result<(), String> {
     ensure_allowed_store(&name)?;
     storage::clear(&app, &name)
 }
 
+/// 同步命令默认在主线程执行；这里与 Electron 版同步要做全目录复制，改为后台线程执行。
 #[tauri::command]
-pub fn legacy_local_storage_sync(
+pub async fn legacy_local_storage_sync(
     app: AppHandle,
     entries: Vec<[String; 2]>,
     local_updated_at: Option<u64>,
     allow_apply: bool,
-) -> crate::services::legacy_ls::SyncResult {
-    crate::services::legacy_ls::sync_entries(&app, entries, local_updated_at, allow_apply)
+) -> Result<crate::services::legacy_ls::SyncResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::services::legacy_ls::sync_entries(&app, entries, local_updated_at, allow_apply)
+    })
+    .await
+    .map_err(|error| format!("后台任务失败: {error}"))
 }

@@ -978,7 +978,15 @@ impl DownloadManager {
             .unwrap_or_else(|_| PathBuf::from("."))
     }
 
+    /// 登记一条下载任务并立即写盘、广播、启动。单任务走这条路径保持原有语义。
     pub fn add_task(&self, info: MediaDownloadInfo) {
+        let id = self.insert_task(info);
+        self.save_all();
+        self.emit_full();
+        self.spawn_task(id);
+    }
+
+    fn insert_task(&self, info: MediaDownloadInfo) -> String {
         let id = self.next_id();
         let title = info.title.unwrap_or_default();
         let title = if title.trim().is_empty() {
@@ -1005,14 +1013,22 @@ impl DownloadManager {
             ..Default::default()
         };
         lock(&self.tasks).insert(id.clone(), Arc::new(Mutex::new(task)));
-        self.save_all();
-        self.emit_full();
-        self.spawn_task(id);
+        id
     }
 
+    /// 批量登记：一次性写盘 + 一次性全量广播，避免逐条全量序列化与全量推送。
     pub fn add_tasks(&self, tasks: Vec<MediaDownloadInfo>) {
-        for task in tasks {
-            self.add_task(task);
+        if tasks.is_empty() {
+            return;
+        }
+        let mut ids = Vec::with_capacity(tasks.len());
+        for info in tasks {
+            ids.push(self.insert_task(info));
+        }
+        self.save_all();
+        self.emit_full();
+        for id in ids {
+            self.spawn_task(id);
         }
     }
 

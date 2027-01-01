@@ -21,9 +21,13 @@ pub fn is_dev() -> bool {
     cfg!(debug_assertions)
 }
 
+/// 同步命令默认在主线程执行；扫描系统字体是重活，放到后台线程。
 #[tauri::command]
-pub fn get_fonts() -> Vec<FontInfo> {
-    font::get_fonts()
+pub async fn get_fonts() -> Vec<FontInfo> {
+    tauri::async_runtime::spawn_blocking(font::get_fonts)
+        .await
+        .map_err(|error| format!("后台任务失败: {error}"))
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -127,7 +131,10 @@ pub fn save_text_file(file_name: String, content: String) -> Result<Option<Strin
     system::save_text_file(&file_name, &content)
 }
 
+/// 同步命令默认在主线程执行；下载走网络，放到后台线程避免阻塞 UI。
 #[tauri::command]
-pub fn download_remote_file(url: String, file_name: String) -> Result<Option<String>, String> {
-    system::download_remote_file(&url, &file_name)
+pub async fn download_remote_file(url: String, file_name: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || system::download_remote_file(&url, &file_name))
+        .await
+        .map_err(|error| format!("后台任务失败: {error}"))?
 }

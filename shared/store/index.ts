@@ -3,7 +3,6 @@ export enum StoreNameMap {
   UserLoginInfo = "user-login-info",
   MediaDownloads = "media-downloads",
   ShortcutSettings = "shortcut-settings",
-  LyricsCache = "lyrics-cache",
   BBPAccount = "bbp-account",
   DesktopLyrics = "desktop-lyrics",
   KugouAccount = "kugou-account",

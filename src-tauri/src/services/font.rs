@@ -67,6 +67,6 @@ pub fn get_fonts() -> Vec<FontInfo> {
         });
     }
 
-    list.sort_by(|a, b| a.family_name.to_lowercase().cmp(&b.family_name.to_lowercase()));
+    list.sort_by_cached_key(|font| font.family_name.to_lowercase());
     list
 }

@@ -424,7 +424,7 @@ mod tests {
     #[test]
     fn bounds_probe_images_and_preserves_both_text_colors() {
         let mut frame = vec![180; 1284 * 720];
-        for row in frame.chunks_exact_mut(1284) {
+        for row in frame.as_chunks_mut::<1284>().0 {
             row[640..1280].fill(25);
             row[1280..].fill(255);
         }

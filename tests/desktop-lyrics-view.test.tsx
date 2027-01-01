@@ -100,9 +100,9 @@ async function mountAndPushState(
 ) {
   const store: Record<string, any> = { "BV1-1": { ...cacheEntry } };
   (globalThis as any).window.electron = {
-    getStore: vi.fn(async () => store),
-    setStore: vi.fn(async (_name: string, value: Record<string, any>) => {
-      Object.assign(store, value);
+    getLyricsCacheEntry: vi.fn(async (key: string) => store[key]),
+    setLyricsCacheEntry: vi.fn(async (key: string, entry: Record<string, any>) => {
+      store[key] = entry;
     }),
     translateLyrics: vi.fn(async (texts: string[]) => (translateMock ? translateMock(texts) : [])),
     setDesktopLyricsHitRect: vi.fn(async () => {}),

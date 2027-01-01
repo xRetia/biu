@@ -11,6 +11,7 @@ import { postDesktopLyricsOffset } from "@/common/utils/desktop-lyrics";
 import { canReuseCachedLyrics, getLyricBindingKey } from "@/common/utils/lyrics-binding";
 import {
   broadcastLyricsCacheRefresh,
+  readLyricsCacheByKey,
   readLyricsCacheEntry,
   saveWordUpgrade,
   updateLyricsCacheByKey,
@@ -22,7 +23,6 @@ import { audio, usePlayList } from "@/store/play-list";
 import { usePlayProgress } from "@/store/play-progress";
 import { useSettings } from "@/store/settings";
 import { warmupTranslationToken } from "@/tauri/translate";
-import { StoreNameMap } from "@shared/store";
 
 import IconButton from "../icon-button";
 import LyricsSearchModal from "../lyrics-search-modal";
@@ -359,9 +359,8 @@ const Lyrics = ({
         const attempt = { key: songKey, completed: false, inBackground: Boolean(document.hidden) };
         lyricsAttemptRef.current = attempt;
         try {
-          const store = await window.electron.getStore(StoreNameMap.LyricsCache);
+          const cached = await readLyricsCacheByKey(songKey);
           if (canceled) return;
-          const cached = store?.[songKey];
           if (cached) {
             setOffset(typeof cached.offset === "number" ? cached.offset : DEFAULT_OFFSET);
             setFontSize(typeof cached.fontSize === "number" ? cached.fontSize : DEFAULT_FONT_SIZE);

@@ -144,10 +144,15 @@ const PlayListDrawer = () => {
           <div className="flex items-center">
             {Boolean(pureList?.length) && (
               <>
-                <IconButton tooltip="定位当前播放" onPress={scrollToPlayItem}>
+                <IconButton tooltip="定位当前播放" aria-label="定位当前播放" onPress={scrollToPlayItem}>
                   <RiFocus3Line size={16} />
                 </IconButton>
-                <IconButton tooltip="清空播放列表" onPress={clear} className="hover:text-danger">
+                <IconButton
+                  tooltip="清空播放列表"
+                  aria-label="清空播放列表"
+                  onPress={clear}
+                  className="hover:text-danger"
+                >
                   <RiDeleteBinLine size={16} />
                 </IconButton>
               </>

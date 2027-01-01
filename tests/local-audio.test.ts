@@ -11,6 +11,8 @@ import {
 const electronMock = {
   getStore: vi.fn(),
   setStore: vi.fn(),
+  getLyricsCacheEntry: vi.fn(),
+  setLyricsCacheEntry: vi.fn(),
   readLocalLyric: vi.fn(),
   searchNeteaseSongs: vi.fn(),
   getNeteaseSongDetail: vi.fn(),
@@ -25,6 +27,8 @@ beforeEach(() => {
   (globalThis as any).window.electron = electronMock;
   electronMock.getStore.mockReset().mockResolvedValue({});
   electronMock.setStore.mockReset().mockResolvedValue(undefined);
+  electronMock.getLyricsCacheEntry.mockReset().mockResolvedValue(undefined);
+  electronMock.setLyricsCacheEntry.mockReset().mockResolvedValue(undefined);
   electronMock.readLocalLyric.mockReset().mockResolvedValue(null);
   electronMock.searchNeteaseSongs.mockReset().mockResolvedValue({ result: { songs: [] } });
   electronMock.getNeteaseSongDetail.mockReset().mockResolvedValue({});
@@ -61,7 +65,7 @@ describe("resolveLocalLyrics", () => {
   };
 
   test("缓存命中直接返回，不再读同目录 lrc", async () => {
-    electronMock.getStore.mockResolvedValue({ "local-abc": { lyrics: LRC, tLyrics: "" } });
+    electronMock.getLyricsCacheEntry.mockResolvedValue({ lyrics: LRC, tLyrics: "" });
 
     const result = await resolveLocalLyrics(query);
 
@@ -75,9 +79,9 @@ describe("resolveLocalLyrics", () => {
     const result = await resolveLocalLyrics(query);
 
     expect(result?.lyrics.map(line => line.text)).toEqual(["第一行", "第二行"]);
-    expect(electronMock.setStore).toHaveBeenCalledWith(
-      "lyrics-cache",
-      expect.objectContaining({ "local-abc": expect.objectContaining({ lyrics: LRC }) }),
+    expect(electronMock.setLyricsCacheEntry).toHaveBeenCalledWith(
+      "local-abc",
+      expect.objectContaining({ lyrics: LRC }),
     );
   });
 
@@ -91,7 +95,7 @@ describe("resolveLocalLyrics", () => {
     expect(vi.mocked(getLyricsAuto)).toHaveBeenCalledWith(
       expect.objectContaining({ keyword: "测试歌曲", artist: "测试歌手", duration: 240 }),
     );
-    expect(electronMock.setStore).toHaveBeenCalled();
+    expect(electronMock.setLyricsCacheEntry).toHaveBeenCalled();
   });
 
   test("标题为空直接返回 null", async () => {
@@ -125,21 +129,21 @@ describe("resolveLocalLyrics", () => {
     }
     const result = resolveLocalLyrics(query);
     await ready.promise;
-    electronMock.getStore.mockResolvedValue({ "local-abc": manual });
+    electronMock.getLyricsCacheEntry.mockResolvedValue(manual);
     delayed.resolve();
     expect(await result).toEqual({
       lyrics: [{ time: 1000, text: "manual" }],
       tLyrics: [{ time: 1000, text: "translation" }],
     });
-    expect(electronMock.setStore).not.toHaveBeenCalled();
+    expect(electronMock.setLyricsCacheEntry).not.toHaveBeenCalled();
   });
 
   test("不同曲目并发写入不会丢掉另一首或已保存的偏移", async () => {
-    let saved: Record<string, MusicLyrics> = { "local-abc": { offset: 200 } };
-    electronMock.getStore.mockImplementation(async () => structuredClone(saved));
-    electronMock.setStore.mockImplementation(async (_, value) => {
+    const saved: Record<string, MusicLyrics> = { "local-abc": { offset: 200 } };
+    electronMock.getLyricsCacheEntry.mockImplementation(async (key: string) => structuredClone(saved[key]));
+    electronMock.setLyricsCacheEntry.mockImplementation(async (key: string, value: MusicLyrics) => {
       await Promise.resolve();
-      saved = value;
+      saved[key] = value;
     });
     electronMock.readLocalLyric.mockResolvedValue(LRC);
     await Promise.all([resolveLocalLyrics(query), resolveLocalLyrics({ ...query, id: "def" })]);
@@ -148,20 +152,20 @@ describe("resolveLocalLyrics", () => {
   });
 
   test("旧版无时间标签的手动缓存不阻止显示有效的同名文件，也不修改用户原文", async () => {
-    electronMock.getStore.mockResolvedValue({ "local-abc": { lyrics: "untimed", externalSource: "user" } });
+    electronMock.getLyricsCacheEntry.mockResolvedValue({ lyrics: "untimed", externalSource: "user" });
     electronMock.readLocalLyric.mockResolvedValue(LRC);
     const result = await resolveLocalLyrics(query);
     expect(result?.lyrics).toHaveLength(2);
-    expect(electronMock.setStore).not.toHaveBeenCalled();
+    expect(electronMock.setLyricsCacheEntry).not.toHaveBeenCalled();
   });
 
-  test.each(["#/mini-player", "#/desktop-lyrics"])("无跨窗口锁时 %s 仍可显示歌词，但不回写整份缓存", async hash => {
+  test.each(["#/mini-player", "#/desktop-lyrics"])("无跨窗口锁时 %s 仍可显示歌词，但不回写缓存", async hash => {
     vi.stubGlobal("window", { electron: electronMock, location: { hash } });
     vi.stubGlobal("navigator", {});
     try {
       electronMock.readLocalLyric.mockResolvedValue(LRC);
       expect((await resolveLocalLyrics(query))?.lyrics).toHaveLength(2);
-      expect(electronMock.setStore).not.toHaveBeenCalled();
+      expect(electronMock.setLyricsCacheEntry).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }

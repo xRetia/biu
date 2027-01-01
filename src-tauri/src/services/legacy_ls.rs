@@ -8,7 +8,7 @@ use fs2::FileExt;
 use md5::{Digest, Md5};
 use rusty_leveldb::{LdbIterator, Options, DB};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 const LEGACY_ORIGIN: &str = "file://";
 const SYNC_STATE_FILE: &str = "legacy-ls-sync.json";
@@ -60,8 +60,9 @@ fn decode_string(bytes: &[u8]) -> Option<String> {
             if rest.len() % 2 != 0 {
                 return None;
             }
-            let units: Vec<u16> = rest
-                .chunks_exact(2)
+            let (units, _) = rest.as_chunks::<2>();
+            let units: Vec<u16> = units
+                .iter()
                 .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
                 .collect();
             String::from_utf16(&units).ok()
@@ -220,8 +221,10 @@ fn copy_leveldb(source: &Path, target: &Path) -> bool {
 }
 
 fn read_entries_from_dir(dir: &Path) -> Option<Vec<[String; 2]>> {
-    let mut options = Options::default();
-    options.create_if_missing = false;
+    let options = Options {
+        create_if_missing: false,
+        ..Default::default()
+    };
     let mut db = DB::open(dir, options).ok()?;
     let mut iter = db.new_iter().ok()?;
     let mut entries = Vec::new();
@@ -305,8 +308,10 @@ fn write_electron_entries(app_data: &Path, updates: &[(String, Option<String>)])
     }
 
     let source = legacy_leveldb_dir().ok_or_else(|| String::from("未找到 Electron 数据目录"))?;
-    let mut options = Options::default();
-    options.create_if_missing = false;
+    let options = Options {
+        create_if_missing: false,
+        ..Default::default()
+    };
     // DB::open 会抢占 LevelDB 的 LOCK 文件；Electron 正在运行时打开失败，稍后重试。
     let mut db = match DB::open(&source, options) {
         Ok(db) => db,

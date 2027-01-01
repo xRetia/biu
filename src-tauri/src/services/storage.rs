@@ -119,11 +119,12 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn hex_decode(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return None;
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    let (chunks, _) = bytes.as_chunks::<2>();
+    for pair in chunks {
         let text = std::str::from_utf8(pair).ok()?;
         out.push(u8::from_str_radix(text, 16).ok()?);
     }

@@ -3,13 +3,24 @@ use tauri::State;
 use crate::services::download::{ClearDownloads, DownloadManager, DownloadTask, MediaDownloadInfo};
 
 #[tauri::command]
-pub fn download_add(state: State<'_, DownloadManager>, task: MediaDownloadInfo) {
-    state.add_task(task);
+pub async fn download_add(state: State<'_, DownloadManager>, task: MediaDownloadInfo) -> Result<(), String> {
+    let manager = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || manager.add_task(task))
+        .await
+        .map_err(|error| format!("后台任务失败: {error}"))?;
+    Ok(())
 }
 
 #[tauri::command]
-pub fn download_add_list(state: State<'_, DownloadManager>, tasks: Vec<MediaDownloadInfo>) {
-    state.add_tasks(tasks);
+pub async fn download_add_list(
+    state: State<'_, DownloadManager>,
+    tasks: Vec<MediaDownloadInfo>,
+) -> Result<(), String> {
+    let manager = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || manager.add_tasks(tasks))
+        .await
+        .map_err(|error| format!("后台任务失败: {error}"))?;
+    Ok(())
 }
 
 #[tauri::command]

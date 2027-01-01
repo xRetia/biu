@@ -8,18 +8,25 @@ import { encodeParamsWbi } from "./wbi-sign";
 
 let refreshCookiePromise: Promise<any> | null = null;
 
+/** 需要刷新时立刻开始刷新流程（不等待），让刷新与启动阶段并行；接口侧再等这个进行中的刷新。 */
+export function warmRefreshCookieCheck(): void {
+  if (refreshCookiePromise) return;
+  if ((useToken.getState().nextCheckRefreshTime || 0) >= moment().unix()) return;
+  useToken.setState({ nextCheckRefreshTime: moment().add(30, "seconds").unix() });
+  refreshCookiePromise = refreshCookie().finally(() => {
+    refreshCookiePromise = null;
+  });
+}
+
 export const requestInterceptors = async (config: InternalAxiosRequestConfig) => {
-  if (!config.skipRefreshCheck && (useToken.getState().nextCheckRefreshTime || 0) < moment().unix()) {
-    if (!refreshCookiePromise) {
-      useToken.setState({ nextCheckRefreshTime: moment().add(30, "seconds").unix() });
-      refreshCookiePromise = refreshCookie().finally(() => {
-        refreshCookiePromise = null;
-      });
-    }
-    try {
-      await refreshCookiePromise;
-    } finally {
-      useToken.setState({ nextCheckRefreshTime: moment().add(2, "days").unix() });
+  if (!config.skipRefreshCheck) {
+    warmRefreshCookieCheck();
+    if (refreshCookiePromise) {
+      try {
+        await refreshCookiePromise;
+      } finally {
+        useToken.setState({ nextCheckRefreshTime: moment().add(2, "days").unix() });
+      }
     }
   }
 

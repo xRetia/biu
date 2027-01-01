@@ -456,10 +456,7 @@ pub struct SearchResult {
 }
 
 fn http_get(url: &str, cookie: Option<&str>) -> Result<String, String> {
-    let cookie_value = match cookie {
-        Some(value) => value,
-        None => "",
-    };
+    let cookie_value = cookie.unwrap_or("");
 
     let result = crate::services::proxy::agent().get(url)
         .header("User-Agent", USER_AGENT)
@@ -506,23 +503,11 @@ fn dig_str(value: &Value, path: &[&str]) -> String {
 }
 
 fn dig_i64(value: &Value, path: &[&str]) -> i64 {
-    match dig(value, path) {
-        Some(node) => match node.as_i64() {
-            Some(number) => number,
-            None => 0,
-        },
-        None => 0,
-    }
+    dig(value, path).and_then(|node| node.as_i64()).unwrap_or(0)
 }
 
 fn dig_f64(value: &Value, path: &[&str]) -> f64 {
-    match dig(value, path) {
-        Some(node) => match node.as_f64() {
-            Some(number) => number,
-            None => 0.0,
-        },
-        None => 0.0,
-    }
+    dig(value, path).and_then(|node| node.as_f64()).unwrap_or(0.0)
 }
 
 fn strip_html(text: &str) -> String {
@@ -545,13 +530,7 @@ fn strip_html(text: &str) -> String {
 }
 
 fn is_unreserved(byte: u8) -> bool {
-    (byte >= b'0' && byte <= b'9')
-        || (byte >= b'a' && byte <= b'z')
-        || (byte >= b'A' && byte <= b'Z')
-        || byte == b'-'
-        || byte == b'_'
-        || byte == b'.'
-        || byte == b'~'
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~')
 }
 
 fn urlencode(text: &str) -> String {
@@ -586,15 +565,8 @@ fn unix_secs() -> u64 {
 }
 
 fn extract_key(url: &str) -> String {
-    let mut filename = url;
-    for part in url.split('/') {
-        filename = part;
-    }
-    let mut key = filename;
-    for part in filename.split('.') {
-        key = part;
-        break;
-    }
+    let filename = url.rsplit('/').next().unwrap_or(url);
+    let key = filename.split('.').next().unwrap_or(filename);
     String::from(key)
 }
 
@@ -894,10 +866,7 @@ pub fn fetch_rcmd(page: usize, count: usize) -> Result<Vec<CardItem>, String> {
 fn parse_duration(text: &str) -> f64 {
     let mut total = 0.0;
     for part in text.split(':') {
-        let number = match part.trim().parse::<f64>() {
-            Ok(number) => number,
-            Err(_) => 0.0,
-        };
+        let number = part.trim().parse::<f64>().unwrap_or(0.0);
         total = total * 60.0 + number;
     }
     total
@@ -917,10 +886,12 @@ pub fn fetch_search(keyword: &str, page: usize) -> Result<SearchResult, String> 
         true,
     )?;
 
-    let mut result = SearchResult::default();
-    result.page = page;
-    result.total = dig_f64(&value, &["data", "numResults"]);
-    result.num_pages = dig_i64(&value, &["data", "numPages"]) as usize;
+    let mut result = SearchResult {
+        page,
+        total: dig_f64(&value, &["data", "numResults"]),
+        num_pages: dig_i64(&value, &["data", "numPages"]) as usize,
+        ..Default::default()
+    };
     if result.num_pages == 0 {
         result.num_pages = 1;
     }
@@ -1011,155 +982,6 @@ pub fn fetch_video(bvid: &str) -> Result<VideoInfo, String> {
         pages,
     })
 }
-
-fn push_url(urls: &mut Vec<String>, url: &str) {
-    if url.is_empty() {
-        return;
-    }
-    let mut normalized = String::from(url);
-    if normalized.starts_with("//") {
-        normalized = format!("https:{}", normalized);
-    } else if normalized.starts_with("http://") {
-        normalized = format!("https://{}", &normalized[7..]);
-    }
-    if !normalized.starts_with("https://") {
-        return;
-    }
-    for existing in urls.iter() {
-        if existing.as_str() == normalized.as_str() {
-            return;
-        }
-    }
-    urls.push(normalized);
-}
-
-fn collect_urls(audio: &Value, urls: &mut Vec<String>) {
-    let base = dig_str(audio, &["baseUrl"]);
-    let base_alt = dig_str(audio, &["base_url"]);
-    push_url(urls, &base);
-    push_url(urls, &base_alt);
-    for field in ["backupUrl", "backup_url"] {
-        if let Some(node) = dig(audio, &[field]) {
-            if let Some(list) = node.as_array() {
-                for item in list {
-                    if let Some(text) = item.as_str() {
-                        push_url(urls, text);
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn fetch_audio_urls(bvid: &str, cid: i64) -> Result<Vec<String>, String> {
-    let session = ensure_session()?;
-    let value = api_call(
-        &session,
-        "/x/player/wbi/playurl",
-        vec![
-            ("bvid", String::from(bvid)),
-            ("cid", format!("{}", cid)),
-            ("fnval", String::from("4048")),
-            ("fnver", String::from("0")),
-            ("fourk", String::from("1")),
-            ("qn", String::from("127")),
-        ],
-        true,
-    )?;
-
-    let code = dig_i64(&value, &["code"]);
-    if code != 0 {
-        let message = dig_str(&value, &["message"]);
-        if message.is_empty() {
-            return Err(format!("获取播放地址失败 ({})", code));
-        }
-        return Err(message);
-    }
-
-    let mut urls: Vec<String> = Vec::new();
-    let mut best_bandwidth = -1.0;
-    let mut best_audio: Option<Value> = None;
-
-    if let Some(node) = dig(&value, &["data", "dash"]) {
-        if let Some(flac) = dig(node, &["flac", "audio"]) {
-            if !flac.is_null() {
-                collect_urls(flac, &mut urls);
-            }
-        }
-        if let Some(list_node) = dig(node, &["audio"]) {
-            if let Some(list) = list_node.as_array() {
-                for audio in list {
-                    let bandwidth = dig_f64(audio, &["bandwidth"]);
-                    if bandwidth > best_bandwidth {
-                        best_bandwidth = bandwidth;
-                        best_audio = Some(audio.clone());
-                    }
-                }
-            }
-        }
-    }
-
-    if let Some(audio) = &best_audio {
-        collect_urls(audio, &mut urls);
-    }
-
-    Ok(urls)
-}
-
-fn download_to(url: &str, path: &str) -> Result<(), String> {
-    let result = crate::services::proxy::agent().get(url)
-        .header("User-Agent", USER_AGENT)
-        .header("Referer", "https://www.bilibili.com/")
-        .header("Origin", "https://www.bilibili.com")
-        .call();
-
-    let mut response = match result {
-        Ok(response) => response,
-        Err(error) => return Err(format!("{:?}", error)),
-    };
-    let bytes = match response.body_mut().with_config().limit(300 * 1024 * 1024).read_to_vec() {
-        Ok(bytes) => bytes,
-        Err(error) => return Err(format!("{:?}", error)),
-    };
-    if bytes.is_empty() {
-        return Err(String::from("音频内容为空"));
-    }
-    match std::fs::write(path, &bytes) {
-        Ok(()) => Ok(()),
-        Err(error) => Err(format!("{:?}", error)),
-    }
-}
-
-pub fn cached_audio_path(bvid: &str, cid: i64, cache_dir: &str) -> String {
-    format!("{}/{}-{}.m4s", cache_dir.trim_end_matches('/'), bvid, cid)
-}
-
-pub fn prepare_audio(bvid: &str, cid: i64, cache_dir: &str) -> Result<String, String> {
-    let _ = std::fs::create_dir_all(cache_dir);
-    let path = cached_audio_path(bvid, cid, cache_dir);
-    if let Ok(metadata) = std::fs::metadata(&path) {
-        if metadata.len() > 1024 {
-            return Ok(path);
-        }
-    }
-
-    let urls = fetch_audio_urls(bvid, cid)?;
-    if urls.is_empty() {
-        return Err(String::from("该视频没有可用的音频流"));
-    }
-
-    let mut last_error = String::from("未知错误");
-    for url in urls {
-        match download_to(&url, &path) {
-            Ok(()) => return Ok(path),
-            Err(error) => {
-                last_error = error;
-            }
-        }
-    }
-    Err(format!("音频下载失败: {}", last_error))
-}
-
 
 pub fn rcmd_raw(display_id: usize, request_count: usize) -> Result<Value, String> {
     let session = ensure_session()?;
@@ -1478,16 +1300,9 @@ fn http_request_inner(request: HttpRequest) -> Result<HttpResponse, String> {
         &jar_cookie,
     );
 
-    let mut agent_builder = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        // 不自动跟随重定向，防止公网 URL 302 到内网地址绕过 SSRF 校验
-        .max_redirects(0)
-        .tls_config(crate::services::proxy::tls_config())
-        .timeout_global(Some(std::time::Duration::from_secs(30)));
-    if let Some(proxy) = crate::services::proxy::current() {
-        agent_builder = agent_builder.proxy(Some(proxy));
-    }
-    let agent: ureq::Agent = agent_builder.build().into();
+    // 复用共享 Agent 的连接池（不跟随重定向防 SSRF，状态码作为数据返回），
+    // 避免每个请求都重新做 TCP + TLS 握手。代理设置变更时由 proxy::set 重建。
+    let agent = crate::services::proxy::request_agent();
 
     let method = request.method.to_uppercase();
     let url = request.url;

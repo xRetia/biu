@@ -66,11 +66,11 @@ fn components(mask: &mut [u8], stride: usize) -> (Vec<Part>, Vec<Range<usize>>) 
             bottom = bottom.max(p / stride + 1);
             for from in [a - stride, a + stride] {
                 let mut last = 0;
-                for j in from..from + b - a {
-                    if mask[j] != 0 && last == 0 {
-                        stack.push(j);
+                for (offset, &value) in mask[from..from + b - a].iter().enumerate() {
+                    if value != 0 && last == 0 {
+                        stack.push(from + offset);
                     }
-                    last = mask[j];
+                    last = value;
                 }
             }
         }

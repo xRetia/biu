@@ -579,9 +579,7 @@ fn patch_tokens(tokens: &mut Vec<AnalyzedToken>) {
             current.surface.push_str(&next_surface);
             current.reading.push_str(&next_reading);
             tokens.remove(index + 1);
-            if index > 0 {
-                index -= 1;
-            }
+            index = index.saturating_sub(1);
             continue;
         }
         index += 1;

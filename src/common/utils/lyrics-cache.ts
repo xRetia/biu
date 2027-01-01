@@ -1,5 +1,3 @@
-import { StoreNameMap } from "@shared/store";
-
 /** 手动选用歌词后通知覆盖窗刷新（覆盖窗按当前曲目身份匹配，避免旧曲刷新干扰）。 */
 export function broadcastLyricsCacheRefresh(bvid?: string, localKey?: string) {
   for (const channelName of ["play-list-store-sync-channel", "desktop-lyrics-sync-channel"]) {
@@ -23,10 +21,10 @@ export async function readLyricsCacheEntry(bvid: string, cid: string): Promise<M
   return readLyricsCacheByKey(`${bvid}-${cid}`);
 }
 
+/** 后端按条目分片存储，读一条只传这一条，不做整库 JSON 往返。 */
 export async function readLyricsCacheByKey(key: string): Promise<MusicLyrics | undefined> {
   if (!key) return undefined;
-  const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-  return store?.[key];
+  return window.electron.getLyricsCacheEntry(key);
 }
 
 let pendingUpdate: Promise<unknown> = Promise.resolve();
@@ -43,7 +41,7 @@ async function runSerialized<T>(task: () => Promise<T>): Promise<T> {
   return result;
 }
 
-/** 所有窗口共用整份歌词缓存。锁内重读、合并并写入，返回原对象表示保留当前版本。 */
+/** 锁内重读这一条、合并并写回，返回原对象表示保留当前版本。 */
 export async function updateLyricsCacheByKey(
   key: string,
   update: (previous?: MusicLyrics) => MusicLyrics | undefined,
@@ -51,14 +49,13 @@ export async function updateLyricsCacheByKey(
   if (!key) return Promise.resolve(undefined);
 
   return runSerialized(async () => {
-    const store = await window.electron.getStore(StoreNameMap.LyricsCache);
-    const previous = store?.[key];
+    const previous = await window.electron.getLyricsCacheEntry(key).catch(() => undefined);
     // 无 Web Locks 时，Promise 队列只能串行化当前窗口。覆盖窗仍显示结果，由主窗口统一落盘。
     if (!globalThis.navigator?.locks && /^#\/(mini-player|desktop-lyrics)(?:[/?]|$)/.test(window.location.hash)) {
       return previous;
     }
     const next = update(previous);
-    if (next && next !== previous) await window.electron.setStore(StoreNameMap.LyricsCache, { ...store, [key]: next });
+    if (next && next !== previous) await window.electron.setLyricsCacheEntry(key, next);
     return next;
   });
 }
