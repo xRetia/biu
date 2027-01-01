@@ -213,6 +213,7 @@ const SettingsPage = () => {
           <h1>设置</h1>
           <Tabs
             aria-label="设置选项"
+            className="w-full"
             classNames={{
               panel: "px-1 py-0",
               cursor: "rounded-medium",

@@ -17,7 +17,7 @@ type AppearanceSettingsTabProps = {
 export const AppearanceSettingsTab = ({ control }: AppearanceSettingsTabProps) => {
   return (
     <Form className="space-y-6">
-      <section className="space-y-4">
+      <section className="w-full space-y-4">
         <SectionTitle>主题</SectionTitle>
         {/* 主题模式 */}
         <SettingRow title="主题" description="选择浅色或深色主题">
@@ -106,7 +106,7 @@ export const AppearanceSettingsTab = ({ control }: AppearanceSettingsTabProps) =
         </SettingRow>
       </section>
 
-      <section className="space-y-4">
+      <section className="w-full space-y-4">
         <SectionTitle>内容展示</SectionTitle>
         {/* 显示模式 */}
         <SettingRow title="数据显示样式" description="选择媒体内容的显示样式">
@@ -172,7 +172,7 @@ export const AppearanceSettingsTab = ({ control }: AppearanceSettingsTabProps) =
         </SettingRow>
       </section>
 
-      <section className="space-y-4">
+      <section className="w-full space-y-4">
         <SectionTitle>兼容性</SectionTitle>
         {/* UI 兼容模式 */}
         <SettingRow title="启用 UI 兼容模式" description="停用部分动画以换取兼容性，避免部分组件闪烁">

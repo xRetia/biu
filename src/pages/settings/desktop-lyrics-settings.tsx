@@ -24,7 +24,7 @@ type DesktopLyricsSettingsTabProps = {
 export const DesktopLyricsSettingsTab = ({ control }: DesktopLyricsSettingsTabProps) => {
   return (
     <Form className="space-y-6">
-      <section className="space-y-4">
+      <section className="w-full space-y-4">
         <SectionTitle>显示</SectionTitle>
         {/* 桌面歌词开关 */}
         <SettingRow title="显示桌面歌词" description="在桌面顶层显示当前歌词，鼠标移到歌词上可拖动">
@@ -122,7 +122,7 @@ export const DesktopLyricsSettingsTab = ({ control }: DesktopLyricsSettingsTabPr
         </SettingRow>
       </section>
 
-      <section className="space-y-4">
+      <section className="w-full space-y-4">
         <SectionTitle>外观</SectionTitle>
         {/* 桌面歌词字体 */}
         <SettingRow title="字体" description="歌词条文字使用的字体">

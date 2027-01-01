@@ -20,7 +20,7 @@ export const PlaybackSettingsTab = ({ audioQuality, control }: PlaybackSettingsT
 
   return (
     <Form className="space-y-6">
-      <section className="space-y-4">
+      <section className="w-full space-y-4">
         <SectionTitle>播放</SectionTitle>
         {supportsVolumeMixer && (
           <SettingRow title="指定输出设备" description="跳转到 Windows 音量合成器，请先播放音乐后为 Biu 选择输出设备">
@@ -84,7 +84,7 @@ export const PlaybackSettingsTab = ({ audioQuality, control }: PlaybackSettingsT
         </SettingRow>
       </section>
 
-      <section className="space-y-4">
+      <section className="w-full space-y-4">
         <SectionTitle>歌词</SectionTitle>
         {/* 歌词翻译显示开关：与歌词页工具栏共用同一设置 */}
         <SettingRow title="显示歌词翻译" description="在歌词下方显示翻译，与歌词页工具栏的译按钮同步">

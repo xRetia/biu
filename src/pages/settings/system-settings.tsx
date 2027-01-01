@@ -29,7 +29,7 @@ export const SystemSettingsTab = ({
 }: SystemSettingsTabProps) => {
   return (
     <Form className="space-y-6">
-      <section className="space-y-4">
+      <section className="w-full space-y-4">
         <SectionTitle>下载</SectionTitle>
         {/* 下载目录 */}
         <SettingRow title="下载目录" description="选择音视频保存的位置">
@@ -79,7 +79,7 @@ export const SystemSettingsTab = ({
         </SettingRow>
       </section>
 
-      <section className="space-y-4">
+      <section className="w-full space-y-4">
         <SectionTitle>系统</SectionTitle>
         {/* 窗口关闭选项 */}
         <SettingRow title="窗口关闭" description="选择窗口关闭时的行为">
@@ -104,7 +104,7 @@ export const SystemSettingsTab = ({
         </SettingRow>
       </section>
 
-      <section className="space-y-4">
+      <section className="w-full space-y-4">
         <SectionTitle>搜索</SectionTitle>
         {/* 显示搜索历史 */}
         <SettingRow title="显示搜索历史" description="在搜索框中显示搜索历史记录">
@@ -116,7 +116,7 @@ export const SystemSettingsTab = ({
         </SettingRow>
       </section>
 
-      <section className="space-y-4">
+      <section className="w-full space-y-4">
         <SectionTitle>网络</SectionTitle>
         <div className="space-y-4">
           <p className="text-sm text-zinc-500">接口请求会立即使用新代理；封面图片等网页资源需重启应用后生效。</p>
@@ -126,7 +126,7 @@ export const SystemSettingsTab = ({
 
       <StorageSettings />
 
-      <section className="space-y-4">
+      <section className="w-full space-y-4">
         <SectionTitle>关于应用</SectionTitle>
         <SettingRow
           title="当前版本"
