@@ -45,7 +45,7 @@ pub fn run() {
                 services::furigana::init(data_dir.join("furigana-dict"), app.handle().clone());
             }
             #[cfg(windows)]
-            if let Ok(cache) = app.path().app_cache_dir() {
+            if let Ok(cache) = services::paths::cache_dir(app.handle()) {
                 services::video_lyrics::sweep(&cache);
             }
             app.manage(AppState::new(0.8));

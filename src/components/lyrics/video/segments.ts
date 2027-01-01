@@ -75,7 +75,7 @@ function similarity(a: string, b: string) {
   return cost[b.length] <= threshold ? 1 : 0;
 }
 
-export function script(text: string) {
+function script(text: string) {
   if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) return "kana";
   if (/\p{Script=Hangul}/u.test(text)) return "hangul";
   if (/\p{Script=Han}/u.test(text)) return "han";
