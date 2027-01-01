@@ -592,7 +592,7 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
 
   return (
     <div className="space-y-4">
-      {renderKugouLoginPanel()}
+      {phase !== "input" && renderKugouLoginPanel()}
       {phase === "input" ? (
         <>
           <Tabs
@@ -660,9 +660,9 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
               />
             </Tab>
           </Tabs>
+          {renderKugouLoginPanel()}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button
-              size="sm"
               variant="flat"
               startContent={<RiExternalLinkLine size={16} />}
               onPress={() => void window.electron.openExternal(PLAYLIST_OUT_HOME_URL)}
@@ -672,19 +672,18 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
             {kugouLoggedIn ? (
               <>
                 <span className="text-success text-xs">酷狗已登录</span>
-                <Button size="sm" variant="light" onPress={handleKugouLogout}>
+                <Button variant="light" onPress={handleKugouLogout}>
                   退出酷狗
                 </Button>
               </>
             ) : (
               <Button
-                size="sm"
-                variant="flat"
-                color="primary"
+                variant="light"
+                className="text-primary font-medium"
                 onPress={() => void openKugouLogin()}
                 isLoading={kugouLoginLoading}
               >
-                登录酷狗（可选）
+                登录酷狗 (可选)
               </Button>
             )}
             <Button color="primary" onPress={handleFetch} isLoading={loading}>
