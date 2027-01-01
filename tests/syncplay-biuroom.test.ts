@@ -130,7 +130,7 @@ describe("BiuRoom 房间生命周期与服务器分享链接", () => {
     expect(room.state.inviteToken).toBeNull();
   });
 
-  it("创建房间下发服务器生成的分享链接，邀请凭证可加入，空房超时销毁后提示房间不存在", async () => {
+  it("创建房间下发服务器生成的分享链接，邀请凭证可加入，空房超时后保留鉴权并清空播放列表", async () => {
     const { room, sockets } = await createRoom();
     const creatorWs = createFakeSocket();
     sockets.push(creatorWs);
@@ -166,13 +166,68 @@ describe("BiuRoom 房间生命周期与服务器分享链接", () => {
     expect(room.state.emptySince).toEqual(expect.any(Number));
 
     room.state.emptySince = Date.now() - 31_000;
+    room.state.playlist = ["old-track"];
     await room.alarm();
-    expect(room.state.inviteToken).toBeNull();
+    expect(room.state.inviteToken).toBe(token);
     expect(room.state.playlist).toEqual([]);
 
     const lateWs = createFakeSocket();
     sockets.push(lateWs);
     await room.handleHello(lateWs, hello({ username: "late", biu: { room: "room-1", create: false, invite: token } }));
-    expect(lateWs.sent).toContainEqual({ Error: { message: "房间不存在" } });
+    expect(lateWs.closed).toBe(false);
+    expect(room.members().map((member: any) => member.meta.username)).toEqual(["late"]);
+  });
+
+  it("房间密码加盐存储，旧房间首次校验通过后升级", async () => {
+    const { room, sockets } = await createRoom();
+    const first = createFakeSocket();
+    sockets.push(first);
+    await room.handleHello(first, hello({ biu: { room: "room-1", create: true, password: "secret" } }));
+    expect(room.state.passwordSalt).toMatch(/^[0-9a-f]{32}$/);
+    const rawHash = await crypto.subtle
+      .digest("SHA-256", new TextEncoder().encode("secret"))
+      .then(buf => Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join(""));
+    expect(room.state.passwordHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(room.state.passwordHash).not.toBe(rawHash);
+
+    const wrong = createFakeSocket();
+    sockets.push(wrong);
+    await room.handleHello(
+      wrong,
+      hello({ username: "intruder", biu: { room: "room-1", create: false, password: "bad" } }),
+    );
+    expect(wrong.sent).toContainEqual({ Error: { message: "房间密码错误或缺少密码" } });
+
+    const second = createFakeSocket();
+    sockets.push(second);
+    await room.handleHello(
+      second,
+      hello({ username: "guest", biu: { room: "room-1", create: false, password: "secret" } }),
+    );
+    expect(second.closed).toBe(false);
+    expect(room.members().map((member: any) => member.meta.username)).toEqual(["me", "guest"]);
+
+    // 模拟旧版无盐房间：直接比对客户端哈希，通过后自动升级为加盐存储
+    const legacyRoom = await createRoom();
+    const legacyWs = createFakeSocket();
+    legacyRoom.sockets.push(legacyWs);
+    const clientHash = await crypto.subtle
+      .digest("SHA-256", new TextEncoder().encode("legacy-pass"))
+      .then(buf => Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join(""));
+    Object.assign(legacyRoom.room.state, { passwordHash: clientHash, passwordSalt: null, inviteToken: "a".repeat(32) });
+    await legacyRoom.room.handleHello(
+      legacyWs,
+      hello({ username: "guest", biu: { room: "room-1", create: false, invite: "a".repeat(32) } }),
+    );
+    // 邀请直连不校验密码；换一个无邀请连接走旧哈希校验
+    const legacyJoin = createFakeSocket();
+    legacyRoom.sockets.push(legacyJoin);
+    await legacyRoom.room.handleHello(
+      legacyJoin,
+      hello({ username: "guest2", biu: { room: "room-1", create: false, passwordHash: clientHash } }),
+    );
+    expect(legacyJoin.closed).toBe(false);
+    expect(legacyRoom.room.state.passwordSalt).toMatch(/^[0-9a-f]{32}$/);
+    expect(legacyRoom.room.state.passwordHash).not.toBe(clientHash);
   });
 });

@@ -115,7 +115,8 @@
     "tailwindcss": "^4.1.18",
     "typescript": "^5.9.2",
     "typescript-eslint": "^8.42.0",
-    "vitest": "^4.0.16",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12",
     "zod": "^4.6.7",
     "zustand": "^5.0.8"
   },
@@ -129,7 +130,12 @@
   "pnpm": {
     "overrides": {
       "baseline-browser-mapping": "^2.11.46",
-      "caniuse-lite": "^1.0.30001835"
+      "caniuse-lite": "^1.0.30001835",
+      "cross-spawn@7.0.6": "7.1.2",
+      "minimatch@3.1.2": "3.1.5",
+      "minimatch@9.0.5": "9.0.9",
+      "rollup@4.55.1": "4.71.1",
+      "ws@8.18.3": "8.23.4"
     }
   }
 }

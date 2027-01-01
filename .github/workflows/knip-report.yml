@@ -8,9 +8,7 @@ on:
     types: [opened, synchronize, reopened]
 
 permissions:
-  checks: write
-  issues: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

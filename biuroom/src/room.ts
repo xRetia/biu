@@ -3,9 +3,12 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 
 const MAX_ADMINS = 3;
+const MAX_MEMBERS = 50;
 const MAX_PLAYLIST_ITEMS = 240;
 const MAX_PLAYLIST_CHARS = 9960;
 const MAX_CHAT_LENGTH = 150;
+const MAX_CHAT_PER_WINDOW = 5;
+const CHAT_RATE_WINDOW_MS = 5_000;
 const MAX_USERNAME_LENGTH = 16;
 const MAX_ROOM_LENGTH = 35;
 const EMPTY_ROOM_GRACE_MS = 30_000;
@@ -18,6 +21,8 @@ type SongRequestPolicy = "all" | "admin" | "host";
 
 interface RoomPersisted {
   passwordHash: string | null;
+  /** 加盐后的密码哈希：sha256(salt:clientHash)，旧房间可能为 null */
+  passwordSalt: string | null;
   bans: string[];
   host: string | null;
   admins: string[];
@@ -58,6 +63,7 @@ interface ClientMeta {
 function defaultRoom(): RoomPersisted {
   return {
     passwordHash: null,
+    passwordSalt: null,
     bans: [],
     host: null,
     admins: [],
@@ -141,6 +147,19 @@ async function sha256Hex(input: string): Promise<string> {
   return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join("");
 }
 
+async function derivePasswordHash(clientHash: string, salt: string): Promise<string> {
+  return sha256Hex(`${salt}:${clientHash}`);
+}
+
+async function passwordMatches(
+  storedHash: string,
+  salt: string | null,
+  clientHash: string
+): Promise<boolean> {
+  if (salt) return (await derivePasswordHash(clientHash, salt)) === storedHash;
+  return storedHash === clientHash;
+}
+
 function validHash(h: unknown): h is string {
   return typeof h === "string" && /^[0-9a-f]{64}$/.test(h);
 }
@@ -176,6 +195,7 @@ function playlistValid(files: string[]): boolean {
 export class SyncRoom extends DurableObject<Env> {
   private roomName = "";
   private lastSeenAt = new Map<WebSocket, number>();
+  private chatRate = new Map<WebSocket, { start: number; count: number }>();
   private state: RoomPersisted = defaultRoom();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -210,7 +230,8 @@ export class SyncRoom extends DurableObject<Env> {
       await this.ctx.storage.put("roomName", nextRoom);
     }
     const origin = normalizePublicOrigin(url.searchParams.get("origin"));
-    if (origin && origin !== this.state.publicOrigin) {
+    // 对外地址只认第一次接入的合法值，防止后续连接（或伪造 Host）覆盖已持久化的分享域名
+    if (origin && !this.state.publicOrigin) {
       this.state.publicOrigin = origin;
       await this.saveState();
     }
@@ -266,6 +287,18 @@ export class SyncRoom extends DurableObject<Env> {
     this.state.publicOrigin = origin;
   }
 
+  /** 空房超时后清空播放内容与角色，但保留密码/封禁/邀请凭证，避免房名被他人重建接管 */
+  private clearRoomPlayback(): void {
+    this.state = {
+      ...defaultRoom(),
+      passwordHash: this.state.passwordHash,
+      passwordSalt: this.state.passwordSalt,
+      bans: this.state.bans,
+      inviteToken: this.state.inviteToken,
+      publicOrigin: this.state.publicOrigin,
+    };
+  }
+
   /** 空房超过宽限期后判定为不存在：清空状态并返回 true */
   private expireEmptyRoomIfNeeded(now: number): boolean {
     if (!this.isRoomCreated()) return false;
@@ -273,8 +306,8 @@ export class SyncRoom extends DurableObject<Env> {
     if (this.state.emptySince === null) return false;
     if (now - this.state.emptySince < EMPTY_ROOM_GRACE_MS) return false;
     const label = this.roomLabel();
-    this.destroyRoom();
-    console.log(`[room] empty room expired, destroyed (${label})`);
+    this.clearRoomPlayback();
+    console.log(`[room] empty room expired, reset playback (${label})`);
     return true;
   }
 
@@ -527,8 +560,8 @@ export class SyncRoom extends DurableObject<Env> {
         changed = true;
       } else if (now - this.state.emptySince >= EMPTY_ROOM_GRACE_MS) {
         const label = this.roomLabel();
-        this.destroyRoom();
-        console.log(`[room] empty room expired, destroyed (${label})`);
+        this.clearRoomPlayback();
+        console.log(`[room] empty room expired, reset playback (${label})`);
         changed = true;
       }
     }
@@ -622,12 +655,28 @@ export class SyncRoom extends DurableObject<Env> {
     const occupied = this.members().length > 0;
     if (!inviteAuthorized) {
       if (this.state.passwordHash) {
-        if (!passwordHashCandidate || passwordHashCandidate !== this.state.passwordHash) {
+        if (!passwordHashCandidate) {
           await this.dropWithError(ws, "房间密码错误或缺少密码");
           return;
         }
+        const matched = await passwordMatches(
+          this.state.passwordHash,
+          this.state.passwordSalt,
+          passwordHashCandidate
+        );
+        if (!matched) {
+          await this.dropWithError(ws, "房间密码错误或缺少密码");
+          return;
+        }
+        if (!this.state.passwordSalt) {
+          const salt = randomToken();
+          this.state.passwordSalt = salt;
+          this.state.passwordHash = await derivePasswordHash(passwordHashCandidate, salt);
+        }
       } else if (!occupied && passwordHashCandidate) {
-        this.state.passwordHash = passwordHashCandidate;
+        const salt = randomToken();
+        this.state.passwordSalt = salt;
+        this.state.passwordHash = await derivePasswordHash(passwordHashCandidate, salt);
         console.log(`[room] password set on empty room (${this.roomLabel()})`);
       }
     }
@@ -643,6 +692,10 @@ export class SyncRoom extends DurableObject<Env> {
         this.saveMeta(m.ws, { loggedIn: false });
         this.forceClose(m.ws, 1000, "replaced by reconnect");
       }
+    }
+    if (this.members().length >= MAX_MEMBERS) {
+      await this.dropWithError(ws, "房间人数已满");
+      return;
     }
     const assignedName = this.findFreeUsername(usernameRaw);
     this.saveMeta(ws, {
@@ -768,6 +821,7 @@ export class SyncRoom extends DurableObject<Env> {
       // ignore
     }
     this.lastSeenAt.delete(ws);
+    this.chatRate.delete(ws);
     const meta = this.meta(ws);
     if (meta.loggedIn) {
       this.handleUserBroadcastRemoved(ws, meta);
@@ -1145,7 +1199,14 @@ export class SyncRoom extends DurableObject<Env> {
 
       if (action === "password") {
         const pw = cleanStr(cmd.password, 128);
-        this.state.passwordHash = pw ? await sha256Hex(pw) : null;
+        if (pw) {
+          const salt = randomToken();
+          this.state.passwordSalt = salt;
+          this.state.passwordHash = await derivePasswordHash(await sha256Hex(pw), salt);
+        } else {
+          this.state.passwordSalt = null;
+          this.state.passwordHash = null;
+        }
         this.state.inviteToken = randomToken();
         await this.saveState();
         this.broadcastAuth();
@@ -1225,6 +1286,15 @@ export class SyncRoom extends DurableObject<Env> {
         this.sendAuthTo(ws, meta);
       }
       return;
+    }
+
+    const now = Date.now();
+    const rate = this.chatRate.get(ws);
+    if (!rate || now - rate.start > CHAT_RATE_WINDOW_MS) {
+      this.chatRate.set(ws, { start: now, count: 1 });
+    } else {
+      rate.count += 1;
+      if (rate.count > MAX_CHAT_PER_WINDOW) return;
     }
 
     for (const { ws: mWs } of this.members()) {

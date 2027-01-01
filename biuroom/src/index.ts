@@ -25,6 +25,28 @@ function extractRoomName(text: string): string | null {
   return null;
 }
 
+// 接入层按来源 IP 做连接频率限制（单实例内存计数，超出直接 429），缓解批量建房/撞库
+const CONNECT_RATE_LIMIT = 30;
+const CONNECT_RATE_WINDOW_MS = 60_000;
+const connectAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function allowConnection(ip: string): boolean {
+  const now = Date.now();
+  const entry = connectAttempts.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    connectAttempts.set(ip, { count: 1, resetAt: now + CONNECT_RATE_WINDOW_MS });
+    if (connectAttempts.size > 10_000) {
+      for (const [key, value] of connectAttempts) {
+        if (value.resetAt <= now) connectAttempts.delete(key);
+      }
+    }
+    return true;
+  }
+  if (entry.count >= CONNECT_RATE_LIMIT) return false;
+  entry.count += 1;
+  return true;
+}
+
 async function handleSession(serverWs: WebSocket, env: Env, publicOrigin: string): Promise<void> {
   const inbox: (string | ArrayBuffer)[] = [];
   let wake: (() => void) | null = null;
@@ -159,6 +181,14 @@ export default {
       return new Response("biu-room-sync websocket endpoint\n", {
         status: 200,
         headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+    }
+
+    const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+    if (!allowConnection(clientIp)) {
+      return new Response("too many connections\n", {
+        status: 429,
+        headers: { "content-type": "text/plain; charset=utf-8", "retry-after": "60" },
       });
     }
 

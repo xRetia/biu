@@ -11,7 +11,29 @@ use md5::{Digest, Md5};
 
 const MAX_UPSTREAM_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_REGISTERED_SOURCES: usize = 4096;
-const COMMON_HEADERS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n";
+const ALLOWED_ORIGINS: [&str; 3] = [
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    "tauri://localhost",
+];
+
+fn allowed_origin(headers: &[(String, String)]) -> Option<String> {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("origin"))
+        .map(|(_, value)| value.trim())
+        .filter(|value| ALLOWED_ORIGINS.iter().any(|allowed| allowed.eq_ignore_ascii_case(value)))
+        .map(String::from)
+}
+
+fn cors_headers(origin: Option<&str>) -> String {
+    match origin {
+        Some(origin) => format!(
+            "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\nVary: Origin\r\n"
+        ),
+        None => String::from("Vary: Origin\r\n"),
+    }
+}
 
 struct Inner {
     token_to_source: HashMap<String, String>,
@@ -188,16 +210,18 @@ fn handle_connection(mut stream: TcpStream) {
     };
     let mut reader = BufReader::new(reader_stream);
     let Some((method, target, headers)) = read_request(&mut reader) else {
-        let _ = write_simple(&mut stream, 400, "Bad Request");
+        let _ = write_simple(&mut stream, 400, "Bad Request", None);
         return;
     };
+    let origin = allowed_origin(&headers);
+    let origin = origin.as_deref();
     let method_upper = method.to_ascii_uppercase();
     if method_upper == "OPTIONS" {
-        let _ = write_preflight(&mut stream);
+        let _ = write_preflight(&mut stream, origin);
         return;
     }
     if method_upper != "GET" && method_upper != "HEAD" {
-        let _ = write_simple(&mut stream, 405, "Method Not Allowed");
+        let _ = write_simple(&mut stream, 405, "Method Not Allowed", origin);
         return;
     }
     let path = target.split('?').next().unwrap_or("");
@@ -210,22 +234,22 @@ fn handle_connection(mut stream: TcpStream) {
     #[cfg(windows)]
     if let Some(id) = path.strip_prefix("/lyrics-preview/") {
         if let Some(preview) = super::video_lyrics::preview_stream(id, &stream) {
-            serve_local(&mut stream, Ok(preview.file), range, head_only, preview.mime);
+            serve_local(&mut stream, Ok(preview.file), range, head_only, preview.mime, origin);
         } else {
-            let _ = write_simple(&mut stream, 404, "Not Found");
+            let _ = write_simple(&mut stream, 404, "Not Found", origin);
         }
         return;
     }
     let Some(token) = path.strip_prefix("/stream/") else {
-        let _ = write_simple(&mut stream, 404, "Not Found");
+        let _ = write_simple(&mut stream, 404, "Not Found", origin);
         return;
     };
     let Some(source) = PROXY.get().and_then(|proxy| proxy.lookup(token)) else {
-        let _ = write_simple(&mut stream, 404, "Not Found");
+        let _ = write_simple(&mut stream, 404, "Not Found", origin);
         return;
     };
     if source.starts_with("http://") || source.starts_with("https://") {
-        serve_remote(&mut stream, &source, range, head_only);
+        serve_remote(&mut stream, &source, range, head_only, origin);
     } else {
         let file = Path::new(&source);
         serve_local(
@@ -234,6 +258,7 @@ fn handle_connection(mut stream: TcpStream) {
             range,
             head_only,
             mime_for_path(file),
+            origin,
         );
     }
 }
@@ -269,17 +294,30 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<(String, String, Ve
     Some((method, target, headers))
 }
 
-fn write_simple(stream: &mut TcpStream, status: u16, reason: &str) -> std::io::Result<()> {
+fn write_simple(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    origin: Option<&str>,
+) -> std::io::Result<()> {
     let response = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\n{COMMON_HEADERS}Connection: close\r\n\r\n"
+        "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\n{}Connection: close\r\n\r\n",
+        cors_headers(origin)
     );
     stream.write_all(response.as_bytes())?;
     stream.flush()
 }
 
-fn write_preflight(stream: &mut TcpStream) -> std::io::Result<()> {
+fn write_preflight(stream: &mut TcpStream, origin: Option<&str>) -> std::io::Result<()> {
+    let Some(origin) = origin else {
+        let response = String::from(
+            "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nVary: Origin\r\nConnection: close\r\n\r\n",
+        );
+        stream.write_all(response.as_bytes())?;
+        return stream.flush();
+    };
     let response = format!(
-        "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Max-Age: 86400\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Max-Age: 86400\r\nVary: Origin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(response.as_bytes())?;
     stream.flush()
@@ -324,26 +362,28 @@ fn serve_local(
     range: Option<&str>,
     head_only: bool,
     mime: &str,
+    origin: Option<&str>,
 ) {
     let Ok(mut file) = file else {
-        let _ = write_simple(stream, 404, "Not Found");
+        let _ = write_simple(stream, 404, "Not Found", origin);
         return;
     };
     let Ok(metadata) = file.metadata() else {
-        let _ = write_simple(stream, 404, "Not Found");
+        let _ = write_simple(stream, 404, "Not Found", origin);
         return;
     };
     if !metadata.is_file() {
-        let _ = write_simple(stream, 404, "Not Found");
+        let _ = write_simple(stream, 404, "Not Found", origin);
         return;
     }
+    let cors = cors_headers(origin);
     let total = metadata.len();
     if let Some(range_header) = range {
         match parse_range(range_header, total) {
             Ok((start, end)) => {
                 let length = end - start + 1;
                 let header = format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nContent-Length: {length}\r\nContent-Range: bytes {start}-{end}/{total}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\n{COMMON_HEADERS}Connection: close\r\n\r\n"
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nContent-Length: {length}\r\nContent-Range: bytes {start}-{end}/{total}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\n{cors}Connection: close\r\n\r\n"
                 );
                 if stream.write_all(header.as_bytes()).is_err() {
                     return;
@@ -360,7 +400,7 @@ fn serve_local(
             }
             Err(()) => {
                 let header = format!(
-                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\n{COMMON_HEADERS}Connection: close\r\n\r\n"
+                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\n{cors}Connection: close\r\n\r\n"
                 );
                 let _ = stream.write_all(header.as_bytes());
                 let _ = stream.flush();
@@ -369,7 +409,7 @@ fn serve_local(
         }
     }
     let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {total}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\n{COMMON_HEADERS}Connection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {total}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\n{cors}Connection: close\r\n\r\n"
     );
     if stream.write_all(header.as_bytes()).is_err() {
         return;
@@ -389,7 +429,13 @@ fn is_bilibili_url(url: &str) -> bool {
         .any(|host| lower.contains(host))
 }
 
-fn serve_remote(stream: &mut TcpStream, source: &str, range: Option<&str>, head_only: bool) {
+fn serve_remote(
+    stream: &mut TcpStream,
+    source: &str,
+    range: Option<&str>,
+    head_only: bool,
+    origin: Option<&str>,
+) {
     let agent = crate::services::proxy::agent();
     let mut builder = if head_only {
         agent.head(source)
@@ -407,11 +453,11 @@ fn serve_remote(stream: &mut TcpStream, source: &str, range: Option<&str>, head_
     let response = match builder.call() {
         Ok(response) => response,
         Err(ureq::Error::StatusCode(code)) => {
-            let _ = write_simple(stream, code, "Upstream Error");
+            let _ = write_simple(stream, code, "Upstream Error", origin);
             return;
         }
         Err(_) => {
-            let _ = write_simple(stream, 502, "Bad Gateway");
+            let _ = write_simple(stream, 502, "Bad Gateway", origin);
             return;
         }
     };
@@ -441,7 +487,7 @@ fn serve_remote(stream: &mut TcpStream, source: &str, range: Option<&str>, head_
     if !has_content_type {
         header_block.push_str(&format!("Content-Type: {}\r\n", mime_for_url(source)));
     }
-    header_block.push_str(COMMON_HEADERS);
+    header_block.push_str(&cors_headers(origin));
     header_block.push_str("Connection: close\r\n\r\n");
     if stream.write_all(header_block.as_bytes()).is_err() {
         return;
@@ -454,6 +500,28 @@ fn serve_remote(stream: &mut TcpStream, source: &str, range: Option<&str>, head_
     let mut reader = body.into_with_config().limit(MAX_UPSTREAM_BYTES).reader();
     let _ = std::io::copy(&mut reader, stream);
     let _ = stream.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{allowed_origin, cors_headers};
+
+    #[test]
+    fn cors_only_reflects_tauri_origins() {
+        let allowed = vec![(String::from("Origin"), String::from("http://tauri.localhost"))];
+        assert_eq!(
+            allowed_origin(&allowed).as_deref(),
+            Some("http://tauri.localhost")
+        );
+        let denied = vec![(String::from("origin"), String::from("https://evil.example"))];
+        assert!(allowed_origin(&denied).is_none());
+        assert!(allowed_origin(&[]).is_none());
+        let headers = cors_headers(Some("tauri://localhost"));
+        assert!(headers.contains("Access-Control-Allow-Origin: tauri://localhost"));
+        let headers = cors_headers(None);
+        assert!(!headers.contains("Access-Control-Allow-Origin"));
+        assert!(!headers.contains("Access-Control-Allow-Private-Network"));
+    }
 }
 
 fn mime_for_path(path: &Path) -> &'static str {

@@ -3,7 +3,7 @@ use tauri::AppHandle;
 
 use crate::services::storage;
 
-const ALLOWED_STORES: [&str; 9] = [
+const ALLOWED_STORES: [&str; 10] = [
     "app-settings",
     "user-login-info",
     "media-downloads",
@@ -13,6 +13,7 @@ const ALLOWED_STORES: [&str; 9] = [
     "desktop-lyrics",
     "kugou-account",
     "mini-player",
+    "user-token",
 ];
 
 fn ensure_allowed_store(name: &str) -> Result<(), String> {
