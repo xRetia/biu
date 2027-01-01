@@ -5,6 +5,8 @@ import { Avatar, Button, Link as HeroLink, Tooltip } from "@heroui/react";
 import clx from "classnames";
 import { twMerge } from "tailwind-merge";
 
+import { formatUrlProtocol } from "@/common/utils/url";
+
 /** 根据字符串生成稳定的随机色（HSL） */
 const getStableColor = (seed: string) => {
   let hash = 0;
@@ -82,7 +84,7 @@ const MenuItem: React.FC<MenuItemProps> = ({
       // 收藏夹封面：有图用图，无图用随机色+白字（BBPlayer 歌单 + B站收藏夹统一）
       {
         const bgColor = getStableColor(title);
-        const src = cover ? (coverBadge ? cover : `${cover}@672w_378h_1c.avif`) : undefined;
+        const src = formatUrlProtocol(cover && (coverBadge ? cover : `${cover}@672w_378h_1c.avif`));
         return (
           <Avatar
             name={title}
@@ -108,7 +110,7 @@ const MenuItem: React.FC<MenuItemProps> = ({
     // 展开态：收藏夹封面，有图用图，无图用随机色+白字
     {
       const bgColor = getStableColor(title);
-      const src = cover ? (coverBadge ? cover : `${cover}@672w_378h_1c.avif`) : undefined;
+      const src = formatUrlProtocol(cover && (coverBadge ? cover : `${cover}@672w_378h_1c.avif`));
       return (
         <Avatar
           name={title}

@@ -293,7 +293,7 @@ const updateMediaSession = ({ title, artist, cover }: { title: string; artist?: 
     navigator.mediaSession.metadata = new MediaMetadata({
       title,
       artist,
-      artwork: cover ? [{ src: cover }] : [],
+      artwork: cover ? [{ src: formatUrlProtocol(cover)! }] : [],
     });
   }
 };

@@ -9,6 +9,7 @@ import { twMerge } from "tailwind-merge";
 import type { WebDynamicItem } from "@/service/web-dynamic";
 
 import { formatNumber } from "@/common/utils/number";
+import { formatUrlProtocol } from "@/common/utils/url";
 import Image from "@/components/image";
 import { postDynamicFeedThumb } from "@/service/web-dynamic-feed-thumb";
 import { useMusicFavStore } from "@/store/music-fav";
@@ -82,7 +83,7 @@ const DynamicItem: React.FC<DynamicItemProps> = ({ item, className }) => {
         <User
           isFocusable
           avatarProps={{
-            src: author.face,
+            src: formatUrlProtocol(author.face),
           }}
           description={
             <div className="text-tiny text-default-500 flex items-center gap-1">

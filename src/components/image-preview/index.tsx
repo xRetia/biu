@@ -1,5 +1,6 @@
 import { Modal, ModalContent } from "@heroui/react";
 
+import { formatUrlProtocol } from "@/common/utils/url";
 import { useModalStore } from "@/store/modal";
 
 /**
@@ -25,7 +26,7 @@ const ImagePreview = () => {
     >
       <ModalContent onClick={close}>
         <img
-          src={imagePreviewData?.url}
+          src={formatUrlProtocol(imagePreviewData?.url)}
           alt={imagePreviewData?.alt || "图片预览"}
           className="absolute top-1/2 left-1/2 max-h-[90vh] max-w-[95vw] -translate-x-1/2 -translate-y-1/2 object-contain"
         />

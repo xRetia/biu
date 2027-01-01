@@ -7,6 +7,7 @@ import { RiFlashlightFill, RiGroupLine, RiUserUnfollowLine } from "@remixicon/re
 import type { RelationListItem } from "@/service/relation-followings";
 import type { RelationTagUser } from "@/service/relation-tag";
 
+import { formatUrlProtocol } from "@/common/utils/url";
 import { UserRelationAction, postRelationModify } from "@/service/relation-modify";
 import { useModalStore } from "@/store/modal";
 
@@ -68,7 +69,11 @@ const UserCard = ({ u, refresh, onSetGroup }: Props) => {
     >
       <CardBody className="flex items-center space-y-2 overflow-hidden p-4">
         <div className="relative h-32 w-32 flex-none">
-          <Avatar className="text-large h-32 w-32" src={`${u.face}@160w_160h_1c_1s.webp`} name={u.uname} />
+          <Avatar
+            className="text-large h-32 w-32"
+            src={formatUrlProtocol(`${u.face}@160w_160h_1c_1s.webp`)}
+            name={u.uname}
+          />
           {u.official_verify?.type === 0 && (
             <div className="bg-warning ring-background absolute right-1 bottom-1 flex h-6 w-6 items-center justify-center rounded-full text-white ring-2">
               <RiFlashlightFill size={14} />

@@ -4,6 +4,8 @@ import { Avatar } from "@heroui/react";
 import { RiAppsLine, RiSendInsLine } from "@remixicon/react";
 import clsx from "classnames";
 
+import { formatUrlProtocol } from "@/common/utils/url";
+
 export interface AuthorItem {
   mid: number;
   face: string;
@@ -18,7 +20,7 @@ interface UserItemProps {
 
 const UserItem: React.FC<UserItemProps> = ({ author, isSelected, onSelect }) => {
   const displayName = author?.name || "全部";
-  const displayFace = author?.face || "";
+  const displayFace = formatUrlProtocol(author?.face);
   const isAll = author === null;
   return (
     <div
