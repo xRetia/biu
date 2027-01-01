@@ -7,7 +7,7 @@ export const geetestInterceptors = async (response: AxiosResponse) => {
   if (response.config.skipGeetest) return response;
 
   if (response?.data?.data?.v_voucher) {
-    const { verifyGeetest } = await import("@/common/utils/geetest");
+    const { verifyRiskControl } = await import("@/common/utils/geetest");
     const { postGaiaVGateRegister, postGaiaVGateValidate } = await import("@/service/gaia-vgate");
 
     // 获取 csrf token (bili_jct)
@@ -19,17 +19,11 @@ export const geetestInterceptors = async (response: AxiosResponse) => {
     const getCaptchaParams = () => postGaiaVGateRegister({ v_voucher, csrf });
 
     // 2. 唤起极验验证
-    const result = await verifyGeetest(getCaptchaParams);
+    const result = await verifyRiskControl(getCaptchaParams);
 
     if (result) {
       // 3. 调用 validate 接口获取 grisk_id (gaia_vtoken)
-      const validateRes = await postGaiaVGateValidate({
-        challenge: result.challenge,
-        token: result.token,
-        validate: result.validate,
-        seccode: result.seccode,
-        csrf,
-      });
+      const validateRes = await postGaiaVGateValidate({ ...result, csrf });
 
       if (validateRes.code === 0 && validateRes.data?.grisk_id) {
         const gaia_vtoken = validateRes.data.grisk_id;
@@ -43,6 +37,8 @@ export const geetestInterceptors = async (response: AxiosResponse) => {
 
         return axios(config);
       }
+      const { addToast } = await import("@heroui/react");
+      addToast({ title: (validateRes.code !== 0 && validateRes.message) || "验证未通过", color: "danger" });
     }
   }
   return response;

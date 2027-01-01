@@ -10,7 +10,7 @@ export interface GaiaVGateRegisterResponse {
   message: string;
   ttl: number;
   data: {
-    type: string; // "geetest"
+    type: string; // "geetest"：第 3 代极验；"geetest4"：第 4 代极验，geetest.gt 是它的 captchaId
     token: string;
     geetest: {
       challenge: string;
@@ -22,13 +22,11 @@ export interface GaiaVGateRegisterResponse {
   };
 }
 
-export interface GaiaVGateValidateRequestParams {
-  challenge: string;
-  token: string;
-  validate: string;
-  seccode: string;
-  csrf?: string;
-}
+/** 第 3 代极验提交 challenge、validate、seccode，第 4 代提交 lot_number 等四个字段 */
+export type GaiaVGateValidateRequestParams = { token: string; csrf?: string } & (
+  | { challenge: string; validate: string; seccode: string }
+  | Geetest4Validate
+);
 
 export interface GaiaVGateValidateResponse {
   code: number;
