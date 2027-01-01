@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Button, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, addToast } from "@heroui/react";
 import { RiGroupLine } from "@remixicon/react";
 
-import { joinSyncplayRoomFromInvite } from "@/common/utils/syncplay-controller";
+import { joinSyncplayRoomFromInvite, waitForSyncplayJoin } from "@/common/utils/syncplay-controller";
 import { useModalStore } from "@/store/modal";
 
 const SyncplayInviteModal = () => {
@@ -20,6 +20,7 @@ const SyncplayInviteModal = () => {
     setJoining(true);
     try {
       await joinSyncplayRoomFromInvite(invite);
+      await waitForSyncplayJoin();
       const store = useModalStore.getState();
       store.clearSyncplayInvitePrompt();
       store.openSyncplayModal();

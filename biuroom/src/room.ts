@@ -8,8 +8,11 @@ const MAX_PLAYLIST_CHARS = 9960;
 const MAX_CHAT_LENGTH = 150;
 const MAX_USERNAME_LENGTH = 16;
 const MAX_ROOM_LENGTH = 35;
-const EMPTY_PASSWORD_GRACE_MS = 30_000;
+const EMPTY_ROOM_GRACE_MS = 30_000;
 const STATE_INTERVAL_MS = 5_000;
+const SHARE_PAGE_BASE = "https://www.biumusic.xyz/share.html";
+const MAX_INVITE_LENGTH = 64;
+const PUBLIC_ORIGIN_PATTERN = /^wss?:\/\/[A-Za-z0-9._:[\]-]{1,190}$/i;
 
 type SongRequestPolicy = "all" | "admin" | "host";
 
@@ -30,6 +33,10 @@ interface RoomPersisted {
   rate: number | null;
   profiles: Record<string, string>;
   emptySince: number | null;
+  /** 房间存活凭证：创建房间时生成，房间清空超时销毁后置空；同时用于分享链接鉴权 */
+  inviteToken: string | null;
+  /** 接入层传入的对外 WebSocket 地址（wss://host[:port]），用于生成分享链接 */
+  publicOrigin: string | null;
 }
 
 interface ClientMeta {
@@ -66,7 +73,43 @@ function defaultRoom(): RoomPersisted {
     rate: null,
     profiles: {},
     emptySince: null,
+    inviteToken: null,
+    publicOrigin: null,
   };
+}
+
+function randomToken(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function normalizePublicOrigin(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().replace(/\/+$/, "");
+  return PUBLIC_ORIGIN_PATTERN.test(trimmed) ? trimmed : null;
+}
+
+function originPort(origin: string): string {
+  try {
+    const url = new URL(origin);
+    if (url.port) return url.port;
+    return url.protocol === "wss:" || url.protocol === "https:" ? "443" : "80";
+  } catch {
+    return "443";
+  }
+}
+
+function buildShareLinks(origin: string, roomKey: string, token: string) {
+  const port = originPort(origin);
+  const link = new URL(SHARE_PAGE_BASE);
+  link.searchParams.set("type", "room");
+  link.searchParams.set("host", origin);
+  link.searchParams.set("port", port);
+  link.searchParams.set("room", roomKey);
+  link.searchParams.set("invite", token);
+  const deepParams = new URLSearchParams({ host: origin, port, room: roomKey, invite: token });
+  return { link: link.toString(), deepLink: `biu://room?${deepParams.toString()}` };
 }
 
 function defaultMeta(): ClientMeta {
@@ -166,6 +209,11 @@ export class SyncRoom extends DurableObject<Env> {
       this.roomName = nextRoom;
       await this.ctx.storage.put("roomName", nextRoom);
     }
+    const origin = normalizePublicOrigin(url.searchParams.get("origin"));
+    if (origin && origin !== this.state.publicOrigin) {
+      this.state.publicOrigin = origin;
+      await this.saveState();
+    }
 
     const pair = new WebSocketPair();
     const client = pair[0];
@@ -205,6 +253,37 @@ export class SyncRoom extends DurableObject<Env> {
       if (meta.room) return meta.room;
     }
     return "room";
+  }
+
+  private isRoomCreated(): boolean {
+    return Boolean(this.state.inviteToken);
+  }
+
+  /** 清空房间状态（房间销毁或新建时调用），保留对外地址便于继续生成分享链接 */
+  private destroyRoom(): void {
+    const origin = this.state.publicOrigin;
+    this.state = defaultRoom();
+    this.state.publicOrigin = origin;
+  }
+
+  /** 空房超过宽限期后判定为不存在：清空状态并返回 true */
+  private expireEmptyRoomIfNeeded(now: number): boolean {
+    if (!this.isRoomCreated()) return false;
+    if (this.members().length > 0) return false;
+    if (this.state.emptySince === null) return false;
+    if (now - this.state.emptySince < EMPTY_ROOM_GRACE_MS) return false;
+    const label = this.roomLabel();
+    this.destroyRoom();
+    console.log(`[room] empty room expired, destroyed (${label})`);
+    return true;
+  }
+
+  private sharePayload(): { shareLink?: string; shareDeepLink?: string } {
+    const origin = this.state.publicOrigin;
+    const token = this.state.inviteToken;
+    if (!origin || !token) return {};
+    const { link, deepLink } = buildShareLinks(origin, this.roomLabel(), token);
+    return { shareLink: link, shareDeepLink: deepLink };
   }
 
   private send(ws: WebSocket, payload: unknown): void {
@@ -315,6 +394,7 @@ export class SyncRoom extends DurableObject<Env> {
       avatars: this.state.profiles,
       hasPassword: Boolean(this.state.passwordHash),
       bans: this.state.bans,
+      ...this.sharePayload(),
     };
   }
 
@@ -419,8 +499,8 @@ export class SyncRoom extends DurableObject<Env> {
     const now = Date.now();
     const times: number[] = [];
     if (this.members().length > 0) times.push(now + STATE_INTERVAL_MS);
-    if (this.members().length === 0 && this.state.emptySince !== null) {
-      times.push(this.state.emptySince + EMPTY_PASSWORD_GRACE_MS);
+    if (this.members().length === 0 && this.isRoomCreated() && this.state.emptySince !== null) {
+      times.push(this.state.emptySince + EMPTY_ROOM_GRACE_MS);
     }
     if (times.length === 0) {
       await this.ctx.storage.deleteAlarm();
@@ -440,16 +520,19 @@ export class SyncRoom extends DurableObject<Env> {
       }
     }
     this.ensureHost();
-    if (this.members().length === 0 && this.state.emptySince !== null) {
-      if (now - this.state.emptySince >= EMPTY_PASSWORD_GRACE_MS) {
-        if (this.state.passwordHash) {
-          this.state.passwordHash = null;
-          console.log(`[room] empty password grace expired, cleared (${this.roomLabel()})`);
-        }
-        this.state.emptySince = null;
-        await this.saveState();
+    let changed = false;
+    if (this.members().length === 0 && this.isRoomCreated()) {
+      if (this.state.emptySince === null) {
+        this.state.emptySince = now;
+        changed = true;
+      } else if (now - this.state.emptySince >= EMPTY_ROOM_GRACE_MS) {
+        const label = this.roomLabel();
+        this.destroyRoom();
+        console.log(`[room] empty room expired, destroyed (${label})`);
+        changed = true;
       }
     }
+    if (changed) await this.saveState();
     if (this.members().length > 0) {
       this.broadcastState(false, false);
     }
@@ -497,10 +580,33 @@ export class SyncRoom extends DurableObject<Env> {
       await this.ctx.storage.put("roomName", preferredRoom);
     }
 
+    const now = Date.now();
+    if (this.expireEmptyRoomIfNeeded(now)) await this.saveState();
+
     // Bind to the URL/DO room; hello room must match target room in biu or default room.
     const reqUsername = usernameRaw;
     if (this.isBanned(this.roomLabel(), reqUsername)) {
       await this.dropWithError(ws, "你已被列入该房间黑名单，需房主移出黑名单后才能加入");
+      return;
+    }
+
+    const inviteProvided = biuInfo ? cleanStr(biuInfo.invite, MAX_INVITE_LENGTH) : "";
+    const allowCreate = !biuInfo || biuInfo.create !== false;
+    if (!this.isRoomCreated()) {
+      if (!allowCreate || inviteProvided) {
+        await this.dropWithError(ws, "房间不存在");
+        return;
+      }
+      this.destroyRoom();
+      this.state.inviteToken = randomToken();
+      console.log(`[room] created (${this.roomLabel()})`);
+    }
+
+    const inviteAuthorized = Boolean(
+      inviteProvided && this.state.inviteToken && inviteProvided === this.state.inviteToken
+    );
+    if (inviteProvided && !inviteAuthorized) {
+      await this.dropWithError(ws, "邀请链接已失效");
       return;
     }
 
@@ -514,26 +620,18 @@ export class SyncRoom extends DurableObject<Env> {
     }
 
     const occupied = this.members().length > 0;
-    if (occupied) {
-      this.state.emptySince = null;
-    } else if (this.state.emptySince !== null) {
-      if (Date.now() - this.state.emptySince >= EMPTY_PASSWORD_GRACE_MS) {
-        this.state.passwordHash = null;
-        this.state.emptySince = null;
+    if (!inviteAuthorized) {
+      if (this.state.passwordHash) {
+        if (!passwordHashCandidate || passwordHashCandidate !== this.state.passwordHash) {
+          await this.dropWithError(ws, "房间密码错误或缺少密码");
+          return;
+        }
+      } else if (!occupied && passwordHashCandidate) {
+        this.state.passwordHash = passwordHashCandidate;
+        console.log(`[room] password set on empty room (${this.roomLabel()})`);
       }
     }
-
-    if (this.state.passwordHash) {
-      if (!passwordHashCandidate || passwordHashCandidate !== this.state.passwordHash) {
-        await this.dropWithError(ws, "房间密码错误或缺少密码（密码房间无人满 30 秒自动解锁）");
-        return;
-      }
-      this.state.emptySince = null;
-    } else if (!occupied && passwordHashCandidate) {
-      this.state.passwordHash = passwordHashCandidate;
-      this.state.emptySince = null;
-      console.log(`[room] password set on empty room (${this.roomLabel()})`);
-    }
+    this.state.emptySince = null;
 
     const instanceId = biuInfo ? cleanStr(biuInfo.instanceId, 64) : "";
     for (const m of this.members()) {
@@ -677,9 +775,9 @@ export class SyncRoom extends DurableObject<Env> {
       if (this.members().length === 0) {
         this.state.host = null;
         this.state.admins = [];
-        if (this.state.passwordHash) {
+        if (this.isRoomCreated() && this.state.emptySince === null) {
           this.state.emptySince = Date.now();
-          console.log(`[room] empty, password grace ${EMPTY_PASSWORD_GRACE_MS}ms (${this.roomLabel()})`);
+          console.log(`[room] empty, expires in ${EMPTY_ROOM_GRACE_MS}ms (${this.roomLabel()})`);
         }
       }
       await this.saveState();
@@ -695,7 +793,9 @@ export class SyncRoom extends DurableObject<Env> {
       if (this.members().length === 0) {
         this.state.host = null;
         this.state.admins = [];
-        if (this.state.passwordHash) this.state.emptySince = Date.now();
+        if (this.isRoomCreated() && this.state.emptySince === null) {
+          this.state.emptySince = Date.now();
+        }
       }
       await this.saveState();
       this.broadcastAuth();
@@ -1046,6 +1146,7 @@ export class SyncRoom extends DurableObject<Env> {
       if (action === "password") {
         const pw = cleanStr(cmd.password, 128);
         this.state.passwordHash = pw ? await sha256Hex(pw) : null;
+        this.state.inviteToken = randomToken();
         await this.saveState();
         this.broadcastAuth();
         this.sendRoomSystemChat(pw ? "房间密码已由房主更新" : "房间密码已由房主取消");

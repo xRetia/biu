@@ -506,7 +506,9 @@
         var port = (params.get("port") || "").trim();
         var room = (params.get("room") || "").trim();
         var password = params.get("password") || "";
+        var invite = (params.get("invite") || "").trim();
         var isRoom = type === "room";
+        var displayRoom = room.replace(/~[0-9a-f]{12}$/i, "");
 
         var validId = false;
         var deepLink = "";
@@ -527,10 +529,12 @@
             : /^\d{1,5}$/.test(port) && portNumber >= 1 && portNumber <= 65535;
           var validRoom = room.length >= 1 && room.length <= 35 && !/[\u0000-\u001f\u007f]/.test(room);
           var validPassword = password.length <= 64;
-          validId = validHost && validPort && validRoom && validPassword;
+          var validInvite = !invite || /^[A-Za-z0-9_-]{8,64}$/.test(invite);
+          validId = validHost && validPort && validRoom && validPassword && validInvite;
           if (validId) {
             var roomParams = new URLSearchParams({ host: host, port: String(portNumber), room: room });
             if (password) roomParams.set("password", password);
+            if (invite) roomParams.set("invite", invite);
             deepLink = "biu://room?" + roomParams.toString();
           }
         } else {
@@ -686,14 +690,15 @@
 
         typeBadgeText.textContent = isRoom ? "一起听房间" : type === "fav" ? "B 站收藏夹" : "BBPlayer 歌单";
         heading.textContent = isRoom
-          ? room.slice(0, 80) || "一起听房间"
+          ? displayRoom.slice(0, 80) || "一起听房间"
           : title
             ? title.slice(0, 80)
             : type === "fav"
               ? "B 站收藏夹"
               : "BBPlayer 歌单";
         document.title =
-          (isRoom ? (room ? room.slice(0, 40) + " · " : "") : title ? title.slice(0, 40) + " · " : "") + "打开 Biu";
+          (isRoom ? (displayRoom ? displayRoom.slice(0, 40) + " · " : "") : title ? title.slice(0, 40) + " · " : "") +
+          "打开 Biu";
         downloadBtn.href = DOWNLOAD_URL;
 
         window.setTimeout(launchClient, 400);

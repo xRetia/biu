@@ -1,15 +1,18 @@
-import { BIU_SHARE_BASE, isBiuSharePageUrl } from "@/common/utils/fav-link";
+import { isBiuSharePageUrl } from "@/common/utils/fav-link";
 
 export interface SyncplayRoomInvite {
   host: string;
   port: number;
   room: string;
   password?: string;
+  /** 服务端生成的邀请凭证，房间无人后失效 */
+  invite?: string;
 }
 
 const INVITE_HOST_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const INVITE_WS_HOST_PATTERN = /^wss?:\/\/[A-Za-z0-9._:[\]-]{1,128}$/i;
 const INVITE_PORT_PATTERN = /^\d{1,5}$/;
+const INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 const ROOM_MAX_LENGTH = 35;
 const PASSWORD_MAX_LENGTH = 64;
 
@@ -27,24 +30,6 @@ function hasControlChar(value: string) {
 
 function isValidRoom(room: string) {
   return room.length > 0 && room.length <= ROOM_MAX_LENGTH && !hasControlChar(room);
-}
-
-function buildInviteParams(invite: SyncplayRoomInvite) {
-  const params = new URLSearchParams({ host: invite.host, port: String(invite.port), room: invite.room });
-  if (invite.password) params.set("password", invite.password);
-  return params;
-}
-
-/** 生成客户端深链：已安装 Biu 时直接唤起并填入房间信息 */
-export function buildSyncplayDeepLink(invite: SyncplayRoomInvite): string {
-  return `biu://room?${buildInviteParams(invite).toString()}`;
-}
-
-/** 生成网页分享链接：打开后由分享页唤起客户端，未安装时跳转下载页 */
-export function buildSyncplayShareLink(invite: SyncplayRoomInvite): string {
-  const params = new URLSearchParams({ type: "room" });
-  for (const [key, value] of buildInviteParams(invite)) params.set(key, value);
-  return `${BIU_SHARE_BASE}?${params.toString()}`;
 }
 
 /** 解析房间深链（biu://room?...）或房间分享页链接 */
@@ -67,6 +52,7 @@ export function parseSyncplayInvite(input: string): SyncplayRoomInvite | null {
   const portValue = (url.searchParams.get("port") || "").trim();
   const room = (url.searchParams.get("room") || "").trim();
   const password = url.searchParams.get("password") || "";
+  const invite = (url.searchParams.get("invite") || "").trim();
   if (!isValidHost(host)) return null;
   const isWsHost = /^wss?:\/\//i.test(host);
   let port = 443;
@@ -79,6 +65,7 @@ export function parseSyncplayInvite(input: string): SyncplayRoomInvite | null {
   }
   if (!isValidRoom(room)) return null;
   if (password.length > PASSWORD_MAX_LENGTH) return null;
+  if (invite && !INVITE_TOKEN_PATTERN.test(invite)) return null;
 
-  return { host, port, room, password: password || undefined };
+  return { host, port, room, password: password || undefined, invite: invite || undefined };
 }

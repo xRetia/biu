@@ -25,7 +25,7 @@ function extractRoomName(text: string): string | null {
   return null;
 }
 
-async function handleSession(serverWs: WebSocket, env: Env): Promise<void> {
+async function handleSession(serverWs: WebSocket, env: Env, publicOrigin: string): Promise<void> {
   const inbox: (string | ArrayBuffer)[] = [];
   let wake: (() => void) | null = null;
   let closed = false;
@@ -106,6 +106,7 @@ async function handleSession(serverWs: WebSocket, env: Env): Promise<void> {
   const stub = env.ROOMS.get(id, { locationHint: "apac" });
   const roomUrl = new URL("https://room.internal/connect");
   roomUrl.searchParams.set("room", roomName);
+  roomUrl.searchParams.set("origin", publicOrigin);
 
   const resp = await stub.fetch(roomUrl.toString(), {
     headers: { Upgrade: "websocket" },
@@ -166,8 +167,9 @@ export default {
     const server = pair[1];
     server.accept();
 
+    const publicOrigin = `${url.protocol === "http:" ? "ws:" : "wss:"}//${url.host}`;
     ctx.waitUntil(
-      handleSession(server, env).catch(() => {
+      handleSession(server, env, publicOrigin).catch(() => {
         try {
           server.close(1011, "session error");
         } catch {

@@ -28,6 +28,10 @@ export interface SyncplayBiuRoomState {
   avatars?: Record<string, string>;
   hasPassword?: boolean;
   bans?: string[];
+  /** 服务端生成的网页分享链接（房间无人后失效） */
+  shareLink?: string;
+  /** 服务端生成的客户端深链 */
+  shareDeepLink?: string;
 }
 
 export interface SyncplayHello {
@@ -174,6 +178,10 @@ export interface SyncplayClientOptions {
   password?: string;
   baseRoom?: string;
   roomPasswordHash?: string;
+  /** 加入方式：true 允许在房间不存在时创建（表单加入）；false 要求房间存在（分享链接加入） */
+  createRoom?: boolean;
+  /** 服务端生成的邀请凭证，与房间匹配时可免密码加入 */
+  inviteToken?: string;
   send: (message: SyncplayOutgoing) => void;
   /** 收到服务端 State、更新完房间状态后、回复前调用；同步引擎在这里对齐播放器 */
   onStateApplied?: (state: SyncplayStatePayload, room: SyncplayRoomState) => void;
@@ -230,6 +238,8 @@ export class SyncplayProtocolClient {
         biu: {
           room: this.options.baseRoom ?? this.options.room,
           passwordHash: this.options.roomPasswordHash || undefined,
+          create: this.options.createRoom !== false,
+          invite: this.options.inviteToken || undefined,
           instanceId: CLIENT_INSTANCE_ID,
         },
         features: {

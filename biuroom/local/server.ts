@@ -443,7 +443,7 @@ function extractRoomName(text: string): string | null {
   return null;
 }
 
-async function handleClient(raw: RawConn, head?: Buffer): Promise<void> {
+async function handleClient(raw: RawConn, head: Buffer | undefined, publicOrigin: string): Promise<void> {
   const inbox: string[] = [];
   const firstText = await new Promise<string | null>(resolve => {
     let settled = false;
@@ -476,9 +476,12 @@ async function handleClient(raw: RawConn, head?: Buffer): Promise<void> {
   const entry = getRoom(roomName);
   await entry.ctx.readyPromise;
   const response = (await entry.room.fetch(
-    new Request(`https://room.internal/connect?room=${encodeURIComponent(roomName)}`, {
-      headers: { Upgrade: "websocket" },
-    })
+    new Request(
+      `https://room.internal/connect?room=${encodeURIComponent(roomName)}&origin=${encodeURIComponent(publicOrigin)}`,
+      {
+        headers: { Upgrade: "websocket" },
+      }
+    )
   )) as unknown as LocalResponse;
   const client = response.webSocket;
   if (!client) {
@@ -518,6 +521,16 @@ const server = http.createServer((req, res) => {
   res.end("biu-room-sync websocket endpoint\n");
 });
 
+function publicOriginFromRequest(req: http.IncomingMessage): string {
+  const configured = (process.env.PUBLIC_ORIGIN || process.env.BIUROOM_PUBLIC_ORIGIN || "").trim().replace(/\/+$/, "");
+  if (/^wss?:\/\/[A-Za-z0-9._:[\]-]{1,190}$/i.test(configured)) return configured;
+  const rawHost = String(req.headers.host || "").trim();
+  const host = /^[A-Za-z0-9._:[\]-]{1,190}$/.test(rawHost) ? rawHost : `127.0.0.1:${PORT}`;
+  const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+  const secure = forwardedProto === "https" || forwardedProto === "wss";
+  return `${secure ? "wss" : "ws"}://${host}`;
+}
+
 server.on("upgrade", (req, socket, head) => {
   const key = req.headers["sec-websocket-key"];
   if (typeof key !== "string" || !key) {
@@ -529,7 +542,8 @@ server.on("upgrade", (req, socket, head) => {
     ["HTTP/1.1 101 Switching Protocols", "Upgrade: websocket", "Connection: Upgrade", `Sec-WebSocket-Accept: ${accept}`, "", ""].join("\r\n")
   );
   const raw = new RawConn(socket as net.Socket);
-  void handleClient(raw, head).catch(error => {
+  const origin = publicOriginFromRequest(req);
+  void handleClient(raw, head, origin).catch(error => {
     console.error("[biuroom] session error", error);
     raw.close(1011, "session error");
   });
