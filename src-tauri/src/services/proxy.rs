@@ -1,7 +1,7 @@
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "windows"))]
 use tauri::Url;
 use tauri::AppHandle;
@@ -9,7 +9,7 @@ use ureq::{Agent, Proxy, ProxyProtocol};
 
 use crate::services::storage;
 
-#[derive(Deserialize, Clone, Default, Debug)]
+#[derive(Deserialize, Serialize, Clone, Default, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProxySettings {
     #[serde(rename = "type")]
@@ -33,7 +33,7 @@ fn remember_settings(settings: Option<ProxySettings>) {
     }
 }
 
-fn build_proxy(settings: &ProxySettings) -> Option<Proxy> {
+pub fn build_proxy(settings: &ProxySettings) -> Option<Proxy> {
     let kind = settings.kind.as_deref().unwrap_or("none");
     let host = settings
         .host

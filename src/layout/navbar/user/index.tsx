@@ -23,6 +23,7 @@ import { twMerge } from "tailwind-merge";
 
 import nofaceImg from "@/assets/images/noface.jpg";
 import { glassMenuClassName } from "@/common/constants/glass";
+import { formatUrlProtocol } from "@/common/utils/url";
 import { postPassportLoginExit } from "@/service/passport-login-exit";
 import { useBBPTokenStore } from "@/store/bbp-token";
 import { useFavoritesStore } from "@/store/favorite";
@@ -183,7 +184,7 @@ const UserCard = ({ onDropdownOpenChange }: UserCardProps) => {
             as="button"
             type="button"
             classNames={{ base: "mr-4 size-8 min-w-8 cursor-pointer transition-transform hover:scale-105" }}
-            src={user?.face || nofaceImg}
+            src={formatUrlProtocol(user?.face) || nofaceImg}
           />
         </DropdownTrigger>
         <DropdownMenu aria-label="用户操作" variant="flat" items={dropdownItems}>

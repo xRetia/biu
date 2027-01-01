@@ -10,6 +10,7 @@ import { useShallow } from "zustand/shallow";
 
 import { Themes } from "@/common/constants/theme";
 import { hexToHsl, resolveTheme, isHex } from "@/common/utils/color";
+import { formatUrlProtocol } from "@/common/utils/url";
 import AudioWaveform from "@/components/audio-waveform";
 import Lyrics from "@/components/lyrics";
 import UtilityControls from "@/components/lyrics/utility-controls";
@@ -216,7 +217,7 @@ const FullScreenPlayer = () => {
     scheduleHideUi(3000);
   };
 
-  const coverSrc = playItem?.pageCover || playItem?.cover;
+  const coverSrc = formatUrlProtocol(playItem?.pageCover || playItem?.cover);
   const { effectsProfile, bgLayerA, bgLayerB, activeBgLayer, cssVars, blurredCover, overlayAlpha } = useGlassmorphism(
     coverSrc,
     primaryColor,
@@ -393,7 +394,7 @@ const FullScreenPlayer = () => {
                     <div className="flex flex-col items-center gap-6">
                       <Image
                         src={coverSrc}
-                        fallbackSrc={playItem?.cover}
+                        fallbackSrc={formatUrlProtocol(playItem?.cover)}
                         radius="lg"
                         className="transition-shadow ease-out"
                         classNames={{

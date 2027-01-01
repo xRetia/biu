@@ -13,6 +13,8 @@ use windows::AI::MachineLearning::{
     LearningModelSession, LearningModelSessionOptions, TensorFeatureDescriptor, TensorFloat,
 };
 
+use super::reading::Reading;
+
 const HEIGHT: u32 = 48;
 const MAX_WIDTH: u32 = 3200;
 const THREADS: u32 = 1;
@@ -107,9 +109,31 @@ impl Model {
         })
     }
 
-    pub(super) fn recognize(&self, image: &image::GrayImage) -> Result<(String, f32), String> {
-        let Some((width, data)) = preprocess(image)? else {
-            return Ok((String::new(), 0.0));
+    /// 字表中的符号。0 是 CTC 的空白。
+    pub(super) fn symbol(&self, class: u16) -> &str {
+        self.dictionary
+            .get(class as usize)
+            .map_or("", String::as_str)
+    }
+
+    /// 字表里有没有这个字。
+    pub(super) fn knows(&self, symbol: &str) -> bool {
+        self.dictionary.iter().any(|s| s == symbol)
+    }
+
+    /// 字表最后一项是空格。
+    pub(super) fn space(&self) -> u16 {
+        (self.dictionary.len() - 1) as u16
+    }
+
+    /// 识别一行，保留每一步的主要候选供多份画面证据合并。squeeze 为横向缩放比例。
+    pub(super) fn recognize(
+        &self,
+        image: &image::GrayImage,
+        squeeze: f32,
+    ) -> Result<Option<Reading>, String> {
+        let Some((scaled, width, data)) = preprocess(image, squeeze)? else {
+            return Ok(None);
         };
         let input = TensorFloat::CreateFromShapeArrayAndDataArray(
             &[1, 3, i64::from(HEIGHT), i64::from(width)],
@@ -166,8 +190,9 @@ impl Model {
         // SAFETY: 同步推理已经结束，TensorFloat 的形状、对齐和缓冲区长度已核验。
         // 引用仅供本次解码读取，持有 tensor 和 reference 直到解码结束。
         let scores = unsafe { std::slice::from_raw_parts(ptr, len) };
-        let (text, confidence) = decode(scores, &self.dictionary);
-        Ok((restore_word_gaps(text, image), confidence))
+        // 网络横向下采样 8 倍，据此把每一步对应回裁图中的横坐标。
+        let pitch = 8.0 * image.width() as f32 / scaled as f32;
+        Ok(Some(decode(scores, self.dictionary.len(), pitch)))
     }
 }
 
@@ -201,7 +226,9 @@ fn dictionary(config: &str) -> Result<Vec<String>, String> {
     Ok(entries)
 }
 
-fn preprocess(image: &image::GrayImage) -> Result<Option<(u32, Vec<f32>)>, String> {
+type Tensor = (u32, u32, Vec<f32>);
+
+fn preprocess(image: &image::GrayImage, squeeze: f32) -> Result<Option<Tensor>, String> {
     let (w, h) = image.dimensions();
     if w == 0 || h == 0 || w.max(h) > 8192 || w * h > 16_777_216 {
         return Err("待识别的字幕行尺寸无效".into());
@@ -211,7 +238,8 @@ fn preprocess(image: &image::GrayImage) -> Result<Option<(u32, Vec<f32>)>, Strin
         return Ok(None);
     }
     // RecResizeImg：按比例缩放，右侧补归一化后的零，灰度复制成三个 BGR 平面。
-    let scaled = (w * HEIGHT).div_ceil(h).min(MAX_WIDTH);
+    let scaled = ((w * HEIGHT).div_ceil(h) as f32 * squeeze) as u32;
+    let scaled = scaled.clamp(1, MAX_WIDTH);
     let width = scaled.max(320).next_multiple_of(8);
     let resized =
         image::imageops::resize(image, scaled, HEIGHT, image::imageops::FilterType::Triangle);
@@ -229,32 +257,30 @@ fn preprocess(image: &image::GrayImage) -> Result<Option<(u32, Vec<f32>)>, Strin
     }
     data.extend_from_within(..plane);
     data.extend_from_within(..plane);
-    Ok(Some((width, data)))
+    Ok(Some((scaled, width, data)))
 }
 
-fn decode(scores: &[f32], dictionary: &[String]) -> (String, f32) {
-    let mut text = String::new();
-    let (mut previous, mut sum, mut count) = (0, 0.0, 0);
-    for row in scores.chunks_exact(dictionary.len()) {
-        let mut index = 0;
-        for (i, &score) in row.iter().enumerate().skip(1) {
-            if score > row[index] {
-                index = i;
+// 每一步只留下概率靠前的几个候选。整张分数表每行约 6 MB，不能随证据一起保存。
+fn decode(scores: &[f32], classes: usize, pitch: f32) -> Reading {
+    let steps = scores
+        .chunks_exact(classes)
+        .map(|row| {
+            let mut top: Vec<(u16, f32)> = Vec::new();
+            for (i, &p) in row.iter().enumerate() {
+                if p >= 0.002 {
+                    top.push((i as u16, p));
+                }
             }
-        }
-        if index != 0 && index != previous {
-            text.push_str(&dictionary[index]);
-            sum += row[index];
-            count += 1;
-        }
-        previous = index;
-    }
-    (text, sum / count.max(1) as f32)
+            top.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+            top.into_iter().take(10).collect()
+        })
+        .collect();
+    Reading { steps, pitch }
 }
 
 // 紧凑的英文短句中，CTC 有时吞掉 ! 或 ? 后的空格。只有字形逐一对应、
 // 标点右侧留白至少是左侧的两倍并且达到词间距时，才按画面补空格。
-fn restore_word_gaps(text: String, image: &image::GrayImage) -> String {
+pub(super) fn restore_word_gaps(text: String, image: &image::GrayImage) -> String {
     let bytes = text.as_bytes();
     if !text.is_ascii()
         || !bytes
@@ -304,6 +330,7 @@ fn restore_word_gaps(text: String, image: &image::GrayImage) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::reading::combine;
     use super::*;
     use image::{GrayImage, Luma};
 
@@ -333,7 +360,6 @@ mod tests {
 
     #[test]
     fn ctc_keeps_repeats_separated_by_blank_and_averages_emissions() {
-        let symbols = vec!["".into(), "天".into(), "晴".into()];
         let rows = [
             [0.1, 0.8, 0.1],
             [0.0, 1.0, 0.0],
@@ -341,10 +367,13 @@ mod tests {
             [0.1, 0.9, 0.0],
             [0.3, 0.0, 0.7],
         ];
-        let (text, score) = decode(rows.as_flattened(), &symbols);
-        assert_eq!(text, "天天晴");
-        assert!((score - 0.8).abs() < 1e-6);
-        assert_eq!(decode(&[1.0, 0.0, 0.0], &symbols), (String::new(), 0.0));
+        let text = combine(&[decode(rows.as_flattened(), 3, 8.0)]);
+        assert_eq!(text.classes(), [1, 1, 2]);
+        // 每个字取最清楚的一步。
+        assert!((text.confidence() - (1.0 + 0.9 + 0.7) / 3.0).abs() < 1e-6);
+        let blank = combine(&[decode(&[1.0, 0.0, 0.0], 3, 8.0)]);
+        assert!(blank.classes().is_empty());
+        assert_eq!(blank.confidence(), 0.0);
     }
 
     #[test]
@@ -360,17 +389,19 @@ mod tests {
     #[test]
     fn preprocesses_gray_as_normalized_bgr_with_right_padding() {
         let image = GrayImage::from_fn(2, HEIGHT, |x, _| Luma([if x == 0 { 0 } else { 255 }]));
-        let (width, data) = preprocess(&image).unwrap().unwrap();
-        assert_eq!(width, 320);
+        let (scaled, width, data) = preprocess(&image, 1.0).unwrap().unwrap();
+        assert_eq!((scaled, width), (2, 320));
         assert_eq!(data.len(), 3 * (width * HEIGHT) as usize);
         for row in data.chunks_exact(width as usize) {
             assert_eq!(row[..2], [-1.0, 1.0]);
             assert!(row[2..].iter().all(|&v| v == 0.0));
         }
-        assert!(preprocess(&GrayImage::new(0, 1)).is_err());
-        assert!(preprocess(&GrayImage::new(8193, 1)).is_err());
-        assert!(preprocess(&GrayImage::from_pixel(320, 48, Luma([255])))
-            .unwrap()
-            .is_none());
+        assert!(preprocess(&GrayImage::new(0, 1), 1.0).is_err());
+        assert!(preprocess(&GrayImage::new(8193, 1), 1.0).is_err());
+        assert!(
+            preprocess(&GrayImage::from_pixel(320, 48, Luma([255])), 1.0)
+                .unwrap()
+                .is_none()
+        );
     }
 }

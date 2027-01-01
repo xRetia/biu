@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import Lyrics from "@/components/lyrics";
 import { getLyricsAuto, upgradeCachedLyricsToWords } from "@/components/lyrics/get-lyrics";
+import { useVideoTask } from "@/components/lyrics/video/one-click";
 import { usePlayProgress } from "@/store/play-progress";
 
 const mocks = vi.hoisted(() => ({
@@ -233,6 +234,28 @@ test("视频歌词已采用，迟到的逐字升级不能覆盖主窗与缓存",
     expect(host.textContent).not.toContain("late upgrade");
     expect(saved["BV_test-7"]).toMatchObject({ lyrics: "[00:01.000]video edit", externalSource: "user" });
   } finally {
+    mocks.track = original;
+  }
+});
+
+test("提取途中只读出几句时，「修改歌词」仍列出原来的字幕，不拿草稿去改", async () => {
+  const original = mocks.track;
+  try {
+    // B 站字幕不写缓存，「修改歌词」只能从播放页取得。
+    mocks.track = { ...original, ...{ source: "online", bvid: "BV_test", cid: "9" } };
+    vi.mocked(getLyricsAuto).mockResolvedValueOnce({ lyrics: [{ time: 1000, text: "原来的字幕" }], tLyrics: [] });
+    await act(async () => root.render(<Lyrics />));
+    expect(saved["BV_test-9"]).toBeUndefined();
+    const abort = new AbortController();
+    const draft = [{ time: 2000, text: "只读出一句", review: false }];
+    const pending = { key: "BV_test-9", name: "Fixture", abort, label: "", fraction: 0.5, committing: false, draft };
+    await act(async () => useVideoTask.setState({ pending }));
+    expect(host.textContent).toContain("只读出一句");
+    await act(async () => mocks.selectTab("edit"));
+    const rows = Array.from(host.querySelectorAll<HTMLInputElement>("input"), input => input.value);
+    expect(rows).toEqual(["原来的字幕"]);
+  } finally {
+    act(() => useVideoTask.setState({ pending: undefined }));
     mocks.track = original;
   }
 });
