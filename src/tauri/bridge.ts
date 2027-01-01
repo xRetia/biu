@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import axios from "axios";
 
 import { decodeKrcText } from "@/common/utils/lyric-words";
+import { escapeHtml, sanitizeRubyHtml } from "@/common/utils/str";
 import { tauriAdapter } from "@/tauri/axios-adapter";
 import { translateTextsToZh } from "@/tauri/translate";
 import { videoLyrics } from "@/tauri/video-lyrics";
@@ -41,25 +42,6 @@ interface RawHttpResponse {
   status: number;
   headers: Array<[string, string]>;
   body: string;
-}
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, character => {
-    switch (character) {
-      case "&":
-        return "&amp;";
-      case "<":
-        return "&lt;";
-      case ">":
-        return "&gt;";
-      case '"':
-        return "&quot;";
-      case "'":
-        return "&#39;";
-      default:
-        return character;
-    }
-  });
 }
 
 function buildQuery(params: Record<string, unknown>): string {
@@ -463,6 +445,7 @@ const tauriElectron = {
 
   setProxySettings: (proxySettings: ProxySettings) =>
     invoke("set_proxy_settings", { settings: proxySettings }).then(() => undefined),
+  setAutoStart: (enabled: boolean) => invoke("set_auto_start", { enabled }).then(() => undefined),
   toggleMiniPlayer: () => invoke("toggle_mini_player").then(() => undefined),
   setDesktopLyricsVisible: (visible: boolean) =>
     invoke("desktop_lyrics_set_visible", { visible }).then(() => undefined),
@@ -618,7 +601,10 @@ const tauriElectron = {
       `${PLAYLIST_OUT_API_ORIGIN}/api/kugou/login/check${buildQuery({ qrcode })}`,
     ),
   translateLyrics: (texts: string[]) => translateTextsToZh(texts),
-  addFurigana: (text: string) => invoke<string>("add_furigana", { text }).catch(() => escapeHtml(text)),
+  addFurigana: (text: string) =>
+    invoke<string>("add_furigana", { text })
+      .then(sanitizeRubyHtml)
+      .catch(() => escapeHtml(text)),
   prepareFurigana: () => invoke("prepare_furigana").then(() => undefined),
   getFuriganaStatus: () => invoke<FuriganaDictStatusInfo>("furigana_status"),
   releaseFurigana: () => invoke("release_furigana").then(() => undefined),

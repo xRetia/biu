@@ -43,6 +43,7 @@ vi.mock("@/components/scroll-container", () => ({
 vi.mock("@/components/font-select", () => ({ default: () => null }));
 vi.mock("@/pages/settings/color-settings", () => ({ ColorItem: () => null }));
 vi.mock("@/pages/settings/system-settings", () => ({ SystemSettingsTab: () => null }));
+vi.mock("@/pages/settings/appearance-settings", () => ({ AppearanceSettingsTab: () => null }));
 vi.mock("@/pages/settings/playback-settings", () => ({ PlaybackSettingsTab: () => null }));
 vi.mock("@/pages/settings/menu-settings", () => ({ default: () => null }));
 vi.mock("@/pages/settings/shortcut-settings", () => ({ default: () => null }));

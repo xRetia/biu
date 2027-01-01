@@ -57,7 +57,7 @@ const SubReplyItem = ({ data }: { data: ReplyItem }) => {
             {formatRelativeTime(data.ctime * 1000)}
           </span>
         </div>
-        <p className="text-xs leading-relaxed break-words text-neutral-700">
+        <p className="text-xs leading-relaxed break-words text-neutral-700 select-text">
           {segments.map((seg, i) =>
             seg.type === "emote" ? (
               <img
@@ -160,7 +160,7 @@ const CommentItem = ({ data, className }: Props) => {
           </span>
         </div>
         {/* 正文（含表情） */}
-        <p className="text-sm leading-relaxed break-words text-neutral-800">
+        <p className="text-sm leading-relaxed break-words text-neutral-800 select-text">
           {segments.map((seg, i) =>
             seg.type === "emote" ? (
               <img

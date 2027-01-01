@@ -7,6 +7,8 @@ import AsyncButton from "@/components/async-button";
 import ShortcutKeyInput from "@/components/shortcut-key-input";
 import { useShortcutSettings } from "@/store/shortcuts";
 
+import { SectionTitle } from "./setting-row";
+
 const ShortcutSettingsPage = () => {
   const { shortcuts, globalShortcuts, enableGlobalShortcuts, refresh, update, reset } = useShortcutSettings(
     useShallow(state => ({
@@ -93,7 +95,7 @@ const ShortcutSettingsPage = () => {
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <h2>快捷键设置</h2>
+        <SectionTitle>快捷键设置</SectionTitle>
         <AsyncButton size="sm" radius="md" variant="flat" onPress={handleReset}>
           恢复默认
         </AsyncButton>

@@ -32,6 +32,11 @@ pub fn set_proxy_settings(settings: ProxySettings) {
 }
 
 #[tauri::command]
+pub fn set_auto_start(app: AppHandle, enabled: bool) -> Result<(), String> {
+    crate::services::autostart::set_enabled(&app, enabled)
+}
+
+#[tauri::command]
 pub async fn add_furigana(text: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || crate::services::furigana::add_furigana(&text))
         .await

@@ -14,7 +14,6 @@ export const defaultAppSettings: AppSettings = {
   displayMode: "list",
   ffmpegPath: "",
   themeMode: "system",
-  pageTransition: "none",
   uiCompatMode: false,
   showSearchHistory: true,
   proxySettings: {

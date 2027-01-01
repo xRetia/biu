@@ -637,8 +637,8 @@ export class SyncRoom extends DurableObject<Env> {
     for (const m of this.members()) {
       if (m.meta.username.toLowerCase() !== reqUsername.toLowerCase()) continue;
       const sameInstance = Boolean(instanceId) && m.meta.instanceId === instanceId;
-      if (sameInstance || Date.now() - this.seenAt(m.ws) > 8_000) {
-        console.log(`[room] replacing stale connection for ${reqUsername} (sameInstance=${sameInstance})`);
+      if (sameInstance) {
+        console.log(`[room] replacing stale connection for ${reqUsername} (sameInstance=true)`);
         this.lastSeenAt.delete(m.ws);
         this.saveMeta(m.ws, { loggedIn: false });
         this.forceClose(m.ws, 1000, "replaced by reconnect");

@@ -25,6 +25,10 @@ export const useSettings = create<AppSettings & SettingsActions>()(
         if (patch.showLyricsFurigana === false) {
           window.electron?.releaseFurigana?.().catch(() => {});
         }
+        // 开机自启动开关即时生效：同步写/清系统启动项（导入配置、设置页都走这里）
+        if (patch.autoStart !== undefined) {
+          window.electron?.setAutoStart?.(patch.autoStart).catch(() => {});
+        }
       },
       reset: () => {
         set(defaultAppSettings);
@@ -76,7 +80,6 @@ export const useSettings = create<AppSettings & SettingsActions>()(
           displayMode: state.displayMode,
           ffmpegPath: state.ffmpegPath,
           themeMode: state.themeMode,
-          pageTransition: state.pageTransition,
           uiCompatMode: state.uiCompatMode,
           showSearchHistory: state.showSearchHistory,
           proxySettings: state.proxySettings,

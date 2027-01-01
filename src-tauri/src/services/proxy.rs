@@ -1,4 +1,5 @@
 use std::sync::{OnceLock, RwLock};
+use std::time::Duration;
 
 use serde::Deserialize;
 #[cfg(not(target_os = "windows"))]
@@ -70,7 +71,11 @@ pub fn tls_config() -> ureq::tls::TlsConfig {
 }
 
 fn build_agent(proxy: Option<Proxy>) -> Agent {
-    let mut builder = ureq::Agent::config_builder().tls_config(tls_config());
+    let mut builder = ureq::Agent::config_builder()
+        .tls_config(tls_config())
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(Duration::from_secs(30)));
     if let Some(proxy) = proxy {
         builder = builder.proxy(Some(proxy));
     }

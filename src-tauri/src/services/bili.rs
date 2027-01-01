@@ -236,7 +236,7 @@ fn save_cookie_store() {
             .cloned()
             .collect();
         if let Some(text) = serialize_cookie_store(&list) {
-            let _ = std::fs::write(&path, text);
+            let _ = crate::services::storage::write_atomic(&path, text.as_bytes());
         }
     }
 }

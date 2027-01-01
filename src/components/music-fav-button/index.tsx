@@ -1,8 +1,10 @@
 import { useEffect, useMemo } from "react";
 import { useLocation, useNavigate } from "react-router";
 
+import { addToast } from "@heroui/react";
 import { RiStarFill, RiStarLine } from "@remixicon/react";
 
+import { resolveFavoriteTarget } from "@/common/utils/fav-target";
 import IconButton from "@/components/icon-button";
 import { useModalStore } from "@/store/modal";
 import { useMusicFavStore } from "@/store/music-fav";
@@ -23,11 +25,21 @@ const MusicFavButton = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playItem]);
 
-  const handleOpen = () => {
+  const handleOpen = async () => {
     if (!playItem) return;
+    let target;
+    try {
+      target = await resolveFavoriteTarget(playItem);
+    } catch (error) {
+      addToast({
+        title: "无法收藏",
+        description: error instanceof Error ? error.message : String(error),
+        color: "danger",
+      });
+      return;
+    }
     onOpenFavSelectModal({
-      rid: playItem.type === "mv" ? String(playItem.aid) : String(playItem.sid),
-      type: playItem.type === "mv" ? 2 : 12,
+      ...target,
       title: "收藏",
       playData: playItem,
       onSuccess: () => {

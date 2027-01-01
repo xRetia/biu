@@ -17,6 +17,8 @@ import {
 import { useModalStore } from "@/store/modal";
 import { StoreNameMap } from "@shared/store";
 
+import { SectionTitle } from "./setting-row";
+
 const SUMMARY = "管理播放音频缓存、歌词缓存、假名注音词典、登录 Cookie 等本地数据";
 const DEFAULT_SELECTED = STORAGE_ITEMS.filter(item => item.defaultSelected).map(item => item.id);
 
@@ -212,8 +214,8 @@ export const StorageSettings = () => {
       : `整体占用 ${filesize(totalBytes)}`;
 
   return (
-    <section className="w-full space-y-3">
-      <h2>存储占用</h2>
+    <section className="w-full space-y-4">
+      <SectionTitle>存储占用</SectionTitle>
       <div className="flex w-full items-center justify-between gap-6">
         <div className="min-w-0 space-y-1">
           <div aria-live="polite" className="text-medium font-medium tabular-nums">

@@ -61,7 +61,7 @@ pub fn start() -> Result<(), String> {
     Ok(())
 }
 
-/// 为用户或本地路径登记流式音频地址，同一来源复用同一 token。
+/// 用户或本地路径登记流式音频地址，同一来源复用同一 token。
 pub fn stream_url(source: &str) -> Result<String, String> {
     let proxy = PROXY
         .get()
@@ -130,7 +130,7 @@ fn make_token(sequence: u64, source: &str) -> String {
     token
 }
 
-fn normalize_source(source: &str) -> Result<String, String> {
+pub(crate) fn normalize_source(source: &str) -> Result<String, String> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return Err(String::from("无效的音频地址"));
@@ -138,6 +138,9 @@ fn normalize_source(source: &str) -> Result<String, String> {
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
         return Ok(String::from(trimmed));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(String::from("无效的音频地址"));
     }
     let mut path = if lower.starts_with("file://") {
         let rest = &trimmed["file://".len()..];

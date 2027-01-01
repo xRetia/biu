@@ -57,7 +57,10 @@ fn lrc_candidates_for(audio_path: &Path, title: Option<&str>) -> Vec<PathBuf> {
     push_unique(&mut out, &mut seen, dir.join(format!("{stem}.lrc")));
 
     if let Some(safe_title) = title.map(str::trim).filter(|text| !text.is_empty()) {
-        if safe_title != stem {
+        let has_separator = safe_title.contains('/')
+            || safe_title.contains('\\')
+            || safe_title.contains("..");
+        if !has_separator && safe_title != stem {
             push_unique(&mut out, &mut seen, dir.join(format!("{safe_title}.lrc")));
             let sanitized = illegal_name_chars_sanitized(safe_title);
             push_unique(&mut out, &mut seen, dir.join(format!("{sanitized}.lrc")));
@@ -276,8 +279,41 @@ pub(super) fn read_duration(path: &Path) -> Option<f64> {
     (seconds.is_finite() && seconds > 0.0).then_some(seconds)
 }
 
-pub fn delete_file(file_path: &str, data_dir: &Path) -> bool {
+pub fn local_music_dirs(app: &tauri::AppHandle) -> Vec<String> {
+    crate::services::storage::get(app, "app-settings")
+        .ok()
+        .flatten()
+        .and_then(|value| value.pointer("/appSettings/localMusicDirs").cloned())
+        .and_then(|value| value.as_array().cloned())
+        .map(|dirs| {
+            dirs.iter()
+                .filter_map(|value| value.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 规范化（解析符号链接）后判断路径是否位于任一本地音乐目录内。
+pub fn path_within_local_dirs(path: &Path, dirs: &[String]) -> bool {
+    let Ok(canonical) = fs::canonicalize(path) else {
+        return false;
+    };
+    dirs.iter().any(|dir| {
+        let trimmed = dir.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        fs::canonicalize(trimmed)
+            .map(|root| canonical.starts_with(&root))
+            .unwrap_or(false)
+    })
+}
+
+pub fn delete_file(file_path: &str, data_dir: &Path, dirs: &[String]) -> bool {
     let path = Path::new(file_path);
+    if !path_within_local_dirs(path, dirs) {
+        return false;
+    }
     match fs::metadata(path) {
         Ok(meta) if meta.is_file() => {
             let canonical_id = fs::canonicalize(path).ok().map(|canonical| {
@@ -300,6 +336,34 @@ pub fn delete_file(file_path: &str, data_dir: &Path) -> bool {
     }
 }
 
-pub fn read_audio_file(path: &str) -> Result<Vec<u8>, String> {
-    fs::read(path).map_err(|error| format!("读取本地音频失败: {:?}", error))
+pub fn read_audio_file(path: &str, dirs: &[String]) -> Result<Vec<u8>, String> {
+    let target = Path::new(path);
+    if !path_within_local_dirs(target, dirs) {
+        return Err(String::from("不允许读取本地音乐目录之外的文件"));
+    }
+    fs::read(target).map_err(|error| format!("读取本地音频失败: {:?}", error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_within_local_dirs;
+
+    #[test]
+    fn fence_rejects_paths_outside_music_dirs() {
+        let root = std::env::temp_dir().join(format!("biu-local-fence-{}", std::process::id()));
+        let music = root.join("music");
+        let other = root.join("other");
+        std::fs::create_dir_all(&music).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let inside = music.join("song.mp3");
+        let outside = other.join("secret.txt");
+        std::fs::write(&inside, b"a").unwrap();
+        std::fs::write(&outside, b"b").unwrap();
+        let dirs = vec![music.to_string_lossy().to_string()];
+        assert!(path_within_local_dirs(&inside, &dirs));
+        assert!(!path_within_local_dirs(&outside, &dirs));
+        assert!(!path_within_local_dirs(&root.join("music/../other/secret.txt"), &dirs));
+        assert!(!path_within_local_dirs(&music.join("missing.mp3"), &dirs));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

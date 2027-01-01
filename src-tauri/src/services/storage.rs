@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
@@ -16,6 +17,33 @@ const APP_SETTINGS_NAME: &str = "app-settings";
 const APP_SETTINGS_SYNC_FILE: &str = "app-settings-sync.json";
 /// 与 Electron 版 electron-store 的 encryptionKey 一致：这些 store 加密落盘。
 const ENCRYPTED_STORES: [&str; 3] = ["user-login-info", "bbp-account", "kugou-account"];
+
+static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    STORE_WRITE_LOCK.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// 先写同目录临时文件再原子替换，避免崩溃/断电留下半截 JSON。
+pub(crate) fn write_atomic(file: &Path, data: &[u8]) -> Result<(), String> {
+    let parent = file
+        .parent()
+        .ok_or_else(|| String::from("无效的存储路径"))?;
+    let name = file
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("store");
+    let tmp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    if let Err(error) = fs::write(&tmp, data) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写入存储失败: {:?}", error));
+    }
+    if let Err(error) = fs::rename(&tmp, file) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写入存储失败: {:?}", error));
+    }
+    Ok(())
+}
 
 fn is_encrypted_store(name: &str) -> bool {
     ENCRYPTED_STORES.contains(&name)
@@ -192,17 +220,22 @@ fn read_store_file(file: &Path, name: &str) -> Result<Option<Value>, String> {
 }
 
 fn write_store_file(file: &Path, name: &str, value: &Value) -> Result<(), String> {
-    if is_encrypted_store(name) {
-        let data = encrypt_conf(value, name).ok_or_else(|| String::from("加密存储失败"))?;
-        return fs::write(file, data).map_err(|error| format!("写入存储失败: {:?}", error));
-    }
-    write_plain_store_file(file, value)
+    let data = if is_encrypted_store(name) {
+        encrypt_conf(value, name).ok_or_else(|| String::from("加密存储失败"))?
+    } else {
+        serde_json::to_string_pretty(value)
+            .map_err(|error| format!("序列化失败: {:?}", error))?
+            .into_bytes()
+    };
+    let _guard = write_lock();
+    write_atomic(file, &data)
 }
 
 fn write_plain_store_file(file: &Path, value: &Value) -> Result<(), String> {
     let text =
         serde_json::to_string_pretty(value).map_err(|error| format!("序列化失败: {:?}", error))?;
-    fs::write(file, text).map_err(|error| format!("写入存储失败: {:?}", error))
+    let _guard = write_lock();
+    write_atomic(file, text.as_bytes())
 }
 
 fn hash_value(value: &Value) -> String {
@@ -257,7 +290,8 @@ fn load_settings_sync(app: &AppHandle) -> AppSettingsSyncState {
 fn save_settings_sync(app: &AppHandle, state: &AppSettingsSyncState) {
     if let Ok(path) = sync_state_path(app) {
         if let Ok(text) = serde_json::to_string(state) {
-            let _ = fs::write(path, text);
+            let _guard = write_lock();
+            let _ = write_atomic(&path, text.as_bytes());
         }
     }
 }
@@ -508,5 +542,23 @@ mod tests {
         assert!(is_encrypted_store("bbp-account"));
         assert!(!is_encrypted_store("app-settings"));
         assert!(!is_encrypted_store("lyrics-cache"));
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_file() {
+        let dir = std::env::temp_dir().join(format!("biu-store-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("app-settings.json");
+        write_atomic(&file, b"{\"a\":1}").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{\"a\":1}");
+        write_atomic(&file, b"{\"a\":2}").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{\"a\":2}");
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

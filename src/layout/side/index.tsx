@@ -75,7 +75,6 @@ const SideNav = () => {
   const isDraggingRef = useRef(false);
   const startXRef = useRef(0);
   const startWidthRef = useRef(sidebarWidth);
-  const prevUserSelectRef = useRef<string | null>(null);
 
   useEffect(() => {
     startWidthRef.current = sidebarWidth;
@@ -94,8 +93,6 @@ const SideNav = () => {
     setIsDragging(true);
     startXRef.current = event.clientX;
     startWidthRef.current = sidebarWidth;
-    prevUserSelectRef.current = document.body.style.userSelect;
-    document.body.style.userSelect = "none";
   };
 
   const computeWidth = (delta: number) => {
@@ -130,9 +127,6 @@ const SideNav = () => {
 
       isDraggingRef.current = false;
       setIsDragging(false);
-      if (prevUserSelectRef.current !== null) {
-        document.body.style.userSelect = prevUserSelectRef.current;
-      }
 
       const delta = event.clientX - startXRef.current;
       const { willCollapse, widthForView, widthToPersist } = computeWidth(delta);
@@ -147,9 +141,6 @@ const SideNav = () => {
     return () => {
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
-      if (isDraggingRef.current && prevUserSelectRef.current !== null) {
-        document.body.style.userSelect = prevUserSelectRef.current;
-      }
     };
   }, [updateSettings]);
 

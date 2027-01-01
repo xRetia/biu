@@ -60,7 +60,7 @@ const LyricsPreviewModal = ({
             {Boolean(tlyrics) && <Tab key="translation" title="歌词翻译" />}
           </Tabs>
           <ScrollContainer className="px-4">
-            <pre className="text-foreground/90 max-h-[420px] text-sm leading-relaxed break-words whitespace-pre-wrap">
+            <pre className="text-foreground/90 max-h-[420px] text-sm leading-relaxed break-words whitespace-pre-wrap select-text">
               {activeTab === "original" ? lyrics || "暂无歌词" : tlyrics || "暂无歌词"}
             </pre>
           </ScrollContainer>

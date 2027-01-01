@@ -683,7 +683,10 @@ fn configured_ffmpeg(app: &AppHandle) -> Option<PathBuf> {
             .map(str::trim)
             .filter(|item| !item.is_empty())
         {
-            candidates.push(PathBuf::from(configured));
+            let candidate = PathBuf::from(configured);
+            if is_ffmpeg_binary(&candidate) {
+                candidates.push(candidate);
+            }
         }
     }
     if let Ok(path) = std::env::var("BIU_FFMPEG") {
@@ -692,6 +695,16 @@ fn configured_ffmpeg(app: &AppHandle) -> Option<PathBuf> {
         }
     }
     candidates.into_iter().find(|candidate| candidate.is_file())
+}
+
+/// 用户自定义的 ffmpeg 路径只接受名为 ffmpeg / ffmpeg.exe 的可执行文件，避免任意程序被当作 ffmpeg 启动。
+#[cfg(not(biu_ffmpeg_remux))]
+fn is_ffmpeg_binary(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    path.is_file() && (lower == "ffmpeg" || lower == "ffmpeg.exe")
 }
 
 #[cfg(not(biu_ffmpeg_remux))]
