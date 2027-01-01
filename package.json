@@ -40,7 +40,7 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
-    "es-toolkit": "^1.39.10"
+    "es-toolkit": "^1.54.0"
   },
   "devDependencies": {
     "@commitlint/cli": "^20.1.0",
@@ -70,7 +70,7 @@
     "@types/spark-md5": "^3.0.5",
     "@vitejs/plugin-react": "^5.1.1",
     "ahooks": "^3.9.5",
-    "axios": "^1.11.0",
+    "axios": "^1.23.0",
     "changelogen": "^0.6.2",
     "classnames": "^2.5.1",
     "color2k": "^2.0.3",
@@ -107,7 +107,7 @@
     "react-error-boundary": "^6.0.0",
     "react-hook-form": "^7.62.0",
     "react-image-crop": "^11.0.10",
-    "react-router": "^7.8.2",
+    "react-router": "^7.18.8",
     "spark-md5": "^3.0.2",
     "stylelint": "^16.26.1",
     "stylelint-config-standard": "^39.0.1",
@@ -115,8 +115,9 @@
     "tailwindcss": "^4.1.18",
     "typescript": "^5.9.2",
     "typescript-eslint": "^8.42.0",
-    "vitest": "^4.0.16",
-    "zod": "^4.1.11",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12",
+    "zod": "^4.6.7",
     "zustand": "^5.0.8"
   },
   "lint-staged": {
@@ -129,7 +130,12 @@
   "pnpm": {
     "overrides": {
       "baseline-browser-mapping": "^2.11.46",
-      "caniuse-lite": "^1.0.30001835"
+      "caniuse-lite": "^1.0.30001835",
+      "cross-spawn@7.0.6": "7.1.2",
+      "minimatch@3.1.2": "3.1.5",
+      "minimatch@9.0.5": "9.0.9",
+      "rollup@4.55.1": "4.71.1",
+      "ws@8.18.3": "8.23.4"
     }
   }
 }

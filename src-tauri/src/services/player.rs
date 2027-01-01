@@ -159,8 +159,9 @@ impl PlayerHandle {
         {
             return Err(String::from("音频线程已退出"));
         }
-        match reply_rx.recv() {
+        match reply_rx.recv_timeout(Duration::from_secs(15)) {
             Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => Err(String::from("音频线程响应超时")),
             Err(_) => Err(String::from("音频线程已退出")),
         }
     }
@@ -197,7 +198,13 @@ impl PlayerHandle {
                 Err(_) => PlayerStatus::default(),
             };
         }
-        reply_rx.recv().unwrap_or_default()
+        match reply_rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(status) => status,
+            Err(_) => match self.shared.lock() {
+                Ok(guard) => guard.clone(),
+                Err(_) => PlayerStatus::default(),
+            },
+        }
     }
 }
 

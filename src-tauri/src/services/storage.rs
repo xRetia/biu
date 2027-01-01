@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
@@ -14,8 +15,42 @@ type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
 
 const APP_SETTINGS_NAME: &str = "app-settings";
 const APP_SETTINGS_SYNC_FILE: &str = "app-settings-sync.json";
+const PROXY_CREDENTIALS_NAME: &str = "proxy-credentials";
 /// 与 Electron 版 electron-store 的 encryptionKey 一致：这些 store 加密落盘。
-const ENCRYPTED_STORES: [&str; 3] = ["user-login-info", "bbp-account", "kugou-account"];
+const ENCRYPTED_STORES: [&str; 5] = [
+    "user-login-info",
+    "bbp-account",
+    "kugou-account",
+    "user-token",
+    PROXY_CREDENTIALS_NAME,
+];
+
+static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    STORE_WRITE_LOCK.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// 先写同目录临时文件再原子替换，避免崩溃/断电留下半截 JSON。
+pub(crate) fn write_atomic(file: &Path, data: &[u8]) -> Result<(), String> {
+    let parent = file
+        .parent()
+        .ok_or_else(|| String::from("无效的存储路径"))?;
+    let name = file
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("store");
+    let tmp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    if let Err(error) = fs::write(&tmp, data) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写入存储失败: {:?}", error));
+    }
+    if let Err(error) = fs::rename(&tmp, file) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写入存储失败: {:?}", error));
+    }
+    Ok(())
+}
 
 fn is_encrypted_store(name: &str) -> bool {
     ENCRYPTED_STORES.contains(&name)
@@ -188,17 +223,22 @@ fn read_store_file(file: &Path, name: &str) -> Result<Option<Value>, String> {
 }
 
 fn write_store_file(file: &Path, name: &str, value: &Value) -> Result<(), String> {
-    if is_encrypted_store(name) {
-        let data = encrypt_conf(value, name).ok_or_else(|| String::from("加密存储失败"))?;
-        return fs::write(file, data).map_err(|error| format!("写入存储失败: {:?}", error));
-    }
-    write_plain_store_file(file, value)
+    let data = if is_encrypted_store(name) {
+        encrypt_conf(value, name).ok_or_else(|| String::from("加密存储失败"))?
+    } else {
+        serde_json::to_string_pretty(value)
+            .map_err(|error| format!("序列化失败: {:?}", error))?
+            .into_bytes()
+    };
+    let _guard = write_lock();
+    write_atomic(file, &data)
 }
 
 fn write_plain_store_file(file: &Path, value: &Value) -> Result<(), String> {
     let text =
         serde_json::to_string_pretty(value).map_err(|error| format!("序列化失败: {:?}", error))?;
-    fs::write(file, text).map_err(|error| format!("写入存储失败: {:?}", error))
+    let _guard = write_lock();
+    write_atomic(file, text.as_bytes())
 }
 
 fn hash_value(value: &Value) -> String {
@@ -250,7 +290,8 @@ fn load_settings_sync(app: &AppHandle) -> AppSettingsSyncState {
 fn save_settings_sync(app: &AppHandle, state: &AppSettingsSyncState) {
     if let Ok(path) = sync_state_path(app) {
         if let Ok(text) = serde_json::to_string(state) {
-            let _ = fs::write(path, text);
+            let _guard = write_lock();
+            let _ = write_atomic(&path, text.as_bytes());
         }
     }
 }
@@ -409,11 +450,71 @@ fn sync_app_settings(
     Ok(Some(own_value))
 }
 
+/// 取出 app-settings 里的代理密码并把落盘字段清空；路径不存在时返回 None。
+fn extract_proxy_password(value: &mut Value) -> Option<String> {
+    let slot = value.pointer_mut("/appSettings/proxySettings/password")?;
+    let password = slot.as_str().unwrap_or("").to_string();
+    *slot = Value::String(String::new());
+    Some(password)
+}
+
+fn inject_proxy_password(value: &mut Value, password: &str) {
+    if let Some(slot) = value.pointer_mut("/appSettings/proxySettings/password") {
+        *slot = Value::String(password.to_string());
+    }
+}
+
+fn save_proxy_password(app: &AppHandle, password: &str) -> Result<(), String> {
+    let file = store_file(app, PROXY_CREDENTIALS_NAME)?;
+    if password.is_empty() {
+        if file.exists() {
+            fs::remove_file(&file).map_err(|error| format!("清除代理密码失败: {:?}", error))?;
+        }
+        return Ok(());
+    }
+    let value = serde_json::json!({ "password": password });
+    write_store_file(&file, PROXY_CREDENTIALS_NAME, &value)
+}
+
+fn load_proxy_password(app: &AppHandle) -> Option<String> {
+    let file = store_file(app, PROXY_CREDENTIALS_NAME).ok()?;
+    let value = read_store_file(&file, PROXY_CREDENTIALS_NAME).ok().flatten()?;
+    value
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|password| !password.is_empty())
+        .map(String::from)
+}
+
+/// 读取后把历史明文密码迁入加密文件，并把已保存的密码注入内存中的设置返回值。
+fn attach_proxy_password(app: &AppHandle, file: &Path, value: &mut Value) {
+    let Some(password) = extract_proxy_password(value) else {
+        return;
+    };
+    if !password.is_empty() {
+        if save_proxy_password(app, &password).is_err() {
+            inject_proxy_password(value, &password);
+            return;
+        }
+        let _ = write_store_file(file, APP_SETTINGS_NAME, value);
+        if let Some(legacy_path) = legacy_app_settings_path() {
+            let _ = push_app_settings_to_legacy(&legacy_path, value);
+        }
+    }
+    if let Some(stored) = load_proxy_password(app) {
+        inject_proxy_password(value, &stored);
+    }
+}
+
 pub fn get(app: &AppHandle, name: &str) -> Result<Option<Value>, String> {
     let file = store_file(app, name)?;
     let own = read_store_file(&file, name)?;
     if name == APP_SETTINGS_NAME {
-        return sync_app_settings(app, &file, own);
+        let mut value = sync_app_settings(app, &file, own)?;
+        if let Some(settings) = value.as_mut() {
+            attach_proxy_password(app, &file, settings);
+        }
+        return Ok(value);
     }
     if own.is_some() {
         return Ok(own);
@@ -429,32 +530,36 @@ pub fn get(app: &AppHandle, name: &str) -> Result<Option<Value>, String> {
 
 pub fn set(app: &AppHandle, name: &str, value: &Value) -> Result<(), String> {
     let file = store_file(app, name)?;
-    write_store_file(&file, name, value)?;
-
     if name == APP_SETTINGS_NAME {
+        let mut scrubbed = value.clone();
+        if let Some(password) = extract_proxy_password(&mut scrubbed) {
+            save_proxy_password(app, &password)?;
+        }
+        write_store_file(&file, name, &scrubbed)?;
         if let Some(legacy_path) = legacy_app_settings_path() {
-            let hash = hash_value(&settings_of(value));
+            let hash = hash_value(&settings_of(&scrubbed));
             let mut state = load_settings_sync(app);
             let running = crate::services::legacy_ls::electron_running();
-            match push_app_settings_to_legacy(&legacy_path, value) {
+            match push_app_settings_to_legacy(&legacy_path, &scrubbed) {
                 Ok(()) => {
                     state.electron = hash.clone();
                     state.tauri = hash;
                     state.pending = if running {
-                        Some(value.clone())
+                        Some(scrubbed)
                     } else {
                         None
                     };
                 }
                 Err(_) => {
                     state.tauri = hash;
-                    state.pending = Some(value.clone());
+                    state.pending = Some(scrubbed);
                 }
             }
             save_settings_sync(app, &state);
         }
+        return Ok(());
     }
-
+    write_store_file(&file, name, value)?;
     Ok(())
 }
 
@@ -499,7 +604,40 @@ mod tests {
     fn sensitive_store_names() {
         assert!(is_encrypted_store("user-login-info"));
         assert!(is_encrypted_store("bbp-account"));
+        assert!(is_encrypted_store("user-token"));
+        assert!(is_encrypted_store("proxy-credentials"));
         assert!(!is_encrypted_store("app-settings"));
         assert!(!is_encrypted_store("lyrics-cache"));
+    }
+
+    #[test]
+    fn proxy_password_is_extracted_and_scrubbed() {
+        let mut value = serde_json::json!({
+            "appSettings": { "proxySettings": { "type": "http", "host": "127.0.0.1", "password": "secret" } }
+        });
+        assert_eq!(extract_proxy_password(&mut value).as_deref(), Some("secret"));
+        assert_eq!(value.pointer("/appSettings/proxySettings/password").unwrap(), "");
+        inject_proxy_password(&mut value, "secret");
+        assert_eq!(value.pointer("/appSettings/proxySettings/password").unwrap(), "secret");
+        let mut without = serde_json::json!({ "appSettings": {} });
+        assert!(extract_proxy_password(&mut without).is_none());
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_file() {
+        let dir = std::env::temp_dir().join(format!("biu-store-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("app-settings.json");
+        write_atomic(&file, b"{\"a\":1}").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{\"a\":1}");
+        write_atomic(&file, b"{\"a\":2}").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{\"a\":2}");
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

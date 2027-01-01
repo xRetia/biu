@@ -595,7 +595,10 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
 
                   <div className="flex min-w-0 flex-col gap-2">
                     <p className="text-foreground-500 text-xs">聊天</p>
-                    <ScrollShadow className="max-h-80 min-h-48 rounded-md bg-black/5 p-2 dark:bg-white/5" size={12}>
+                    <ScrollShadow
+                      className="max-h-80 min-h-48 rounded-md bg-black/5 p-2 select-text dark:bg-white/5"
+                      size={12}
+                    >
                       {chat.length === 0 ? (
                         <p className="text-foreground-500 text-xs">还没有消息</p>
                       ) : (

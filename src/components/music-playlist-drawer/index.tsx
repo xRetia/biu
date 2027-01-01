@@ -4,6 +4,7 @@ import { addToast, Drawer, DrawerBody, DrawerContent, DrawerHeader } from "@hero
 import { RiDeleteBinLine, RiFocus3Line } from "@remixicon/react";
 import { uniqBy } from "es-toolkit/array";
 
+import { resolveFavoriteTarget } from "@/common/utils/fav-target";
 import { openBiliVideoLink } from "@/common/utils/url";
 import { type ScrollRefObject } from "@/components/scroll-container";
 import { VirtualList } from "@/components/virtual-list";
@@ -37,12 +38,20 @@ const PlayListDrawer = () => {
   const handleAction = useCallback(async (key: string, item: PlayData) => {
     switch (key) {
       case "favorite":
-        useModalStore.getState().onOpenFavSelectModal({
-          rid: item.id,
-          type: item.type === "mv" ? 2 : 12,
-          title: item.title,
-          playData: item,
-        });
+        try {
+          const target = await resolveFavoriteTarget(item);
+          useModalStore.getState().onOpenFavSelectModal({
+            ...target,
+            title: item.title,
+            playData: item,
+          });
+        } catch (error) {
+          addToast({
+            title: "无法收藏",
+            description: error instanceof Error ? error.message : String(error),
+            color: "danger",
+          });
+        }
         break;
       case "download-audio":
         await window.electron.addMediaDownloadTask({
@@ -50,7 +59,7 @@ const PlayListDrawer = () => {
           title: item.title,
           cover: item.cover,
           bvid: item.bvid,
-          sid: item.type === "audio" ? item.id : undefined,
+          sid: item.type === "audio" ? item.sid : undefined,
         });
         addToast({
           title: "已添加下载任务",

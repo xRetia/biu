@@ -77,7 +77,7 @@ const ShareFavModal = ({ isOpen, onOpenChange, title, shareLink, rawLink, descri
           </div>
 
           <div className="flex items-center gap-2">
-            <code className="bg-default-100 dark:bg-default-50 rounded-small min-w-0 flex-1 truncate px-3 py-2 text-xs">
+            <code className="bg-default-100 dark:bg-default-50 rounded-small min-w-0 flex-1 truncate px-3 py-2 text-xs select-text">
               {shareLink}
             </code>
             <Button

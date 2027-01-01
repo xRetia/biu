@@ -15,16 +15,25 @@ pub async fn scan_local_music(app: AppHandle, dirs: Vec<String>) -> Vec<Value> {
 }
 
 #[tauri::command]
-pub fn delete_local_music_file(app: AppHandle, file_path: String) -> bool {
-    let data_dir = crate::services::paths::data_dir(&app)
-        .unwrap_or_else(|_| std::env::temp_dir().join("biu-local-music"));
-    local_music::delete_file(&file_path, &data_dir)
+pub async fn delete_local_music_file(app: AppHandle, file_path: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = crate::services::paths::data_dir(&app)
+            .unwrap_or_else(|_| std::env::temp_dir().join("biu-local-music"));
+        let dirs = local_music::local_music_dirs(&app);
+        local_music::delete_file(&file_path, &data_dir, &dirs)
+    })
+    .await
+    .unwrap_or(false)
 }
 
 #[tauri::command]
-pub async fn read_local_lyric(audio_path: String, title: Option<String>) -> Option<String> {
+pub async fn read_local_lyric(app: AppHandle, audio_path: String, title: Option<String>) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let path = Path::new(&audio_path);
+        let dirs = local_music::local_music_dirs(&app);
+        if !local_music::path_within_local_dirs(path, &dirs) {
+            return None;
+        }
         let ext = path
             .extension()
             .and_then(|value| value.to_str())
@@ -43,9 +52,12 @@ pub async fn read_local_lyric(audio_path: String, title: Option<String>) -> Opti
 }
 
 #[tauri::command]
-pub async fn fetch_local_audio(path: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = tauri::async_runtime::spawn_blocking(move || local_music::read_audio_file(&path))
-        .await
-        .map_err(|error| format!("后台任务失败: {:?}", error))??;
+pub async fn fetch_local_audio(app: AppHandle, path: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let dirs = local_music::local_music_dirs(&app);
+        local_music::read_audio_file(&path, &dirs)
+    })
+    .await
+    .map_err(|error| format!("后台任务失败: {:?}", error))??;
     Ok(tauri::ipc::Response::new(bytes))
 }

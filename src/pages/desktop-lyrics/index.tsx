@@ -25,6 +25,7 @@ import {
 import { wordSungFraction } from "@/common/utils/lyric-words";
 import { canReuseCachedLyrics, getLyricBindingKey } from "@/common/utils/lyrics-binding";
 import { readLyricsCacheEntry } from "@/common/utils/lyrics-cache";
+import { sanitizeRubyHtml } from "@/common/utils/str";
 import {
   ensureLyricsTranslation,
   getExternalPlaylistBoundLyrics,
@@ -734,7 +735,7 @@ const DesktopLyrics = () => {
       void window.electron.addFurigana(line).then(
         html => {
           if (cancelled) return;
-          furiganaRef.current[line] = html;
+          furiganaRef.current[line] = sanitizeRubyHtml(html);
           setFuriganaMap({ ...furiganaRef.current });
         },
         () => {

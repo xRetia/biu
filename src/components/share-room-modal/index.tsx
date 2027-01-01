@@ -61,7 +61,7 @@ const ShareRoomModal = ({ isOpen, onOpenChange, host, port, room, password, shar
           <div className="space-y-1.5">
             <p className="text-foreground-500 text-xs">分享链接（由服务器生成，房间无人后自动失效）</p>
             <div className="flex items-center gap-2">
-              <code className="bg-default-100 dark:bg-default-50 rounded-small min-w-0 flex-1 truncate px-3 py-2 text-xs">
+              <code className="bg-default-100 dark:bg-default-50 rounded-small min-w-0 flex-1 truncate px-3 py-2 text-xs select-text">
                 {link || "服务器未提供分享链接"}
               </code>
               <Button
@@ -81,7 +81,7 @@ const ShareRoomModal = ({ isOpen, onOpenChange, host, port, room, password, shar
           <div className="space-y-1.5">
             <p className="text-foreground-500 text-xs">房间深链（已安装 Biu 时直接唤起并填入房间）</p>
             <div className="flex items-center gap-2">
-              <code className="bg-default-100 dark:bg-default-50 rounded-small min-w-0 flex-1 truncate px-3 py-2 text-xs">
+              <code className="bg-default-100 dark:bg-default-50 rounded-small min-w-0 flex-1 truncate px-3 py-2 text-xs select-text">
                 {deepLink || "服务器未提供房间深链"}
               </code>
               <Button

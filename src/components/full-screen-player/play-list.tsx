@@ -5,6 +5,7 @@ import { RiCloseLine, RiDeleteBinLine, RiFocus3Line, RiSearchLine } from "@remix
 import { uniqBy } from "es-toolkit/array";
 import { twMerge } from "tailwind-merge";
 
+import { resolveFavoriteTarget } from "@/common/utils/fav-target";
 import { openBiliVideoLink } from "@/common/utils/url";
 import { type ScrollRefObject } from "@/components/scroll-container";
 import { VirtualList } from "@/components/virtual-list";
@@ -58,11 +59,19 @@ const FullScreenPlayList = ({
   const handleAction = useCallback(async (key: string, item: PlayData) => {
     switch (key) {
       case "favorite":
-        useModalStore.getState().onOpenFavSelectModal({
-          rid: item.id,
-          type: item.type === "mv" ? 2 : 12,
-          title: item.title,
-        });
+        try {
+          const target = await resolveFavoriteTarget(item);
+          useModalStore.getState().onOpenFavSelectModal({
+            ...target,
+            title: item.title,
+          });
+        } catch (error) {
+          addToast({
+            title: "无法收藏",
+            description: error instanceof Error ? error.message : String(error),
+            color: "danger",
+          });
+        }
         break;
       case "download-audio":
         await window.electron.addMediaDownloadTask({
@@ -70,7 +79,7 @@ const FullScreenPlayList = ({
           title: item.title,
           cover: item.cover,
           bvid: item.bvid,
-          sid: item.type === "audio" ? item.id : undefined,
+          sid: item.type === "audio" ? item.sid : undefined,
         });
         addToast({ title: "已添加下载任务", color: "success" });
         break;

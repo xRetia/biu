@@ -9,6 +9,7 @@ import { OverlayScrollbarsComponent } from "overlayscrollbars-react";
 import { twMerge } from "tailwind-merge";
 
 import { glassMenuClassName } from "@/common/constants/glass";
+import { sanitizeHighlightHtml } from "@/common/utils/str";
 import { getSearchSuggestMain } from "@/service/main-suggest";
 import { useSearchHistory } from "@/store/search-history";
 import { useSettings } from "@/store/settings";
@@ -198,7 +199,7 @@ const SearchInput: React.FC<SearchInputProps> = ({ onFocusChange }) => {
                     }}
                     className="rounded-medium"
                   >
-                    <span dangerouslySetInnerHTML={{ __html: item.name }} />
+                    <span dangerouslySetInnerHTML={{ __html: sanitizeHighlightHtml(item.name) }} />
                   </ListboxItem>
                 )}
               </Listbox>

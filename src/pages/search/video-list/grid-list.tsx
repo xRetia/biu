@@ -1,6 +1,6 @@
 import React, { useCallback } from "react";
 
-import { stripHtml } from "@/common/utils/str";
+import { sanitizeHighlightHtml, stripHtml } from "@/common/utils/str";
 import MusicCard from "@/components/music-card";
 import VirtualGridPageList from "@/components/virtual-grid-page-list";
 import { type SearchVideoItem } from "@/service/web-interface-search-type";
@@ -23,7 +23,7 @@ const GridList: React.FC<GridListProps> = ({ items, getScrollElement, onMenuActi
       return (
         <MusicCard
           key={item.aid}
-          title={<span dangerouslySetInnerHTML={{ __html: item.title }} />}
+          title={<span dangerouslySetInnerHTML={{ __html: sanitizeHighlightHtml(item.title) }} />}
           cover={item.pic}
           playCount={item.play}
           duration={item.duration}

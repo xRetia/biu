@@ -114,7 +114,23 @@ fn windows_open(_target: &str) -> Result<(), String> {
 }
 
 pub fn open_external(url: &str) -> Result<(), String> {
-    open_path(url).map_err(|error| format!("打开外部链接失败: {:?}", error))
+    let target = normalized_external_url(url).ok_or_else(|| String::from("不支持的外部链接"))?;
+    open_path(&target).map_err(|error| format!("打开外部链接失败: {:?}", error))
+}
+
+/// 仅放行 http/https 与 Windows 设置页 URI，避免把任意字符串交给 ShellExecuteW。
+fn normalized_external_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let parsed = tauri::Url::parse(trimmed).ok()?;
+    let allowed = match parsed.scheme() {
+        "http" | "https" => parsed.host_str().is_some(),
+        "ms-settings" => cfg!(target_os = "windows"),
+        _ => false,
+    };
+    allowed.then(|| parsed.as_str().to_string())
 }
 
 pub fn select_directory(title: Option<String>) -> Option<String> {
@@ -167,4 +183,35 @@ fn show_file_in_folder_windows(file_path: &str) -> bool {
 #[cfg(not(target_os = "windows"))]
 fn show_file_in_folder_windows(_file_path: &str) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalized_external_url;
+
+    #[test]
+    fn external_url_allows_http_and_https() {
+        assert!(normalized_external_url("https://www.bilibili.com/video/BV1xx411c7mD").is_some());
+        assert!(normalized_external_url("http://example.com/path?q=1").is_some());
+        assert!(normalized_external_url("  https://example.com  ").is_some());
+    }
+
+    #[test]
+    fn external_url_rejects_local_and_script_schemes() {
+        assert!(normalized_external_url("file:///C:/Windows/System32/cmd.exe").is_none());
+        assert!(normalized_external_url("C:\\Windows\\System32\\cmd.exe").is_none());
+        assert!(normalized_external_url("\\\\attacker\\share\\evil.exe").is_none());
+        assert!(normalized_external_url("javascript:alert(1)").is_none());
+        assert!(normalized_external_url("vbscript:msgbox(1)").is_none());
+        assert!(normalized_external_url("data:text/html,<script>alert(1)</script>").is_none());
+        assert!(normalized_external_url("https://example.com\n--flag").is_none());
+        assert!(normalized_external_url("").is_none());
+        assert!(normalized_external_url("   ").is_none());
+    }
+
+    #[test]
+    fn external_url_ms_settings_only_on_windows() {
+        let allowed = normalized_external_url("ms-settings:apps-volume").is_some();
+        assert_eq!(allowed, cfg!(target_os = "windows"));
+    }
 }

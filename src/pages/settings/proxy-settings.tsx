@@ -1,7 +1,7 @@
 import React from "react";
 import { Controller, type Control } from "react-hook-form";
 
-import { Form, Input, Select, SelectItem } from "@heroui/react";
+import { Input, Select, SelectItem } from "@heroui/react";
 
 interface ProxySettingsProps {
   control: Control<AppSettings>;
@@ -16,7 +16,7 @@ const PROXY_TYPE_OPTIONS: { key: ProxyType; label: string }[] = [
 
 const ProxySettings: React.FC<ProxySettingsProps> = ({ control }) => {
   return (
-    <Form className="space-y-6">
+    <div className="space-y-4">
       <Controller
         control={control}
         name="proxySettings"
@@ -107,7 +107,7 @@ const ProxySettings: React.FC<ProxySettingsProps> = ({ control }) => {
           );
         }}
       />
-    </Form>
+    </div>
   );
 };
 

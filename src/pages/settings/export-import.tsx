@@ -4,6 +4,7 @@ import { Button, addToast } from "@heroui/react";
 import { RiExportFill, RiImportFill } from "@remixicon/react";
 import { merge } from "es-toolkit/object";
 
+import { sanitizeImportedSettings } from "@/common/utils/settings-import";
 import { useSettings } from "@/store/settings";
 import { defaultAppSettings } from "@shared/settings/app-settings";
 import { StoreNameMap } from "@shared/store";
@@ -54,13 +55,10 @@ const ImportExport = () => {
     if (!file) return;
     try {
       const text = await file.text();
-      const data = JSON.parse(text) as Record<string, unknown>;
-
-      const patch: Record<string, unknown> = {};
-      for (const key of Object.keys(defaultAppSettings)) {
-        // 条款确认与首次登录引导状态只属于本机，不随配置导入覆盖
-        if (key === "termsAcceptedVersion" || key === "loginGuideCompleted") continue;
-        patch[key] = data[key];
+      const patch = sanitizeImportedSettings(JSON.parse(text) as unknown);
+      if (!Object.keys(patch).length) {
+        addToast({ title: "导入失败", description: "文件中没有可导入的配置项", color: "danger" });
+        return;
       }
 
       const merged = merge(getSettings(), patch);

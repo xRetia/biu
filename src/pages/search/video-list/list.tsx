@@ -1,5 +1,6 @@
 import React, { useCallback } from "react";
 
+import { sanitizeHighlightHtml } from "@/common/utils/str";
 import { formatSecondsToDate } from "@/common/utils/time";
 import { formatUrlProtocol } from "@/common/utils/url";
 import MusicListItem from "@/components/music-list-item";
@@ -50,7 +51,7 @@ const List: React.FC<ListProps> = ({ items, getScrollElement, onMenuAction, load
             <MusicListItem
               key={item.aid}
               index={index + 1}
-              title={<span dangerouslySetInnerHTML={{ __html: item.title }} />}
+              title={<span dangerouslySetInnerHTML={{ __html: sanitizeHighlightHtml(item.title) }} />}
               type="mv"
               bvid={item.bvid}
               cover={formatUrlProtocol(item.pic)}

@@ -39,8 +39,7 @@
       "matchManagers": ["github-actions"],
       "groupName": "GitHub Actions",
       "labels": ["deps:actions"],
-      "automerge": false,
-      "enabled": false
+      "automerge": false
     },
     {
       "matchPackagePatterns": ["^@rsbuild/"],

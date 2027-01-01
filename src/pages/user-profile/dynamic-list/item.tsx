@@ -152,7 +152,7 @@ const DynamicItem = ({ item }: DynamicItemProps) => {
         </div>
       </CardHeader>
 
-      <CardBody className="group text-small text-default-700 px-0 py-1 whitespace-pre-wrap">
+      <CardBody className="group text-small text-default-700 px-0 py-1 whitespace-pre-wrap select-text">
         {Boolean(textContent) && <p className="mb-2 leading-relaxed">{textContent}</p>}
         {Boolean(archive) && (
           <div

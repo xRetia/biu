@@ -330,11 +330,27 @@ fn value_to_string(value: &Value) -> Option<String> {
     None
 }
 
-fn sanitize_filename(input: &str) -> String {
+const WINDOWS_RESERVED_NAMES: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+fn is_bidi_or_format_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+    )
+}
+
+pub(crate) fn sanitize_filename(input: &str) -> String {
     let mut output = String::with_capacity(input.len());
     for ch in input.chars() {
+        if is_bidi_or_format_control(ch) {
+            continue;
+        }
         let illegal = matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-            || (ch as u32) < 0x20;
+            || (ch as u32) < 0x20
+            || ch == '\u{7f}';
         if illegal {
             output.push('_');
         } else {
@@ -346,7 +362,21 @@ fn sanitize_filename(input: &str) -> String {
     if trimmed.is_empty() {
         return String::from("biu-download");
     }
-    trimmed.chars().take(180).collect()
+    let mut name = trimmed.chars().take(180).collect::<String>();
+    name = name.trim().trim_end_matches('.').trim().to_string();
+    if name.is_empty() {
+        return String::from("biu-download");
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    if WINDOWS_RESERVED_NAMES.contains(&stem.as_str()) {
+        name.insert(0, '_');
+    }
+    name
 }
 
 fn available_path(path: &Path) -> PathBuf {
@@ -683,7 +713,10 @@ fn configured_ffmpeg(app: &AppHandle) -> Option<PathBuf> {
             .map(str::trim)
             .filter(|item| !item.is_empty())
         {
-            candidates.push(PathBuf::from(configured));
+            let candidate = PathBuf::from(configured);
+            if is_ffmpeg_binary(&candidate) {
+                candidates.push(candidate);
+            }
         }
     }
     if let Ok(path) = std::env::var("BIU_FFMPEG") {
@@ -692,6 +725,16 @@ fn configured_ffmpeg(app: &AppHandle) -> Option<PathBuf> {
         }
     }
     candidates.into_iter().find(|candidate| candidate.is_file())
+}
+
+/// 用户自定义的 ffmpeg 路径只接受名为 ffmpeg / ffmpeg.exe 的可执行文件，避免任意程序被当作 ffmpeg 启动。
+#[cfg(not(biu_ffmpeg_remux))]
+fn is_ffmpeg_binary(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    path.is_file() && (lower == "ffmpeg" || lower == "ffmpeg.exe")
 }
 
 #[cfg(not(biu_ffmpeg_remux))]
@@ -1867,5 +1910,19 @@ mod tests {
         assert!(stream_is_complete(audio_size as u64, audio_size));
         assert!(!stream_is_complete(500_000, audio_size));
         assert!(stream_is_complete(video_size as u64, video_size));
+    }
+
+    #[test]
+    fn sanitize_filename_strips_reserved_names_and_bidi_controls() {
+        assert_eq!(sanitize_filename("CON"), "_CON");
+        assert_eq!(sanitize_filename("con.mp3"), "_con.mp3");
+        assert_eq!(sanitize_filename("COM1.flac"), "_COM1.flac");
+        assert_eq!(sanitize_filename("LPT9"), "_LPT9");
+        assert_eq!(sanitize_filename("normal title"), "normal title");
+        assert_eq!(sanitize_filename("a\u{202E}gnp.exe"), "agnp.exe");
+        assert_eq!(sanitize_filename("a\u{200F}b\u{2066}c"), "abc");
+        assert_eq!(sanitize_filename("../../etc/passwd"), ".._.._etc_passwd");
+        assert_eq!(sanitize_filename("..."), "biu-download");
+        assert_eq!(sanitize_filename("bad\x00name"), "bad_name");
     }
 }

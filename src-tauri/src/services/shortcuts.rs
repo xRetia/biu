@@ -18,6 +18,10 @@ const DEFAULT_GLOBAL_SHORTCUTS: [(&str, &str, &str); 6] = [
 ];
 
 pub fn register(app: &AppHandle, id: &str, accelerator: &str) -> bool {
+    if !is_valid_accelerator(accelerator) {
+        crate::backend_log!("WARN", "[shortcut] register {} rejected invalid accelerator", id);
+        return false;
+    }
     unregister(app, id);
     let _ = app.global_shortcut().unregister(accelerator);
 
@@ -63,6 +67,77 @@ pub fn unregister(app: &AppHandle, id: &str) {
     if let Some(accelerator) = matched {
         let _ = app.global_shortcut().unregister(accelerator.as_str());
     }
+}
+
+fn is_valid_accelerator(accelerator: &str) -> bool {
+    const MODIFIERS: [&str; 11] = [
+        "commandorcontrol",
+        "cmdorctrl",
+        "command",
+        "cmd",
+        "control",
+        "ctrl",
+        "alt",
+        "option",
+        "shift",
+        "super",
+        "meta",
+    ];
+    const NAMED_KEYS: [&str; 20] = [
+        "space",
+        "tab",
+        "enter",
+        "return",
+        "escape",
+        "backspace",
+        "delete",
+        "insert",
+        "home",
+        "end",
+        "pageup",
+        "pagedown",
+        "up",
+        "down",
+        "left",
+        "right",
+        "plus",
+        "minus",
+        "comma",
+        "period",
+    ];
+    if accelerator.is_empty()
+        || accelerator.len() > 64
+        || accelerator.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let trimmed = accelerator.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut modifiers = 0usize;
+    let mut key: Option<&str> = None;
+    for part in trimmed.split('+').map(str::trim) {
+        if part.is_empty() {
+            return false;
+        }
+        let lower = part.to_ascii_lowercase();
+        if MODIFIERS.contains(&lower.as_str()) {
+            modifiers += 1;
+            continue;
+        }
+        if key.is_some() {
+            return false;
+        }
+        let valid_key = (part.chars().count() == 1 && part.chars().all(|ch| ch.is_ascii_graphic()))
+            || (part.len() <= 12 && part.chars().all(|ch| ch.is_ascii_alphanumeric()))
+            || NAMED_KEYS.contains(&lower.as_str());
+        if !valid_key {
+            return false;
+        }
+        key = Some(part);
+    }
+    modifiers >= 1 && key.is_some()
 }
 
 fn release_all(app: &AppHandle) {
@@ -152,4 +227,25 @@ pub fn register_all(app: &AppHandle) {
     }
 
     let _ = storage::set(app, "shortcut-settings", &settings);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_accelerator;
+
+    #[test]
+    fn accelerator_validation() {
+        assert!(is_valid_accelerator("CommandOrControl+Alt+P"));
+        assert!(is_valid_accelerator("CommandOrControl+Alt+Left"));
+        assert!(is_valid_accelerator("CommandOrControl+Shift+;"));
+        assert!(is_valid_accelerator("Alt+F5"));
+        assert!(!is_valid_accelerator(""));
+        assert!(!is_valid_accelerator("P"));
+        assert!(!is_valid_accelerator("CommandOrControl"));
+        assert!(!is_valid_accelerator("CommandOrControl+Alt+P+Q"));
+        assert!(!is_valid_accelerator("CommandOrControl++P"));
+        assert!(!is_valid_accelerator("CommandOrControl+Alt+恶意"));
+        assert!(!is_valid_accelerator("CommandOrControl+Alt+P\n"));
+        assert!(!is_valid_accelerator(&format!("Alt+{}", "A".repeat(80))));
+    }
 }

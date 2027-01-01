@@ -25,6 +25,7 @@ rodio = "0.23.0"
 symphonia = { version = "0.5.5", default-features = false, features = ["flac", "mp3", "aac", "isomp4", "ogg", "vorbis", "wav", "pcm", "aiff"] }
 rfd = "0.18"
 tauri-plugin-global-shortcut = "2.4.1"
+tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
@@ -57,6 +58,7 @@ windows = { version = "0.62", features = [
     "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Diagnostics_ToolHelp",

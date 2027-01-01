@@ -16,6 +16,7 @@ import {
   updateLyricsCacheByKey,
 } from "@/common/utils/lyrics-cache";
 import { postLyricsOffset } from "@/common/utils/mini-player";
+import { escapeHtml, sanitizeRubyHtml } from "@/common/utils/str";
 import { useExternalPlaylistImportStore } from "@/store/external-playlist-import";
 import { audio, usePlayList } from "@/store/play-list";
 import { usePlayProgress } from "@/store/play-progress";
@@ -743,11 +744,11 @@ const Lyrics = ({
       window.electron
         .addFurigana(text)
         .then(html => {
-          furiganaMapRef.current[text] = html;
+          furiganaMapRef.current[text] = sanitizeRubyHtml(html);
           setFuriganaMap({ ...furiganaMapRef.current });
         })
         .catch(() => {
-          furiganaMapRef.current[text] = text;
+          furiganaMapRef.current[text] = escapeHtml(text);
           setFuriganaMap({ ...furiganaMapRef.current });
         });
     });
