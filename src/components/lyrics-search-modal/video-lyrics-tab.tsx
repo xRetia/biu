@@ -20,6 +20,7 @@ import {
   openVideo,
   previewRegion,
   releaseVideo,
+  remoteNote,
   type Contrast,
   type SubtitleRegion,
   type VideoSource,
@@ -62,6 +63,9 @@ export default function VideoLyricsTab({
   const [contrast, setContrast] = useState<Contrast>("light");
   const [enhanced, setEnhanced] = useState(false);
   const [simplify, setSimplify] = useState(false);
+  const [vertical, setVertical] = useState(false);
+  /** 已开启看图模型时，显示它的名称。 */
+  const [viewer, setViewer] = useState("");
   const [pack, setPack] = useState<Awaited<ReturnType<VideoLyricAPI["model"]>>>();
   const [region, setRegion] = useState<SubtitleRegion>(defaultRegion);
   const [notice, setNotice] = useState("");
@@ -85,7 +89,12 @@ export default function VideoLyricsTab({
   const last = held ?? applied;
   const canReview = !!last && last.key === targetKey;
   const busy = !!progress || automatic;
-  const recognition = { enhanced, simplify: enhanced && simplify };
+  const recognition = {
+    enhanced,
+    simplify: enhanced && simplify,
+    vertical: enhanced && vertical,
+    remote: enhanced,
+  };
   const canAnalyze = !enhanced || !!pack?.installed;
   const getTime = () => Math.round((video.current?.currentTime ?? 0) * 1000);
   const seek = (ms: number) => {
@@ -111,6 +120,14 @@ export default function VideoLyricsTab({
         .catch(() => {
           /* 系统识别继续可用 */
         });
+    void bridge
+      ?.api?.()
+      .then(({ enabled, provider, providers }) => {
+        if (!closed && enabled) setViewer(providers.find(p => p.id === provider)?.name ?? "看图模型");
+      })
+      .catch(() => {
+        /* 只影响说明文字 */
+      });
     return () => {
       closed = true;
     };
@@ -177,6 +194,7 @@ export default function VideoLyricsTab({
       if (last.selectedRegion) {
         setRegion(last.selectedRegion.region);
         setContrast(last.selectedRegion.contrast);
+        setVertical(!!last.selectedRegion.vertical);
       }
       setNotice("当前显示上次提取结果。校对后点「采用歌词」保存修改。");
     });
@@ -189,6 +207,7 @@ export default function VideoLyricsTab({
     setSource(next);
     setVerses([]);
     setRegion(defaultRegion);
+    setVertical(false);
     setNotice("");
     setError("");
     setDuration(0);
@@ -232,7 +251,7 @@ export default function VideoLyricsTab({
         const info = await bridge.model();
         if (signal.aborted) return;
         setPack(info);
-        setNotice("中文增强包已就绪。视频识别在本机完成。");
+        setNotice("中文增强包已就绪。" + (viewer ? "提取时会由" + viewer + "照图读取字幕。" : "视频识别在本机完成。"));
       },
       offline,
     );
@@ -269,11 +288,13 @@ export default function VideoLyricsTab({
       setVerses(result.verses);
       recognized.current = { verses: result.verses };
       setNotice(
-        result.verdict !== "reliable"
-          ? "不少字没有把握，请对照画面逐句核对后再采用。"
-          : result.hasVoice
-            ? "已检测到声音，未匹配的行仍按画面时间，请复听标记行。"
-            : "未检测到可靠人声，使用了字幕出现时间，请逐句核对。",
+        result.remote?.error
+          ? remoteNote(result.remote) + "。请逐句核对。"
+          : result.verdict !== "reliable"
+            ? "不少字没有把握，请对照画面逐句核对后再采用。"
+            : result.hasVoice
+              ? "已检测到声音，未匹配的行仍按画面时间，请复听标记行。"
+              : "未检测到可靠人声，使用了字幕出现时间，请逐句核对。",
       );
       seek(result.verses[0].time);
     });
@@ -561,21 +582,37 @@ export default function VideoLyricsTab({
                       </div>
                     </>
                   ) : enhanced ? (
-                    <label className="text-default-600 flex items-center gap-2 text-xs">
-                      <input
-                        type="checkbox"
-                        disabled={busy}
-                        checked={simplify}
-                        onChange={e => {
-                          setSimplify(e.target.checked);
-                          setNotice("");
-                        }}
-                      />
-                      输出简体中文
-                    </label>
+                    <>
+                      <div className="text-default-600 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                        {(
+                          [
+                            ["输出简体中文", simplify, setSimplify],
+                            ["字幕是竖排", vertical, setVertical],
+                          ] as const
+                        ).map(([label, checked, change]) => (
+                          <label key={label} className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              disabled={busy}
+                              checked={checked}
+                              onChange={e => {
+                                change(e.target.checked);
+                                setNotice("");
+                              }}
+                            />
+                            {label}
+                          </label>
+                        ))}
+                      </div>
+                      {viewer && (
+                        <p className="text-default-500 text-xs">
+                          已开启看图模型。开始提取后，裁好的字幕小图会发给{viewer}，费用由服务商收取。试读只用本机识别。
+                        </p>
+                      )}
+                    </>
                   ) : (
                     <p className="text-default-500 text-xs">
-                      使用 Windows 自带识别。遇到艺术字或错字较多时可试用中文增强。
+                      使用 Windows 自带识别{viewer && "，不会用到看图模型"}。遇到艺术字或错字较多时可试用中文增强。
                     </p>
                   )}
                 </div>

@@ -46,6 +46,87 @@ pub(super) fn probe_image(
     )
 }
 
+/// 一块画面里各处的底色，每隔 step 个像素记一个。
+struct Ground {
+    step: usize,
+    cols: usize,
+    luma: Vec<u8>,
+}
+
+impl Ground {
+    // 在四周几个字宽的范围内取中间值。笔画只占一小部分，不影响结果。
+    fn new(crop: &Crop, video_width: u32) -> Self {
+        const REACH: usize = 4;
+        let step = (video_width as usize / 144).max(4);
+        let centre = |i: usize, size: usize| (i * step + step / 2).min(size - 1);
+        let (cols, rows) = (crop.width.div_ceil(step), crop.height.div_ceil(step));
+        let mut dots = Vec::with_capacity(cols * rows);
+        for y in 0..rows {
+            let row = crop.row(centre(y, crop.height));
+            dots.extend((0..cols).map(|x| row[centre(x, crop.width)]));
+        }
+        let mut luma = Vec::with_capacity(cols * rows);
+        let mut near = Vec::with_capacity((REACH * 2 + 1).pow(2));
+        for y in 0..rows {
+            for x in 0..cols {
+                near.clear();
+                for row in y.saturating_sub(REACH)..(y + REACH + 1).min(rows) {
+                    let (from, to) = (x.saturating_sub(REACH), (x + REACH + 1).min(cols));
+                    near.extend_from_slice(&dots[row * cols + from..row * cols + to]);
+                }
+                let middle = near.len() / 2;
+                luma.push(*near.select_nth_unstable(middle).1);
+            }
+        }
+        Self { step, cols, luma }
+    }
+
+    // 像素落在哪两个取样点之间，以及离后一个有多近，按 256 计。
+    fn between(&self, at: usize, count: usize) -> (usize, usize, i32) {
+        let at = at.saturating_sub(self.step / 2);
+        let first = (at / self.step).min(count - 1);
+        let near = if first + 1 < count {
+            (at % self.step * 256 / self.step) as i32
+        } else {
+            0
+        };
+        (first, (first + 1).min(count - 1), near)
+    }
+}
+
+/// 把选区沿对角线翻转，原来的上变成左。竖排的一列字因此变成一行，返回新的宽高。
+/// 竖排常是画面边上的灰色细字，和底色相差不多，各个镜头的底色又不同。同时减去附近的底色，
+/// 输出以中灰为底，字总是明显更深或更浅。
+pub(super) fn transpose(
+    region: Region,
+    width: u32,
+    height: u32,
+    stride: usize,
+    y: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(u32, u32), String> {
+    let crop = Crop::new(region, width, height, stride, y)?;
+    let (w, h) = (crop.width, crop.height);
+    if out.len() != w * h {
+        out.clear();
+        out.try_reserve_exact(w * h).map_err(|_| NO_MEMORY)?;
+        out.resize(w * h, 0);
+    }
+    let ground = Ground::new(&crop, width);
+    let rows = ground.luma.len() / ground.cols;
+    let across: Vec<_> = (0..w).map(|x| ground.between(x, ground.cols)).collect();
+    for line in 0..h {
+        let (above, below, down) = ground.between(line, rows);
+        let [above, below] = [above, below].map(|y| &ground.luma[y * ground.cols..]);
+        for ((x, &p), &(a, b, right)) in crop.row(line).iter().enumerate().zip(&across) {
+            let mix = |row: &[u8]| row[a] as i32 * (256 - right) + row[b] as i32 * right;
+            let paper = (mix(above) * (256 - down) + mix(below) * down) >> 16;
+            out[x * h + line] = (128 + (p as i32 - paper) * 2).clamp(0, 255) as u8;
+        }
+    }
+    Ok((h as u32, w as u32))
+}
+
 /// 画面大片和字一样亮时，字与背景只隔着一圈略暗的描边，常规阈值会把两者连成一片。
 /// 返回只留下最亮笔画的几个阈值，由宽到严；画面不够亮时返回 None。
 pub(super) fn faint_cutoffs(pixels: &[u8], regular: u8) -> Option<[u8; 3]> {
@@ -348,7 +429,9 @@ impl<'a> Crop<'a> {
         } else {
             target.max(1024.0 / self.width as f64).min(1.0)
         }
-        .min(1000.0 / self.height as f64);
+        .min(1000.0 / self.height as f64)
+        // 竖排的选区转置后可能比画面还宽。
+        .min(1536.0 / self.width as f64);
         let width = (self.width as f64 * scale).round() as usize;
         let height = (self.height as f64 * scale).round() as usize;
         let mut image = self.resize(width, height)?;
@@ -414,6 +497,29 @@ mod tests {
         width: 100.0,
         height: 100.0,
     };
+
+    #[test]
+    fn turning_a_picture_sets_grey_writing_apart_from_any_paper() {
+        // 左半是浅色的纸，右半是暗处，两边都有一列只比底色深 30 的细字，中间是渐变。
+        let (w, h) = (640usize, 360usize);
+        let paper = |x: usize| 220 - (x.clamp(160, 480) - 160) * 150 / 320;
+        let ink = |x: usize, y: usize| (x % 320).abs_diff(80) < 2 && y % 12 < 9;
+        let picture: Vec<u8> = (0..w * h)
+            .map(|i| (i % w, i / w))
+            .map(|(x, y)| (paper(x) - 30 * ink(x, y) as usize) as u8)
+            .collect();
+        let mut out = Vec::new();
+        let size = transpose(FULL, w as u32, h as u32, w, &picture, &mut out).unwrap();
+        assert_eq!(size, (h as u32, w as u32));
+        for (x, y) in (0..w * h).map(|i| (i % w, i / w)) {
+            let seen = out[x * h + y];
+            if ink(x, y) {
+                assert!(seen < 90, "{x},{y} {seen}");
+            } else {
+                assert!((110..=146).contains(&seen), "{x},{y} {seen}");
+            }
+        }
+    }
 
     #[test]
     fn rejects_invalid_rectangles_and_planes() {
@@ -496,6 +602,26 @@ mod tests {
             assert!(sample(120, 120).is_some());
             assert!(sample(75, 235).is_some());
         }
+    }
+
+    #[test]
+    fn a_turned_crop_is_scaled_by_the_whole_picture_not_by_its_own_size() {
+        let size = |w: u32, h: u32, full: u32| {
+            let pixels = vec![16; (w * h) as usize];
+            let all = Region {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 100.0,
+            };
+            let crop = Crop::new(all, w, h, w as usize, &pixels).unwrap();
+            let image = crop.render(full, Contrast::Light, 165, false).unwrap();
+            image.dimensions()
+        };
+        // 1080p 里只框住一列八个字，不能放大到认不出字形的尺寸。
+        assert_eq!(size(540, 115, 1920), (540, 115));
+        // 竖屏视频的一列可能比画面的宽度还长。
+        assert_eq!(size(1843, 120, 1080).0, 1536);
     }
 
     #[test]

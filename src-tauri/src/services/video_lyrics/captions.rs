@@ -10,7 +10,7 @@ use image::GrayImage;
 use super::{
     auto_region::Place,
     frames::{self, Contrast, Crop, Grid, Region},
-    lines::{self, Band, Line},
+    lines::{self, Band, Layout, Line},
 };
 
 /// 合成画面的间隔。相邻帧几乎相同，间隔更短只增加开销。
@@ -45,6 +45,8 @@ pub(super) struct Row {
     /// 行中心、行高占选区高度的比例，用于剔除位置不符的画面文字。
     pub mid: f32,
     pub height: f32,
+    /// 竖排逐字摆正时量出的每个字前面空没空一格。横排为空。
+    pub spaced: Vec<bool>,
 }
 
 pub(super) struct Caption {
@@ -431,7 +433,13 @@ impl Held {
     }
 
     /// after 是字幕消失之后的画面。前后两句有相同的字时没有意义，由调用方传 None。
-    fn finish(mut self, end: u64, region_height: usize, after: Option<&[u8]>) -> Caption {
+    fn finish(
+        mut self,
+        end: u64,
+        region_height: usize,
+        layout: Layout,
+        after: Option<&[u8]>,
+    ) -> Caption {
         self.restore_swept();
         let cores: Vec<_> = (0..self.lines.len()).map(|i| self.core(i)).collect();
         // 每一行的边界都要有把握，否则会把没算进来的那一行当成伸出边界的图案。
@@ -467,7 +475,7 @@ impl Held {
                 }
             })
             .collect();
-        let mut found = lines::locate(&binary, &known).2;
+        let mut found = lines::locate(&binary, &known, layout).2;
         let mut rows = Vec::new();
         for (i, line) in self.lines.iter().enumerate() {
             let map = |v: usize, origin: usize| {
@@ -523,6 +531,7 @@ impl Held {
                 ink,
                 mid: ((part(t) + part(b)) / 2.0) as f32,
                 height: (part(b) - part(t)) as f32,
+                spaced: Vec::new(),
             });
         }
         Caption {
@@ -810,7 +819,10 @@ pub(super) struct Tracker {
     region: Region,
     contrast: Contrast,
     rows: Vec<Place>,
+    /// 横排字幕左右居中；竖排字幕转置后从固定位置写起。
+    layout: Layout,
     size: (u32, u32),
+    full: u32,
     grid: Option<Grid>,
     history: VecDeque<(u64, Vec<u8>)>,
     spare: Vec<u8>,
@@ -826,12 +838,19 @@ pub(super) struct Tracker {
 
 impl Tracker {
     /// rows 是事先探测到的歌词行，可以为空。
-    pub(super) fn new(region: Region, contrast: Contrast, rows: Vec<Place>) -> Self {
+    pub(super) fn new(
+        region: Region,
+        contrast: Contrast,
+        rows: Vec<Place>,
+        layout: Layout,
+    ) -> Self {
         Self {
             region,
             contrast,
             rows,
+            layout,
             size: (0, 0),
+            full: 0,
             grid: None,
             history: VecDeque::with_capacity(HISTORY + 1),
             spare: Vec::new(),
@@ -844,15 +863,17 @@ impl Tracker {
         }
     }
 
+    /// full 是整幅画面的宽度，用来决定要不要放大。竖排时传进来的只是转置后的选区。
     pub(super) fn frame(
         &mut self,
         time: u64,
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
         stride: usize,
         y: &[u8],
+        full: u32,
     ) -> Result<Option<Caption>, String> {
         let crop = Crop::new(self.region, width, height, stride, y)?;
+        self.full = full;
         let mut closed = None;
         if self.size != (width, height) {
             closed = self.close(time, None);
@@ -908,12 +929,12 @@ impl Tracker {
     }
 
     fn find(&mut self, crop: &Crop, force: bool) -> Result<Option<Found>, String> {
-        let levels = crop.signature(self.contrast, self.size.0 < 1280, true, &mut self.outline)?;
+        let levels = crop.signature(self.contrast, self.full < 1280, true, &mut self.outline)?;
         // 和上次没找到字幕的画面相同，不必再分行。
         if !force && frames::same_edges(&self.seen, &self.outline) {
             return Ok(None);
         }
-        let mut image = crop.render(self.size.0, self.contrast, levels.cutoff, levels.expand)?;
+        let mut image = crop.render(self.full, self.contrast, levels.cutoff, levels.expand)?;
         let expected: Vec<Band> = self
             .rows
             .iter()
@@ -925,7 +946,7 @@ impl Tracker {
                 }
             })
             .collect();
-        let (mut score, bright, mut lines) = lines::locate(&image, &expected);
+        let (mut score, bright, mut lines) = lines::locate(&image, &expected, self.layout);
         let mut faint = false;
         let placed = |lines: &[Line]| {
             expected.is_empty()
@@ -935,8 +956,8 @@ impl Tracker {
         };
         // 描边在哪个亮度断开因字而异，取成行最完整的一次。
         for cutoff in levels.faint.into_iter().flatten() {
-            let strict = crop.render(self.size.0, self.contrast, cutoff, false)?;
-            let (better, _, found) = lines::locate(&strict, &expected);
+            let strict = crop.render(self.full, self.contrast, cutoff, false)?;
+            let (better, _, found) = lines::locate(&strict, &expected, self.layout);
             if !found.is_empty() && placed(&found) && (better > score || !placed(&lines)) {
                 (image, score, lines, faint) = (strict, better, found, true);
             }
@@ -1152,7 +1173,7 @@ impl Tracker {
         }
         self.ghost = None;
         self.floor = end;
-        Some(held.finish(end, grid.dy * grid.rows, after))
+        Some(held.finish(end, grid.dy * grid.rows, self.layout, after))
     }
 }
 
@@ -1256,7 +1277,7 @@ mod tests {
             width: 100.0,
             height: 30.0,
         };
-        let mut tracker = Tracker::new(region, Contrast::Light, Vec::new());
+        let mut tracker = Tracker::new(region, Contrast::Light, Vec::new(), Layout::Centred);
         let blank = vec![110; W * H];
         let mut captions = Vec::new();
         for time in (0..6000).step_by(40) {
@@ -1269,7 +1290,11 @@ mod tests {
                 }
                 _ => blank.clone(),
             };
-            captions.extend(tracker.frame(time, W as u32, H as u32, W, &image).unwrap());
+            captions.extend(
+                tracker
+                    .frame(time, (W as u32, H as u32), W, &image, W as u32)
+                    .unwrap(),
+            );
         }
         captions.extend(tracker.finish(6000));
         captions

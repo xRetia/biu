@@ -340,7 +340,7 @@ test("只点一次就完成匹配、增强包准备、自动选框、校时、�
   expect(match).toHaveBeenCalledWith({ kind: "online", bvid: song.bvid, cid: "1" });
   expect(install).toHaveBeenCalledWith("video", expect.any(Number), false, expect.any(Function), true);
   expect(extract).toHaveBeenCalledWith(
-    expect.objectContaining({ sourceId: "video", autoRegion: true, enhanced: true, simplify: false }),
+    expect.objectContaining({ sourceId: "video", autoRegion: true, enhanced: true, simplify: false, remote: true }),
     expect.any(Function),
   );
   expect(picker).not.toHaveBeenCalled();
@@ -809,6 +809,126 @@ test("边识别边显示的歌词不写缓存，取消后立即撤下", async ()
   expect(setStore).not.toHaveBeenCalled();
 });
 
+test("看图模型调用失败时照常采用本机结果，并说明原因", async () => {
+  extract.mockResolvedValueOnce({
+    ...longSong(() => 0.95),
+    remote: { name: "DeepSeek", read: 0, total: 40, error: "账户余额不足" },
+  });
+  await extractCurrentLyrics(longItem);
+  expect(parseLrcToLines(saved[key].lyrics)).toHaveLength(40);
+  expect(toast).toHaveBeenLastCalledWith(
+    expect.objectContaining({ description: "DeepSeek调用失败（账户余额不足），其余字幕由本机识别" }),
+  );
+});
+
+test("没有替换原歌词时，也说明看图模型为什么没用上", async () => {
+  const remote = { name: "DeepSeek", read: 0, total: 40, error: "API Key 无效或没有权限" };
+  // 增强识别没有结果，退回系统识别后仍要带上原因。
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), frames: [], remote });
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), exact: undefined });
+  await extractCurrentLyrics(longItem);
+  const reason = { description: expect.stringContaining("API Key 无效或没有权限") };
+  expect(extract).toHaveBeenCalledTimes(2);
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining(reason));
+  // 字都没有把握时不采用，同样带上原因。
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.1), remote });
+  await extractCurrentLyrics(longItem);
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining(reason));
+});
+
+test.each([
+  ["账户余额不足", "DeepSeek：账户余额不足"],
+  [undefined, "这次改用了系统识别，没有使用看图模型"],
+])("系统识别也没有找到字幕时，仍说明看图模型为什么没用上（%s）", async (error, reason) => {
+  const remote = { name: "DeepSeek", read: 0, total: error ? 9 : 0, error };
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), frames: [], remote });
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), frames: [] });
+  vi.stubGlobal("electron", {
+    ...window.electron,
+    videoLyrics: { ...window.electron.videoLyrics, api: async () => ({ enabled: true }) },
+  });
+  await extractCurrentLyrics(longItem);
+  expect(toast).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      title: "未替换原歌词",
+      description: "未识别到文字，请调整字幕框或文字颜色后重试。" + reason,
+    }),
+  );
+});
+
+test("增强包装不上又没能可靠识别时，说明没有使用看图模型", async () => {
+  install.mockRejectedValueOnce(new Error("离线"));
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.1) });
+  vi.stubGlobal("electron", {
+    ...window.electron,
+    videoLyrics: { ...window.electron.videoLyrics, api: async () => ({ enabled: true }) },
+  });
+  await extractCurrentLyrics(longItem);
+  expect(toast).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      title: "未替换原歌词",
+      description: expect.stringContaining("中文增强包没有装好，没有使用看图模型"),
+    }),
+  );
+});
+
+test("每句都读到了、只是没能再次核对时，不说没有读完", async () => {
+  const error = "个别有分歧的字没能再次核对，等待回复超时";
+  // 有一张看不清，没有采用。
+  const remote = { name: "DeepSeek", read: 39, total: 40, finished: true, error };
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), remote });
+  await extractCurrentLyrics(longItem);
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ description: "DeepSeek：" + error }));
+});
+
+test("看图模型只读到空白、改用系统识别时，不说其余字幕由本机识别", async () => {
+  saved[key] = { ...saved[key], lyrics: "" };
+  const remote = { name: "DeepSeek", read: 10, total: 25, error: "网络连接失败" };
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), frames: [], remote });
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), exact: undefined });
+  await extractCurrentLyrics(longItem);
+  const description = "DeepSeek没有读出可用的字幕（网络连接失败），这次改用了系统识别，有些字可能不准";
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ description }));
+});
+
+test("看图模型的答复一句也没用上时，不说字幕由它读取", async () => {
+  const remote = { name: "DeepSeek", read: 0, total: 40, finished: true, tokens: [12000, 100] as [number, number] };
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), remote });
+  await extractCurrentLyrics(longItem);
+  const description = "DeepSeek没有读出可用的字，歌词仍由本机识别";
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ description }));
+});
+
+test.each([
+  [false, "中文增强包没有装好，没有使用看图模型"],
+  [true, "这次改用了系统识别，没有使用看图模型"],
+])("一张图也没有发送时说明没有使用看图模型（增强包可用 %s）", async (installed, reason) => {
+  if (!installed) install.mockRejectedValueOnce(new Error("离线"));
+  // 增强识别没有找到字幕，看图模型也就没有图可看。
+  else {
+    const remote = { name: "DeepSeek", read: 0, total: 0 };
+    extract.mockResolvedValueOnce({ ...longSong(() => 0.95), frames: [], remote });
+  }
+  vi.stubGlobal("electron", {
+    ...window.electron,
+    videoLyrics: { ...window.electron.videoLyrics, api: async () => ({ enabled: true }) },
+  });
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), exact: undefined });
+  await extractCurrentLyrics(longItem);
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ description: expect.stringContaining(reason) }));
+});
+
+test("看图模型读完后告诉用户用了多少 token", async () => {
+  extract.mockResolvedValueOnce({
+    ...longSong(() => 0.95),
+    remote: { name: "DeepSeek", read: 40, total: 40, tokens: [12000, 900] },
+  });
+  await extractCurrentLyrics(longItem);
+  expect(toast).toHaveBeenLastCalledWith(
+    expect.objectContaining({ description: "字幕由DeepSeek照图读取，用了 12900 token" }),
+  );
+});
+
 test.each([true, false])("已有歌词只是整体偏早时抽样即可，对不上才读完整个视频（吻合 %s）", async matching => {
   const full = longSong(() => 0.95);
   const stamp = (ms: number) => "[0" + Math.floor(ms / 60000) + ":" + ((ms % 60000) / 1000).toFixed(3).padStart(6, "0");
@@ -822,6 +942,7 @@ test.each([true, false])("已有歌词只是整体偏早时抽样即可，对不
   await extractCurrentLyrics(longItem);
   expect(extract).toHaveBeenCalledTimes(matching ? 1 : 2);
   expect(extract.mock.calls[0][0].spans).toHaveLength(3);
+  expect(extract.mock.calls[0][0].remote).toBeUndefined();
   const result = parseLrcToLines(saved[key].lyrics);
   expect(result).toHaveLength(40);
   expect(result[20]).toMatchObject({ time: 101000, text: matching ? "第20站到了。" : "第20站到了" });

@@ -25,8 +25,12 @@ import {
   fetchPicture,
   installModel,
   matchVideo,
+  NoCaptions,
   releaseVideo,
+  remoteNote,
+  remoteProblem,
   type Preview,
+  type RemoteReport,
 } from "./media";
 import { readUploadedCaptions } from "./uploaded";
 
@@ -122,8 +126,10 @@ async function recognize(
         method: "caption" as const,
         expected: duration,
         enhanced: false,
+        installed: false,
         hasVoice: false,
         selectedRegion: undefined,
+        remote: undefined,
         verdict: "reliable" as Verdict,
         aligned: undefined,
       };
@@ -172,6 +178,7 @@ async function recognize(
           verdict: "reliable" as Verdict,
           aligned,
           enhanced,
+          installed: true,
           expected,
           method,
         };
@@ -187,32 +194,74 @@ async function recognize(
         signal,
         (label, fraction) => progress(label, base + fraction * (0.98 - base)),
         expected,
-        { enhanced: usePack, simplify: false, autoRegion: true },
+        { enhanced: usePack, simplify: false, autoRegion: true, remote: usePack },
         preview,
       );
     };
+    const readBySystem = async (installed: boolean, remote?: RemoteReport) => {
+      try {
+        const result = await read(false);
+        return { ...result, remote, aligned: undefined, enhanced: false, installed, expected, method };
+      } catch (reason) {
+        signal.throwIfAborted();
+        // 系统识别也没有结果时，同样要说明看图模型为什么没有用上。
+        const missed = await missedRemote({ method, enhanced: false, installed, remote });
+        if (!missed && !remote?.error) throw reason;
+        throw new NoCaptions(detail(reason).replace(/。$/, "") + (missed && "。" + missed), remote);
+      }
+    };
+    if (!enhanced) return await readBySystem(false);
     try {
-      return { ...(await read(enhanced)), aligned: undefined, enhanced, expected, method };
+      return { ...(await read(true)), aligned: undefined, enhanced, installed: true, expected, method };
     } catch (error) {
       signal.throwIfAborted();
-      if (!enhanced || !/WinML|字幕模型|增强包|未识别到文字|没有连续出现的字幕/.test(detail(error))) throw error;
-      return { ...(await read(false)), aligned: undefined, enhanced: false, expected, method };
+      if (!/WinML|字幕模型|增强包|未识别到文字|没有连续出现的字幕/.test(detail(error))) throw error;
+      const remote = error instanceof NoCaptions ? error.remote : undefined;
+      return await readBySystem(true, remote);
     }
   } finally {
     await releaseVideo(source);
   }
 }
 
+/** 看图模型只认本机整理好的小图，退回系统识别时用不上。用户已经开启时要说清楚，免得以为调用过。 */
+async function missedRemote({
+  method,
+  enhanced,
+  installed,
+  remote,
+}: {
+  method: Applied["method"];
+  enhanced: boolean;
+  installed: boolean;
+  remote?: RemoteReport;
+}) {
+  if (method === "caption" || enhanced || remote?.total || remote?.error) return "";
+  const settings = await window.electron?.videoLyrics?.api?.().catch(() => undefined);
+  if (!settings?.enabled) return "";
+  return (installed ? "这次改用了系统识别" : "中文增强包没有装好") + "，没有使用看图模型";
+}
+
 /** 采用后的一句说明，先说需要用户留意的情况。 */
-function summary(result: Awaited<ReturnType<typeof recognize>>, aligned?: { delta: number }) {
-  const { method } = result;
+function summary(result: Awaited<ReturnType<typeof recognize>>, missed: string, aligned?: { delta: number }) {
+  const { remote, method } = result;
   if (aligned) {
     const { delta } = aligned;
     if (!delta) return "原歌词与画面吻合，文字和时间都没有改";
     return "原歌词与画面吻合，时间已整体" + (delta > 0 ? "延后" : "提前") + Math.abs(delta) + " 毫秒";
   }
+  if (remote?.error) {
+    if (result.enhanced) return remoteNote(remote);
+    return remote.name + "没有读出可用的字幕（" + remote.error + "），这次改用了系统识别，有些字可能不准";
+  }
+  if (missed) return missed + "，有些字可能不准";
+  if (remote?.total && !remote.read) return remote.name + "没有读出可用的字，歌词仍由本机识别";
   if (result.verdict === "doubtful" || (method !== "caption" && !result.enhanced))
     return "有些字没有把握，可在搜索歌词的「修改歌词」里改";
+  if (remote?.read) {
+    const used = remote.tokens ? remote.tokens[0] + remote.tokens[1] : 0;
+    return "字幕由" + remote.name + "照图读取" + (used ? "，用了 " + used + " token" : "");
+  }
   if (method === "caption") return "已使用原视频上传的字幕";
   if (method === "visual") return "已按原视频画面的时间显示字幕，没有音轨可核对起唱时间";
   if (!result.hasVoice) return "缺少可靠音轨，已按字幕出现时间分行";
@@ -253,11 +302,17 @@ export async function extractCurrentLyrics(item: PlayData): Promise<Applied | un
     const result = await recognize(target, duration, signal, progress, preview, before);
     signal.throwIfAborted();
     const { selectedRegion, method } = result;
+    const missed = await missedRemote(result);
+    signal.throwIfAborted();
+    const because = missed && "。" + missed;
     if (!validVerses(result.verses, result.duration) || (result.verses.length === 1 && result.duration > 30000)) {
-      throw new Error("未识别到可靠的连续歌词，请在「从视频提取歌词」中手动框选");
+      throw new NoCaptions("未识别到可靠的连续歌词，请在「从视频提取歌词」中手动框选" + because, result.remote);
     }
     if (result.verdict === "unreliable") {
-      throw new Error("画面里的字没能可靠识别，常见于竖排、手写或满屏特效字。可在「从视频提取歌词」中手动框选");
+      throw new NoCaptions(
+        "画面里的字没能可靠识别，常见于手写或满屏特效字。可在「从视频提取歌词」中手动框选" + because,
+        result.remote,
+      );
     }
     // 同名本地视频可能是另一个剪辑；在线分 P 已按 BV 和 cid 精确匹配。
     if (target.kind === "local" && Math.abs(result.duration - result.expected) > 3000)
@@ -303,8 +358,8 @@ export async function extractCurrentLyrics(item: PlayData): Promise<Applied | un
       return { lyrics: text, tLyrics: translated, edited, ...(offset && { offset: 0 }) };
     });
     if (kept) {
-      const result = { key, bvid, text, translated, verses, selectedRegion, method };
-      useVideoTask.setState(state => ({ held: { ...state.held, [key]: result } }));
+      const waiting = { key, bvid, text, translated, verses, selectedRegion, method };
+      useVideoTask.setState(state => ({ held: { ...state.held, [key]: waiting } }));
       addToast({
         title: {
           editing: "你正在修改这首歌词，没有替换",
@@ -312,7 +367,7 @@ export async function extractCurrentLyrics(item: PlayData): Promise<Applied | un
           unsure: "有些字没有把握，先保留原歌词",
           fewer: "画面里只读出 " + verses.length + " 句，比原歌词少很多，先保留原歌词",
         }[kept],
-        description: "识别结果已留下，可在「从视频提取歌词」中校对后采用",
+        description: "识别结果已留下，可在「从视频提取歌词」中校对后采用" + (because || remoteProblem(result.remote)),
         color: "warning",
       });
       return;
@@ -346,7 +401,7 @@ export async function extractCurrentLyrics(item: PlayData): Promise<Applied | un
     });
     addToast({
       title: "已为「" + name + "」应用 " + verses.length + " 句歌词",
-      description: summary(result, aligned),
+      description: summary(result, missed, aligned),
       color: "success",
     });
     return applied;

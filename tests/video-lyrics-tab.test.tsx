@@ -114,6 +114,40 @@ test.each([undefined, true])(
   },
 );
 
+test("重新校对竖排字幕时沿用竖排和选框，并说明字幕会发给哪一家", async () => {
+  const electron = window.electron as unknown as { videoLyrics: object };
+  const providers = [{ id: "qwen", name: "通义千问", models: [], site: "", model: "m", hasKey: true }];
+  vi.stubGlobal("electron", {
+    ...electron,
+    videoLyrics: {
+      ...electron.videoLyrics,
+      model: async () => ({ installed: true, name: "PP-OCR", size: 1 }),
+      match: async () => ({ id: "reopen", name: "fixture.mp4", url: "blob:reopen" }),
+      api: async () => ({ enabled: true, provider: "qwen", baseUrl: "", providers }),
+    },
+  });
+  const region = { x: 80, y: 2, width: 10, height: 96 };
+  const selectedRegion = { region, contrast: "dark" as const, vertical: true };
+  await act(async () => {
+    useVideoTask.setState({
+      last: { key: "BVfixture-11", text: "", verses: extracted.verses, method: "local", selectedRegion },
+    });
+  });
+  await render({ ...song, cid: "11" });
+  await click("校对上次提取");
+  const video = div.querySelector("video")!;
+  Object.defineProperties(video, { videoWidth: { value: 1280 }, duration: { value: 6 } });
+  await act(async () => {
+    video.dispatchEvent(new Event("loadedmetadata"));
+  });
+  await click("重新框选");
+  expect(div.textContent).toContain("会发给通义千问");
+  await click("开始提取");
+  const [, used, contrast, , , , recognition] = mocks.extract.mock.calls[0];
+  expect([used, contrast]).toEqual([region, "dark"]);
+  expect(recognition).toMatchObject({ enhanced: true, vertical: true, remote: true });
+});
+
 test("导出不覆盖原歌词，用户采用才提交有时间戳的完整 LRC", async () => {
   await click("开始提取");
   expect(mocks.adopt).not.toHaveBeenCalled();
@@ -162,12 +196,22 @@ test("增强包只在主动导入后使用，校验失败可修复或退回系�
   expect(button("开始提取")).toBeEnabled();
   mocks.extract.mockRejectedValueOnce(new Error("中文增强包不完整或校验失败，请重新安装"));
   await click("开始提取");
-  expect(mocks.extract.mock.calls[0][6]).toEqual({ enhanced: true, simplify: false });
+  expect(mocks.extract.mock.calls[0][6]).toEqual({
+    enhanced: true,
+    simplify: false,
+    vertical: false,
+    remote: true,
+  });
   expect(button("离线导入")).toBeEnabled();
   expect(button("开始提取")).toBeDisabled();
   await click("系统 OCR");
   await click("开始提取");
-  expect(mocks.extract.mock.calls[1][6]).toEqual({ enhanced: false, simplify: false });
+  expect(mocks.extract.mock.calls[1][6]).toEqual({
+    enhanced: false,
+    simplify: false,
+    vertical: false,
+    remote: false,
+  });
   expect(button("采用歌词")).toBeEnabled();
 });
 

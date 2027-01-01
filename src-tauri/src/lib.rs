@@ -167,6 +167,14 @@ pub fn run() {
             #[cfg(windows)]
             commands::video_lyrics::video_lyrics_cancel,
             #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_api,
+            #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_api_save,
+            #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_api_test,
+            #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_api_forget,
+            #[cfg(windows)]
             commands::video_lyrics::video_lyrics_release,
             commands::system::open_external,
             commands::system::select_directory,

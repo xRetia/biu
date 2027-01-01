@@ -2,7 +2,9 @@ use std::path::PathBuf;
 use tauri::{ipc::Channel, Manager, WebviewWindow};
 
 use crate::services::download::DownloadManager;
-use crate::services::video_lyrics::{self, pack, source, Analysis, Options, Preview, Progress};
+use crate::services::video_lyrics::{
+    self, api_config, pack, source, Analysis, Options, Preview, Progress,
+};
 
 fn pack_root(window: &WebviewWindow) -> Result<PathBuf, String> {
     window
@@ -176,14 +178,56 @@ pub async fn video_lyrics_extract(
     updates: Channel<Progress>,
 ) -> Result<Analysis, String> {
     check_main(&window)?;
-    let model_dir = pack_root(&window).ok().map(|root| pack::directory(&root));
+    let root = pack_root(&window).ok();
+    let model_dir = root.as_deref().map(pack::directory);
     tauri::async_runtime::spawn_blocking(move || {
-        video_lyrics::extract(options, model_dir, |progress| {
+        // 界面只说明要不要用，服务商和 Key 由后端读取，不经过界面。
+        let used = options.wants_remote() && root.as_deref().is_some_and(api_config::enabled);
+        // 本机读完、真正要发送图片时才取 Key。中途关闭或删除后不会再用。
+        let choose = || root.as_deref().and_then(api_config::active).transpose();
+        video_lyrics::extract(options, model_dir, used, choose, |progress| {
             updates.send(progress).map_err(|_| "歌词窗口已关闭".into())
         })
     })
     .await
     .map_err(|_| "本地提取任务中断")?
+}
+
+#[tauri::command]
+pub async fn video_lyrics_api(window: WebviewWindow) -> Result<api_config::View, String> {
+    check_main(&window)?;
+    Ok(api_config::view(&pack_root(&window)?))
+}
+
+#[tauri::command]
+pub async fn video_lyrics_api_save(
+    window: WebviewWindow,
+    update: api_config::Update,
+) -> Result<api_config::View, String> {
+    check_main(&window)?;
+    api_config::save(&pack_root(&window)?, update)
+}
+
+#[tauri::command]
+pub async fn video_lyrics_api_forget(
+    window: WebviewWindow,
+    provider: String,
+) -> Result<api_config::View, String> {
+    check_main(&window)?;
+    api_config::forget(&pack_root(&window)?, &provider)
+}
+
+// 只发送一张内置的数字图片，不涉及用户的视频，也不改动已保存的设置。
+#[tauri::command]
+pub async fn video_lyrics_api_test(
+    window: WebviewWindow,
+    update: api_config::Update,
+) -> Result<(), String> {
+    check_main(&window)?;
+    let root = pack_root(&window)?;
+    tauri::async_runtime::spawn_blocking(move || api_config::check(&root, &update))
+        .await
+        .map_err(|_| "测试中断，请重试")?
 }
 
 #[tauri::command]

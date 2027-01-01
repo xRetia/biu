@@ -1,7 +1,7 @@
 //! 从字幕选区中分离一至两行，给单行文字识别器提供白底黑字的紧凑输入。
 
 use image::GrayImage;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 struct Part {
     left: usize,
@@ -21,11 +21,10 @@ impl Part {
         (self.bottom + self.top) / 2
     }
 
-    fn is_anchor(&self, width: usize) -> bool {
+    fn is_anchor(&self, sizes: &RangeInclusive<usize>) -> bool {
         let h = self.height();
         let w = self.right - self.left;
-        h >= (width / 88).max(9)
-            && h <= (width / 14).clamp(72, 128)
+        sizes.contains(&h)
             && w * 6 >= h
             && w * 2 <= 3 * h
             && self.area * 10 >= w * h
@@ -118,6 +117,46 @@ struct Group {
     aligned: usize,
 }
 
+/// 一行字在画面里怎么摆。
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Layout {
+    /// 横排，左右居中。
+    Centred,
+    /// 竖排转置后的一行，从哪里开始都可以。
+    Column,
+    /// 横排，不要求居中。
+    Free,
+}
+
+fn merge(groups: &mut Vec<Group>, first: usize, last: usize) {
+    let joined = Group {
+        members: groups[first].members.start..groups[last].members.end,
+        left: groups[first].left,
+        right: groups[first..=last]
+            .iter()
+            .map(|g| g.right)
+            .max()
+            .unwrap_or(0),
+        aligned: groups[first..=last].iter().map(|g| g.aligned).sum(),
+    };
+    groups.splice(first..=last, [joined]);
+}
+
+// 竖排的前后半句之间空一两个字，仍是同一列。中间可以隔着「一」这样对不上基线的笔画。
+fn join_column(groups: &mut Vec<Group>, h: usize) {
+    let mut first = 0;
+    while first < groups.len() {
+        let near = |k: usize| groups[k].left.saturating_sub(groups[k - 1].right) * 2 <= h * 5;
+        let next = (first + 1..groups.len())
+            .take_while(|&k| near(k))
+            .find(|&k| groups[k].aligned > 0);
+        match next {
+            Some(last) if groups[first].aligned > 0 => merge(groups, first, last),
+            _ => first += 1,
+        }
+    }
+}
+
 // 歌词里常用几个空格隔开前后半句。分开看时各自偏在一边，合起来正好居中，才是同一行。
 fn join_centred(groups: &mut Vec<Group>, h: usize, width: usize) {
     let mut best: Option<(usize, usize)> = None;
@@ -136,13 +175,7 @@ fn join_centred(groups: &mut Vec<Group>, h: usize, width: usize) {
     let Some((first, last)) = best else {
         return;
     };
-    let joined = Group {
-        members: groups[first].members.start..groups[last].members.end,
-        left: groups[first].left,
-        right: groups[last].right,
-        aligned: groups[first..=last].iter().map(|g| g.aligned).sum(),
-    };
-    groups.splice(first..=last, [joined]);
+    merge(groups, first, last);
 }
 
 // 找高度和基线相近的一组偏旁，随后把同一行的一字横、点、标点也包含进来。
@@ -151,9 +184,16 @@ fn candidates<'a>(
     runs: &[Range<usize>],
     width: usize,
     height: usize,
+    layout: Layout,
 ) -> Vec<Candidate<'a>> {
     let mut lines = Vec::new();
-    let mut anchors: Vec<_> = parts.iter().filter(|p| p.is_anchor(width)).collect();
+    // 横排一行至少放得下十来个字。竖排转置后的宽度是画面的高，不能用来推算字号。
+    let most = match layout {
+        Layout::Column => 128,
+        _ => (width / 14).clamp(72, 128),
+    };
+    let sizes = (width / 88).max(9)..=most;
+    let mut anchors: Vec<_> = parts.iter().filter(|p| p.is_anchor(&sizes)).collect();
     anchors.sort_unstable_by_key(|p| std::cmp::Reverse(p.area));
     let mut rows = Vec::new();
     // 艺术字体的一字可能分成多个不连通的偏旁。先用整行的笔画投影确定上下界，
@@ -223,7 +263,7 @@ fn candidates<'a>(
             let aligned = band[start..end]
                 .iter()
                 .filter(|p| {
-                    p.is_anchor(width)
+                    p.is_anchor(&sizes)
                         && p.middle().abs_diff(y) * 6 <= h
                         && p.height().abs_diff(h) * 4 <= h
                 })
@@ -236,7 +276,11 @@ fn candidates<'a>(
             });
             start = end;
         }
-        join_centred(&mut groups, h, width);
+        match layout {
+            Layout::Centred => join_centred(&mut groups, h, width),
+            Layout::Column => join_column(&mut groups, h),
+            Layout::Free => {}
+        }
         for Group {
             members,
             left,
@@ -245,7 +289,12 @@ fn candidates<'a>(
         } in groups
         {
             let group = &band[members];
-            let offset = (left + right).abs_diff(width);
+            // 竖排字幕从上往下写，起点固定，不居中。
+            let offset = if layout == Layout::Centred {
+                (left + right).abs_diff(width)
+            } else {
+                0
+            };
             let strokes: usize = group.iter().map(|p| p.runs.len()).sum();
             let projected_row = from_projection
                 && strokes >= right - left
@@ -325,14 +374,14 @@ pub(super) struct Row {
     pub ink: [u32; 16],
 }
 
-pub(super) fn probe(image: &GrayImage, tone: Tone) -> Vec<Row> {
+pub(super) fn probe(image: &GrayImage, tone: Tone, layout: Layout) -> Vec<Row> {
     let (width, height) = (image.width() as usize, image.height() as usize);
     if width < 16 || height < 8 {
         return Vec::new();
     }
     let (parts, runs) = segment(image, tone);
     let mut result: Vec<Row> = Vec::new();
-    for line in candidates(&parts, &runs, width, height) {
+    for line in candidates(&parts, &runs, width, height, layout) {
         let h = line.bottom - line.top;
         let left = line.parts[0].left;
         let right = line.parts.iter().map(|p| p.right).max().unwrap();
@@ -530,13 +579,13 @@ impl Band {
     }
 }
 
-fn extract(image: &GrayImage, tone: Tone, expected: &[Band]) -> (usize, Vec<Line>) {
+fn extract(image: &GrayImage, tone: Tone, expected: &[Band], layout: Layout) -> (usize, Vec<Line>) {
     let (width, height) = (image.width() as usize, image.height() as usize);
     let stride = width + 2;
     let (parts, runs) = segment(image, tone);
     let mut score = 0;
     let mut result: Vec<Line> = Vec::new();
-    let mut found = candidates(&parts, &runs, width, height);
+    let mut found = candidates(&parts, &runs, width, height, layout);
     let expects = |top, bottom| expected.iter().any(|band| band.holds(top, bottom));
     for line in &mut found {
         // 其余画面里也会有像字的线条，已知歌词在哪一行时优先看那一行。
@@ -594,12 +643,16 @@ fn extract(image: &GrayImage, tone: Tone, expected: &[Band]) -> (usize, Vec<Line
 }
 
 /// 找出最可能的一至两行字幕，同时返回这些字在输入图中是浅色还是深色。
-/// 另外给出成行程度的评分，用来比较同一画面的两种二值化结果。
-pub(super) fn locate(image: &GrayImage, expected: &[Band]) -> (usize, bool, Vec<Line>) {
+/// 另外给出成行程度的评分，用来比较同一画面的两种二值化结果。layout 是字幕的排法。
+pub(super) fn locate(
+    image: &GrayImage,
+    expected: &[Band],
+    layout: Layout,
+) -> (usize, bool, Vec<Line>) {
     if !(16..=1536).contains(&image.width()) || !(8..=1000).contains(&image.height()) {
         return (0, false, Vec::new());
     }
-    let dark = extract(image, Tone::DARK, expected);
+    let dark = extract(image, Tone::DARK, expected, layout);
     let pixels = &image.as_raw()[..(image.width() * image.height()) as usize];
     // 二值化已统一为白底黑字，只有近乎纯黑的原画面还需要尝试反色。
     if pixels.iter().all(|&p| p == 0 || p == 255)
@@ -607,7 +660,7 @@ pub(super) fn locate(image: &GrayImage, expected: &[Band]) -> (usize, bool, Vec<
     {
         return (dark.0, false, dark.1);
     }
-    let bright = extract(image, Tone::BRIGHT, expected);
+    let bright = extract(image, Tone::BRIGHT, expected, layout);
     // 同一短句的实心字与反色描边有时都能成行，选择被描边包住的较小字形。
     if dark.1.len() == bright.1.len() && !dark.1.is_empty() {
         let inside = |a: &Line, b: &Line| {
@@ -672,7 +725,7 @@ mod tests {
     use super::*;
 
     fn locate(image: &GrayImage) -> Vec<GrayImage> {
-        let rows = super::locate(image, &[]).2;
+        let rows = super::locate(image, &[], Layout::Centred).2;
         rows.into_iter().map(|line| line.ink).collect()
     }
 
@@ -714,6 +767,26 @@ mod tests {
     }
 
     #[test]
+    fn a_column_keeps_both_halves_around_a_wide_space() {
+        // 转置后的一列，后两个字前面空了一个字的位置。
+        let mut image = GrayImage::from_pixel(240, 40, image::Luma([255]));
+        for left in [8, 32, 56, 106, 130] {
+            for (x, y, p) in caption(1, 0, 255).enumerate_pixels() {
+                if p[0] == 0 && (72..90).contains(&x) {
+                    image[(left + x - 72, y - 4)][0] = 0;
+                }
+            }
+        }
+        let column = super::locate(&image, &[], Layout::Column).2;
+        assert_eq!(column.len(), 1);
+        let ink = &column[0].ink;
+        let marked = |x: &u32| (0..ink.height()).any(|y| ink[(*x, y)][0] == 0);
+        let first = (0..ink.width()).find(marked).unwrap();
+        let last = (0..ink.width()).rev().find(marked).unwrap();
+        assert_eq!(last - first + 1, 140);
+    }
+
+    #[test]
     fn retains_punctuation_and_excludes_side_glare() {
         let mut image = caption(2, 0, 255);
         for y in 0..88 {
@@ -737,13 +810,13 @@ mod tests {
     fn probe_reports_row_positions_without_padding_or_neighbor_ink() {
         let mut image = GrayImage::from_pixel(240, 160, image::Luma([30]));
         image.as_mut()[..240 * 88].copy_from_slice(caption(2, 212, 30).as_raw());
-        let mut rows = probe(&image, Tone::BRIGHT);
+        let mut rows = probe(&image, Tone::BRIGHT, Layout::Centred);
         rows.sort_by_key(|row| row.top);
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0].top, rows[0].bottom, rows[0].width), (12, 34, 90));
         assert_eq!((rows[1].top, rows[1].bottom), (50, 72));
         assert_eq!(rows[0].ink, rows[1].ink);
-        assert!(probe(&image, Tone::DARK).is_empty());
+        assert!(probe(&image, Tone::DARK, Layout::Centred).is_empty());
     }
 
     #[test]

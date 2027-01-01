@@ -116,6 +116,11 @@ impl Model {
             .map_or("", String::as_str)
     }
 
+    /// 字表里有没有这个字。
+    pub(super) fn knows(&self, symbol: &str) -> bool {
+        self.dictionary.iter().any(|s| s == symbol)
+    }
+
     /// 字表最后一项是空格。
     pub(super) fn space(&self) -> u16 {
         (self.dictionary.len() - 1) as u16

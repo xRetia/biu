@@ -4,7 +4,12 @@ import { segmentLyrics, type SubtitleFrame, type VideoVerse } from "./segments";
 export type SubtitleRegion = VideoLyricRegion;
 export type Contrast = VideoLyricOptions["contrast"];
 export type VideoSource = VideoLyricSource;
-export type Recognition = Pick<VideoLyricOptions, "enhanced" | "simplify" | "autoRegion" | "spans">;
+export type Recognition = Pick<
+  VideoLyricOptions,
+  "enhanced" | "simplify" | "autoRegion" | "vertical" | "remote" | "spans"
+>;
+/** 看图模型这次的使用情况。没有使用时为 undefined。 */
+export type RemoteReport = VideoLyricAnalysis["remote"];
 export const defaultRegion: SubtitleRegion = { x: 4, y: 68, width: 92, height: 30 };
 
 export function findVideoDownload(tasks: MediaDownloadTask[], bvid?: string, cid?: string) {
@@ -160,6 +165,27 @@ function collectDrafts(notify: Preview) {
   };
 }
 
+/** 画面里没有可用的字幕。看图模型也出过错时一并带上，界面才能说明真正的原因。 */
+export class NoCaptions extends Error {
+  constructor(
+    message: string,
+    readonly remote?: RemoteReport,
+  ) {
+    super(message + remoteProblem(remote));
+  }
+}
+
+/** 接在另一句说明之后。没有出错时为空。 */
+export function remoteProblem(remote: RemoteReport) {
+  return remote?.error ? "。" + remote.name + "：" + remote.error : "";
+}
+
+/** 采用了增强识别的结果，但看图模型没有全部完成时的说明。 */
+export function remoteNote(remote: NonNullable<RemoteReport>) {
+  if (remote.finished) return remote.name + "：" + remote.error;
+  return remote.name + (remote.read ? "没有读完" : "调用失败") + "（" + remote.error + "），其余字幕由本机识别";
+}
+
 export async function extractVideoLyrics(
   source: VideoSource,
   region: SubtitleRegion,
@@ -177,6 +203,7 @@ export async function extractVideoLyrics(
     cues,
     bands,
     exact,
+    remote,
     selectedRegion,
     duration: actual,
   } = await analyze(
@@ -184,7 +211,11 @@ export async function extractVideoLyrics(
     region,
     contrast,
     signal,
-    ({ audio, time, draft }) => {
+    ({ audio, time, draft, remote: sent }) => {
+      if (sent) {
+        progress("看图模型读取字幕", 0.8 + (0.1 * sent[0]) / Math.max(1, sent[1]));
+        return;
+      }
       const n = duration > 0 ? Math.max(0, Math.min(1, time / duration)) : 0;
       if (draft) drafts?.(draft);
       else progress(audio ? "分析发声和停顿" : "识别画面字幕", audio ? 0.9 + 0.1 * n : 0.8 * n);
@@ -192,14 +223,15 @@ export async function extractVideoLyrics(
     undefined,
     recognition,
   );
-  if (!frames.some(f => f.lines.length)) throw new Error("未识别到文字，请调整字幕框或文字颜色后重试");
+  if (!frames.some(f => f.lines.length)) throw new NoCaptions("未识别到文字，请调整字幕框或文字颜色后重试", remote);
   const verses = segmentLyrics(frames, cues, actual, bands, exact);
-  if (!verses.length) throw new Error("没有连续出现的字幕，请缩小识别区域或更换文字颜色");
+  if (!verses.length) throw new NoCaptions("没有连续出现的字幕，请缩小识别区域或更换文字颜色", remote);
   return {
     verses,
     hasVoice: cues.length > 0,
     duration: actual,
     selectedRegion,
+    remote,
     verdict: judge(frames, verses, actual),
   };
 }
