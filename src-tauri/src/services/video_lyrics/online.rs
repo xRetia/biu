@@ -8,11 +8,18 @@ use std::path::{Path, PathBuf};
 
 const SOURCE_ERROR: &str = "无法获取这条视频的画面，请检查网络或在 Biu 登录后重试";
 
-/// 只负责本次创建的私有目录和文件。出错、取消、释放源或应用退出都会清理。
+const FOLDER: &str = "lyric-frames";
+
+/// 上次退出或崩溃时来不及删除的临时画面，启动时清掉。
+pub(super) fn sweep(cache: &Path) {
+    let _ = fs::remove_dir_all(cache.join(FOLDER));
+}
+
+/// 只负责本次创建的私有目录和文件。出错、取消或释放源时清理，来不及的由下次启动清理。
 pub(super) struct PictureFile(PathBuf);
 impl PictureFile {
     fn new(root: &Path) -> Result<Self, String> {
-        let folder = root.join("lyric-frames");
+        let folder = root.join(FOLDER);
         let err = "无法创建视频画面的临时文件";
         fs::create_dir_all(&folder).map_err(|_| err)?;
         let dir = folder.join(format!("{:032x}", rand::random::<u128>()));

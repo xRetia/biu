@@ -581,7 +581,7 @@ mod tests {
             region: auto.region,
             contrast: Contrast::Dark,
             vertical: false,
-            rows: [None; 2],
+            rows: [None; 4],
         });
         let serialized = serde_json::to_value(&result).unwrap();
         assert_eq!(serialized["selectedRegion"]["contrast"], "dark");

@@ -51,6 +51,8 @@ struct Entry {
     height: f32,
     /// 竖排时每个字前面空没空一格。
     spaced: Vec<bool>,
+    /// 不在字幕该在的正中间。
+    astray: bool,
     /// 只在启用看图模型时保留。
     picture: Option<GrayImage>,
     /// 和看图模型的抄写逐字核对后的文字及把握，优先于本机读数。
@@ -147,6 +149,7 @@ impl Draft {
 }
 
 // 歌词在画面里的位置和字高基本固定。别处一闪而过、又读得没有把握的字，多半是背景里的形状。
+// 偏在一边的短短一截也一样，停留多久都不算。
 fn without_strays(mut drafts: Vec<Draft>) -> Vec<Draft> {
     let spots: Vec<(f32, f32, u64)> = drafts
         .iter()
@@ -165,10 +168,12 @@ fn without_strays(mut drafts: Vec<Draft>) -> Vec<Draft> {
                 })
                 .map(|s| s.2)
                 .sum();
-            !short || row.text.weakest() >= LIKELY || near * 10 >= total
+            // 本机没读出来的一行留给看图模型，不在这里判断。
+            let astray = row.astray && !row.text.glyphs.is_empty();
+            row.text.weakest() >= LIKELY || !astray && (!short || near * 10 >= total)
         });
     }
-    drafts.retain(|d| d.read().next().is_some());
+    drafts.retain(|d| !d.rows.is_empty());
     drafts
 }
 
@@ -235,6 +240,7 @@ impl Transcript {
                 mid: row.mid,
                 height: row.height,
                 spaced: row.spaced,
+                astray: row.astray,
                 picture,
                 copied: None,
             });
@@ -279,6 +285,11 @@ impl Transcript {
 
     // 副歌等笔画完全相同、而且已经读得很清楚的字幕不必重新识别。
     fn known(&self, ink: &GrayImage) -> Option<Text> {
+        // 笔画图几乎是空白时，和哪一句比都像。
+        let dark = ink.as_raw().iter().filter(|&&p| p == 0).count();
+        if dark * 100 < ink.as_raw().len() {
+            return None;
+        }
         let ink = std::slice::from_ref(ink);
         self.drafts
             .iter()
@@ -315,7 +326,7 @@ impl Transcript {
             readings.push(reading);
             text = reading::combine(&readings);
             reading::settle_width(&mut text, |c| self.model.symbol(c).to_owned());
-            reading::settle_gaps(&mut text, &row.ink, self.model.space(), |c| {
+            reading::settle_gaps(&mut text, &row.ink, &row.marks, self.model.space(), |c| {
                 reading::is_ideograph(self.model.symbol(c))
             });
             if text.glyphs.is_empty() || text.weakest() >= enough {
@@ -518,7 +529,12 @@ impl Transcript {
         progress: impl Fn(usize, usize) + Sync,
     ) -> (Vec<Verse>, Option<Report>) {
         let mut drafts: Vec<Draft> = Vec::new();
-        for draft in without_strays(std::mem::take(&mut self.drafts)) {
+        let kept = without_strays(std::mem::take(&mut self.drafts));
+        let (kept, blank): (Vec<_>, Vec<_>) =
+            kept.into_iter().partition(|d| d.read().next().is_some());
+        // 画面里的杂字去掉以后，整屏都没有读出来。
+        self.unread.extend(blank);
+        for draft in kept {
             if let Some(draft) = match drafts.last_mut() {
                 Some(last) => last.join(draft),
                 None => Some(draft),
@@ -625,6 +641,7 @@ mod tests {
                 mid,
                 height: 40.0,
                 spaced: Vec::new(),
+                astray: false,
                 picture: None,
                 copied: None,
             }],
@@ -642,6 +659,7 @@ mod tests {
                     mid: 40.0,
                     height: 40.0,
                     spaced: Vec::new(),
+                    astray: false,
                     picture: Some(GrayImage::new(8, 8)),
                     copied: None,
                 },
@@ -666,6 +684,30 @@ mod tests {
         assert!(first.weakest() > 0.9);
         let kept = without_strays(vec![first]);
         assert_eq!(kept[0].rows.len(), 2);
+        // 同一屏里的杂字去掉以后，没读出的那一行还在。
+        let mut sign = with_unread(draft(5_000, 8_000, 100.0, &[7, 8]));
+        sign.rows[1].astray = true;
+        sign.rows[1].text.glyphs[0].options[0].1 = 0.7;
+        let kept = without_strays(vec![sign]);
+        assert!(kept[0].rows.len() == 1 && kept[0].rows[0].picture.is_some());
+    }
+
+    #[test]
+    fn a_short_piece_off_to_one_side_needs_a_confident_reading() {
+        let piece = |start: u64, score: f32, astray: bool| {
+            let mut draft = draft(start, start + 3_000, 100.0, &[7, 8]);
+            draft.rows[0].text.glyphs[0].options[0].1 = score;
+            draft.rows[0].astray = astray;
+            draft
+        };
+        let all = [
+            piece(0, 0.6, true),
+            piece(3_000, 0.9, true),
+            piece(6_000, 0.6, false),
+        ];
+        let kept = without_strays(all.into());
+        let starts: Vec<_> = kept.iter().map(|d| d.start).collect();
+        assert_eq!(starts, [3_000, 6_000]);
     }
 
     #[test]

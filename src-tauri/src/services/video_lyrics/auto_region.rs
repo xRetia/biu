@@ -14,9 +14,11 @@ pub(super) struct Selection {
     /// 竖排字幕。区域仍按原画面给出。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub vertical: bool,
-    /// 歌词所在的一至两行，供逐帧跟踪时优先查看。单位是整幅画面的百分比，竖排时以转置后的选区为准。
+    /// 歌词可能出现的各行，供逐帧跟踪时优先查看。单位是整幅画面的百分比，竖排时以转置后的选区为准。
+    /// 多数字幕有固定的一至两行；整块居中的字幕有三处：单独一行时，和分成两行时的上下行，
+    /// 旁边可能还有一行译文。
     #[serde(skip)]
-    pub rows: [Option<Place>; 2],
+    pub rows: [Option<Place>; 4],
 }
 
 /// 一行字的中心和高度。
@@ -57,6 +59,11 @@ impl Row {
     }
 }
 
+/// 取样位置，占全片时长的百分比。
+const PROBES: [u64; 8] = [12, 23, 34, 45, 56, 67, 78, 89];
+/// 间奏长、字幕少的视频，第一轮多半落在没有字的画面上，再到它们之间取一轮。
+const MORE: [u64; 8] = [17, 28, 39, 50, 61, 72, 83, 94];
+
 fn observe(image: &image::GrayImage, layout: Layout) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     let unit = 100.0 / image.height() as f64;
@@ -89,6 +96,23 @@ fn observe(image: &image::GrayImage, layout: Layout) -> Vec<Row> {
         }
     }
     rows
+}
+
+/// 整块上下居中的字幕，长句分成两行时各在单行位置的一侧。返回以 seed 为中心的上下两行。
+fn split<'a>(frame: &'a [Row], seed: &Row) -> Option<[&'a Row; 2]> {
+    let alike = |r: &&Row| {
+        r.contrast == seed.contrast && r.height.max(seed.height) <= 1.5 * r.height.min(seed.height)
+    };
+    let below = |a: &Row, b: &Row| {
+        let gap = b.mid - a.mid;
+        gap >= seed.height * 0.9
+            && gap <= (seed.height * 2.2).min(14.0)
+            && ((a.mid + b.mid) / 2.0 - seed.mid).abs() <= (seed.height * 0.25).max(1.0)
+    };
+    frame.iter().filter(alike).find_map(|a| {
+        let b = frame.iter().filter(alike).find(|b| below(a, b))?;
+        Some([a, b])
+    })
 }
 
 /// 这一行的位置上有多少个画面出现了符合条件的字。
@@ -176,21 +200,33 @@ fn select_vertical(frames: &[Vec<Row>], level: &[Vec<Row>], shape: f64) -> Optio
 
 fn select(frames: &[Vec<Row>], fallback: Option<Region>, shape: f64) -> Option<Selection> {
     let mut tracks = Vec::new();
+    let least = frames.len().div_ceil(3).clamp(2, 4);
     for seed in frames.iter().flatten() {
-        // 同一帧的多个部件或双语行不能为同一位置重复计票。
-        let votes: Vec<_> = frames
-            .iter()
-            .filter_map(|frame| frame.iter().find(|row| seed.matches(row)))
-            .collect();
-        if votes.len() < frames.len().div_ceil(3).max(2) {
+        // 同一帧的多个部件或双语行不能为同一位置重复计票。竖排没有选框，也不会分成上下两半。
+        let mut votes = Vec::new();
+        let mut pairs = Vec::new();
+        for frame in frames {
+            if let Some(row) = frame.iter().find(|row| seed.matches(row)) {
+                votes.push(row);
+            } else if let Some(pair) = fallback.and_then(|_| split(frame, seed)) {
+                pairs.push(pair);
+            }
+        }
+        let count = votes.len() + pairs.len();
+        if count < least {
             continue;
         }
-        let changing = votes.iter().any(|row| seed.changed(row));
+        let changing = !pairs.is_empty() || votes.iter().any(|row| seed.changed(row));
+        // 取样加密以后要求的比例降低，一直不变的片名不能算。
+        if frames.len() > PROBES.len() && !changing {
+            continue;
+        }
         // 多处换词比常驻片名更有辨识度。票数相近时优先常见的下方浅色字幕。
-        let score = votes.len() * 4
+        let score = count * 4
             + usize::from(changing) * 28
             + usize::from(seed.mid >= 70.0) * 2
             + usize::from(seed.contrast == Contrast::Light);
+        votes.extend(pairs.iter().flatten());
         let top = votes
             .iter()
             .map(|r| r.mid - r.height / 2.0)
@@ -199,31 +235,49 @@ fn select(frames: &[Vec<Row>], fallback: Option<Region>, shape: f64) -> Option<S
             .iter()
             .map(|r| r.mid + r.height / 2.0)
             .fold(0.0, f64::max);
-        tracks.push((score, seed, top, bottom));
+        // 上下两行经常一起出现，而不是偶尔有一句太长。
+        let steady = pairs.len() >= least;
+        let halves = pairs.first().copied();
+        tracks.push((score, seed, (top, bottom), halves, steady, changing));
     }
-    let &(_, best, mut top, mut bottom) = tracks.iter().max_by_key(|t| t.0)?;
+    // 一直不变的是片名。歌词再少也会换，找不到时交给下一轮取样或默认选框。
+    let &(_, best, (mut top, mut bottom), halves, steady, _) =
+        tracks.iter().filter(|t| t.5).max_by_key(|t| t.0)?;
     let place = |row: &Row| Place {
         mid: row.mid,
         height: row.height,
     };
-    let mut rows = [Some(place(best)), None];
+    let mut rows = [Some(place(best)), None, None, None];
+    if let Some([upper, lower]) = halves {
+        (rows[1], rows[2]) = (Some(place(upper)), Some(place(lower)));
+    }
+    // 单独一行时，译文紧跟在这一行旁边，会落在上下两行的范围里。
+    let (above, below) = match halves {
+        Some(_) => (best.mid - best.height / 2.0, best.mid + best.height / 2.0),
+        None => (top, bottom),
+    };
+    let half = |row: &Row| halves.is_some_and(|h| h.iter().any(|x| x.matches(row)));
     // 合并相邻的双语两行。较远的片名、进度条仍留在选框之外。
     let pair = tracks
         .iter()
-        .filter(|&&(_, row, a, b)| {
+        .filter(|&&(_, row, (a, b), _, _, changing)| {
             row.contrast == best.contrast
-                && (b <= top || a >= bottom)
+                // 两行已经齐了，一直不变的片名不算。
+                && (changing || !steady)
+                && (b <= above || a >= below)
+                && !half(row)
                 && (row.mid - best.mid).abs() <= (best.height.max(row.height) * 2.5).min(14.0)
         })
         .max_by_key(|t| t.0);
-    if let Some(&(_, row, a, b)) = pair {
-        rows[1] = Some(place(row));
+    if let Some(&(_, row, (a, b), ..)) = pair {
+        rows[if halves.is_none() { 1 } else { 3 }] = Some(place(row));
         top = top.min(a);
         bottom = bottom.max(b);
     }
     // 两行稳定共现时贴近这两行，减少片头标志、动态标题混入。小号副行也能获得更多有效像素。
     let usable = fallback.filter(|area| {
         pair.is_none()
+            && !steady
             && area.x <= 4.0
             && area.x + area.width >= 96.0
             && area.height <= 30.0
@@ -265,14 +319,19 @@ fn turned(image: &image::GrayImage) -> Option<image::GrayImage> {
 
 /// 竖排只有增强识别能读，没有安装增强包时不查找。
 pub(super) fn detect(path: &Path, fallback: Region, enhanced: bool) -> Option<Selection> {
-    let mut images = Vec::new();
-    // 某些容器可顺序播放但不支持跳转，探测失败仍可用原选框正常提取。
-    reader::probe(path, |w, h, stride, plane| {
-        images.push(frames::probe_image(w, h, stride, plane)?);
-        Ok(())
-    })
-    .ok()?;
-    let frames: Vec<_> = images.iter().map(|i| observe(i, Layout::Centred)).collect();
+    let look = |percents: &[u64]| {
+        let (mut images, mut times) = (Vec::new(), Vec::new());
+        // 某些容器可顺序播放但不支持跳转，探测失败仍可用原选框正常提取。
+        let duration = reader::probe(path, percents, |time, (w, h), stride, plane| {
+            images.push(frames::probe_image(w, h, stride, plane)?);
+            times.push(time);
+            Ok(())
+        })
+        .ok()?;
+        let frames: Vec<_> = images.iter().map(|i| observe(i, Layout::Centred)).collect();
+        Some((images, frames, times, duration))
+    };
+    let (images, frames, times, duration) = look(&PROBES)?;
     let vertical = || {
         // 横排找不到时再试竖排，不增加普通视频的负担。
         let first = images.first().filter(|_| enhanced)?;
@@ -284,7 +343,25 @@ pub(super) fn detect(path: &Path, fallback: Region, enhanced: bool) -> Option<Se
         let level: Vec<_> = images.iter().map(|i| observe(i, Layout::Free)).collect();
         select_vertical(&columns, &level, shape)
     };
-    select(&frames, Some(fallback), 1.0).or_else(vertical)
+    let again = || {
+        // 关键帧很少时两轮会取到同一幅画面，不能重复计票。
+        let (_, more, at, _) = look(&MORE)?;
+        let fresh = more.into_iter().zip(at).filter(|(_, t)| !times.contains(t));
+        let seen = frames.iter().cloned().zip(times.iter().copied());
+        let (all, at): (Vec<_>, Vec<_>) = fresh.chain(seen).unzip();
+        if all.len() <= PROBES.len() {
+            return None;
+        }
+        // 只在最后才出现的是制作名单。
+        let found = select(&all, Some(fallback), 1.0)?;
+        let Region { y, height, .. } = found.region;
+        let inside = |r: &Row| r.contrast == found.contrast && (y..y + height).contains(&r.mid);
+        let early = |(rows, t): (&Vec<Row>, &u64)| t * 4 < duration * 3 && rows.iter().any(inside);
+        all.iter().zip(&at).any(early).then_some(found)
+    };
+    select(&frames, Some(fallback), 1.0)
+        .or_else(vertical)
+        .or_else(again)
 }
 
 #[cfg(test)]
@@ -367,6 +444,40 @@ mod tests {
         assert!(region.y < 120.0 / 3.6);
         assert!(region.y + region.height > 182.0 / 3.6);
         assert!(region.y + region.height < 298.0 / 3.6);
+    }
+
+    #[test]
+    fn a_centred_block_of_one_or_two_lines_keeps_both_lines() {
+        let blank = || frame(true, &[]);
+        let single = |n| frame(true, &[(240, n)]);
+        let double = |n| frame(true, &[(224, n), (256, n - 2)]);
+        // 两种排法各自的票数都不够，合起来才是同一处字幕。
+        let few = [vec![blank(); 5], vec![single(8), double(11), single(5)]].concat();
+        let found = select(&few, Some(DEFAULT), 1.0).unwrap();
+        let Region { y, height, .. } = found.region;
+        assert!(y < 224.0 / 3.6 && y + height > 278.0 / 3.6, "{y} {height}");
+        let mut mids: Vec<f64> = found.rows.iter().flatten().map(|r| r.mid * 3.6).collect();
+        mids.sort_by(f64::total_cmp);
+        assert_eq!(mids.len(), 3);
+        for (mid, expected) in mids.into_iter().zip([235.0, 251.0, 267.0]) {
+            assert!((mid - expected).abs() < 2.0, "{mid} {expected}");
+        }
+
+        // 第一轮只碰到两次，加密取样后够数。
+        let sparse = [vec![blank(); 6], vec![single(8), double(11)]].concat();
+        assert!(select(&sparse, Some(DEFAULT), 1.0).is_none());
+        let more = [vec![blank(); 6], vec![single(6), double(9)]].concat();
+        assert!(select(&[sparse.clone(), more].concat(), Some(DEFAULT), 1.0).is_some());
+        // 只有片名一直不变时不算，第一轮每个画面都有它也一样。
+        let title = [vec![blank(); 12], vec![single(8); 4]].concat();
+        assert!(select(&title, Some(DEFAULT), 1.0).is_none());
+        let cover = |lyric: &[(u32, u32)]| frame(true, &[&[(24, 10)], lyric].concat());
+        let covered = [
+            vec![cover(&[]); 6],
+            vec![cover(&[(300, 7)]), cover(&[(300, 9)])],
+        ]
+        .concat();
+        assert!(select(&covered, Some(DEFAULT), 1.0).is_none());
     }
 
     #[test]

@@ -176,6 +176,7 @@ fn stand(row: Row) -> Row {
         single: turn(&row.single),
         ink: relay(&row.ink, &cells, tall, size, 255),
         spaced: spacing(&cells, size),
+        marks: Vec::new(),
         ..row
     }
 }
@@ -277,7 +278,9 @@ mod tests {
             ink,
             mid: 0.5,
             height: 0.2,
+            marks: Vec::new(),
             spaced: Vec::new(),
+            astray: false,
         });
         assert_eq!(row.spaced, [false, false, false, true]);
         let (w, h) = row.ink.dimensions();

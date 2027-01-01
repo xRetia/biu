@@ -407,15 +407,16 @@ fn seek(reader: &IMFSourceReader, ms: u64) -> Result<(), String> {
 // 避免长 GOP 或时间戳停滞导致重复扫描。正式提取另开顺序解码器，保留片首时间原点。
 pub(super) fn probe(
     path: &Path,
-    mut visit: impl FnMut(u32, u32, usize, &[u8]) -> Result<(), String>,
-) -> Result<(), String> {
+    percents: &[u64],
+    mut visit: impl FnMut(u64, (u32, u32), usize, &[u8]) -> Result<(), String>,
+) -> Result<u64, String> {
     let _runtime = Runtime::start()?;
     let (reader, duration) = open(path)?;
     let mut layout = Layout::current(&reader)?;
     let mut scratch = Vec::new();
     let mut last = None;
     let tolerance = duration / 20;
-    for percent in [12, 23, 34, 45, 56, 67, 78, 89] {
+    for percent in percents {
         let target = duration * percent / 100;
         // 短片的多个目标可能落在同一段关键帧之间，近距离时继续向前读。
         if target.saturating_sub(last.unwrap_or(0)) > 1500 + tolerance {
@@ -428,23 +429,23 @@ pub(super) fn probe(
                 if last.is_none_or(|previous| ms > previous)
                     && (ms + tolerance >= target || step == 32 || eof)
                 {
-                    let (w, h) = layout.display_size();
+                    let size = layout.display_size();
                     with_frame(&sample, &layout, &mut scratch, |stride, plane| {
-                        visit(w, h, stride, plane)
+                        visit(ms, size, stride, plane)
                     })?;
                     if eof {
-                        return Ok(());
+                        return Ok(duration);
                     }
                     last = Some(ms);
                     break;
                 }
             }
             if eof {
-                return Ok(());
+                return Ok(duration);
             }
         }
     }
-    Ok(())
+    Ok(duration)
 }
 
 /// 顺序解码整段视频，按 pace 指定的间隔回调。不小于 GRID_MS 时对齐到固定网格。

@@ -988,9 +988,11 @@ pub(super) fn compare(
 }
 
 /// 汉字之间的空格按画面上的空档决定。模型经常漏掉明显的空档，也会在正常字距处多读一个空格。
+/// 笔画图里空着、marks 却说那里像有笔画时，可能只是缺了字，以模型读到的为准。
 pub(super) fn settle_gaps(
     text: &mut Text,
     ink: &GrayImage,
+    marks: &[bool],
     space: u16,
     is_han: impl Fn(u16) -> bool,
 ) {
@@ -1011,13 +1013,17 @@ pub(super) fn settle_gaps(
             continue;
         };
         let to = (n.at as usize).min(w);
-        let between = &empty[(g.at as usize).min(to)..to];
-        let widest = between
-            .split(|e| !e)
-            .map(<[bool]>::len)
-            .max()
-            .unwrap_or_default();
-        gaps.push((i, next, n.at - g.at, widest as f32));
+        let between = (g.at as usize).min(to)..to;
+        let widest = |empty: &dyn Fn(usize) -> bool| {
+            let (mut run, mut most) = (0, 0);
+            for x in between.clone() {
+                run = if empty(x) { run + 1 } else { 0 };
+                most = most.max(run);
+            }
+            most as f32
+        };
+        let bare = widest(&|x| empty[x] && !marks.get(x).is_some_and(|m| *m));
+        gaps.push((i, next, n.at - g.at, widest(&|x| empty[x]), bare));
     }
     if gaps.len() < 4 {
         return;
@@ -1028,9 +1034,12 @@ pub(super) fn settle_gaps(
     };
     let pitch = median(gaps.iter().map(|g| g.2).collect());
     let usual = median(gaps.iter().map(|g| g.3).collect());
-    for &(i, next, _, widest) in gaps.iter().rev() {
-        let wide = widest >= usual + pitch * 0.2 && widest >= pitch * 0.3;
-        if wide {
+    let wide = |gap: f32| gap >= usual + pitch * 0.2 && gap >= pitch * 0.3;
+    for &(i, next, _, widest, bare) in gaps.iter().rev() {
+        if wide(widest) && !wide(bare) {
+            continue;
+        }
+        if wide(widest) {
             // 有没有空格由画面确认，不影响整行的可信度。
             let at = (text.glyphs[i].at + text.glyphs[next].at) / 2.0;
             let options = vec![(space, 1.0)];

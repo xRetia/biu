@@ -34,17 +34,45 @@ impl Part {
 }
 
 // 按横向像素段做四连通填充，防止透过细描边的斜角把字与背景连在一起。
-fn components(mask: &mut [u8], stride: usize) -> (Vec<Part>, Vec<Range<usize>>) {
+// 另外返回较宽的各块的宽度和上下边界，其中可能有粘连在一起的几个字。
+fn components(mask: &mut [u8], stride: usize) -> (Vec<Part>, Vec<Range<usize>>, Vec<Wide>) {
     let limit = mask.len() / stride;
-    flood(mask, stride, |p| {
-        p.area >= 3 && p.height() <= 144 && p.right - p.left <= 240 && p.height() + 2 < limit
-    })
+    let mut wide = Vec::new();
+    let (parts, runs) = flood(mask, stride, |p| {
+        let width = p.right - p.left;
+        if width >= 14 {
+            wide.push(Wide {
+                width,
+                top: p.top,
+                bottom: p.bottom,
+            });
+        }
+        p.area >= 3 && p.height() <= 144 && width <= 240 && p.height() + 2 < limit
+    });
+    (parts, runs, wide)
+}
+
+struct Wide {
+    width: usize,
+    top: usize,
+    bottom: usize,
+}
+
+impl Wide {
+    /// 占住一行的大部分高度，又比一个字宽得多：几个字连成了一片。上下两行也可能连在一起。
+    fn fills(&self, top: f64, bottom: f64) -> bool {
+        let h = bottom - top;
+        let shared = bottom.min(self.bottom as f64) - top.max(self.top as f64);
+        shared >= h * 0.6
+            && (self.bottom - self.top) as f64 <= h * 3.0
+            && self.width as f64 > h * 1.5
+    }
 }
 
 fn flood(
     mask: &mut [u8],
     stride: usize,
-    keep: impl Fn(&Part) -> bool,
+    mut keep: impl FnMut(&Part) -> bool,
 ) -> (Vec<Part>, Vec<Range<usize>>) {
     let mut parts = Vec::new();
     let mut runs = Vec::new();
@@ -107,6 +135,80 @@ struct Candidate<'a> {
     top: usize,
     bottom: usize,
     parts: Vec<&'a Part>,
+}
+
+impl Candidate<'_> {
+    fn fit(&mut self) {
+        self.top = self.parts.iter().map(|p| p.top).min().unwrap_or(0);
+        self.bottom = self.parts.iter().map(|p| p.bottom).max().unwrap_or(0);
+    }
+
+    fn height(&self) -> usize {
+        self.bottom - self.top
+    }
+
+    /// 两行上下重叠了多少。
+    fn shared(&self, other: &Self) -> usize {
+        let bottom = self.bottom.min(other.bottom);
+        bottom.saturating_sub(self.top.max(other.top))
+    }
+}
+
+/// 上下两行略微倾斜时，靠近交界的点画会同时算进两行。让每个点画归到它上下最近的字那一行。
+/// 分不成上下两行时返回 false，两行都不改。
+fn part_rows<'a>(first: &mut Candidate<'a>, second: &mut Candidate<'a>) -> bool {
+    let within = |p: &Part, row: &Candidate| row.parts.iter().any(|q| std::ptr::eq(*q, p));
+    let (both, upper): (Vec<&Part>, Vec<&Part>) =
+        first.parts.iter().partition(|p| within(p, second));
+    let lower: Vec<&Part> = second
+        .parts
+        .iter()
+        .copied()
+        .filter(|p| !within(p, first))
+        .collect();
+    if upper.is_empty() || lower.is_empty() {
+        return false;
+    }
+    let beside = first.height().min(second.height()) / 2;
+    let gap = |p: &Part, row: &[&Part]| {
+        let near = |reach: usize| {
+            row.iter()
+                .filter(|q| q.left < p.right + reach && p.left < q.right + reach)
+                .map(|q| (q.top.saturating_sub(p.bottom)).max(p.top.saturating_sub(q.bottom)))
+                .min()
+        };
+        // 标点的正上方和正下方没有同一行的笔画，看旁边的字。
+        near(0)
+            .or_else(|| near(beside).filter(|&d| d == 0))
+            .unwrap_or(usize::MAX)
+    };
+    let (mut a, mut b) = (upper.clone(), lower.clone());
+    for p in both {
+        if gap(p, &upper) <= gap(p, &lower) {
+            a.push(p);
+        } else {
+            b.push(p);
+        }
+    }
+    let fitted = |mut parts: Vec<&'a Part>, score| {
+        parts.sort_unstable_by_key(|p| p.left);
+        let mut row = Candidate {
+            score,
+            top: 0,
+            bottom: 0,
+            parts,
+        };
+        row.fit();
+        row
+    };
+    let (a, b) = (fitted(a, first.score), fitted(b, second.score));
+    let h = a.height().min(b.height());
+    let apart = (a.top + a.bottom).abs_diff(b.top + b.bottom) / 2;
+    if a.shared(&b) * 4 > h || apart * 4 < 3 * h {
+        return false;
+    }
+    (*first, *second) = (a, b);
+    true
 }
 
 /// 一行里连续的几个部件，间隔不超过一个字。
@@ -315,7 +417,8 @@ fn candidates<'a>(
             let top = group.iter().map(|p| p.top).min().unwrap();
             let bottom = group.iter().map(|p| p.bottom).max().unwrap();
             let size = (right - left) * (bottom - top);
-            if area * 10 < size || area * 5 > size * 3 {
+            // 特粗的字体笔画能占到六成多，再满就是色块。
+            if area * 10 < size || area * 10 > size * 7 {
                 continue;
             }
             let score = (aligned * h + if projected_row { right - left } else { 0 }) * width
@@ -344,7 +447,7 @@ impl Tone {
     pub(super) const DARK: Self = Self::Dark(90);
 }
 
-fn segment(image: &GrayImage, tone: Tone) -> (Vec<Part>, Vec<Range<usize>>) {
+fn segment(image: &GrayImage, tone: Tone) -> (Vec<Part>, Vec<Range<usize>>, Vec<Wide>) {
     let (width, height) = (image.width() as usize, image.height() as usize);
     // 每边多一列或一行零值，简化连通区域扩展的边界检查。
     let stride = width + 2;
@@ -379,7 +482,7 @@ pub(super) fn probe(image: &GrayImage, tone: Tone, layout: Layout) -> Vec<Row> {
     if width < 16 || height < 8 {
         return Vec::new();
     }
-    let (parts, runs) = segment(image, tone);
+    let (parts, runs, _) = segment(image, tone);
     let mut result: Vec<Row> = Vec::new();
     for line in candidates(&parts, &runs, width, height, layout) {
         let h = line.bottom - line.top;
@@ -549,13 +652,123 @@ impl Line {
     pub(super) fn covers(&self, x: usize, y: usize) -> bool {
         let pad = margin(self.height());
         let (x, y) = (
-            (x + pad * 3).wrapping_sub(self.left),
-            (y + pad).wrapping_sub(self.top),
+            x.wrapping_add(pad * 3).wrapping_sub(self.left),
+            y.wrapping_add(pad).wrapping_sub(self.top),
         );
         x < self.ink.width() as usize
             && y < self.ink.height() as usize
             && self.ink.as_raw()[y * self.ink.width() as usize + x] == 0
     }
+}
+
+/// 同一行字在前后两个画面里的关系。
+pub(super) struct Drift {
+    /// 挪动最多的半个字挪了多远。
+    pub most: usize,
+    pub extent: Extent,
+}
+
+/// 新画面里认出的这一行，比原来的长还是短。
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Extent {
+    Same,
+    Longer,
+    Shorter,
+}
+
+/// 两个画面里的同一小块笔画像不像。
+#[derive(Clone, Copy, PartialEq)]
+enum Likeness {
+    Same,
+    /// 有一边几乎没有笔画。
+    Blank,
+    Different,
+}
+
+/// 两个画面里是不是同一行字，只是整行轻轻挪动或摇摆过。首尾可以有一边没认全。
+pub(super) fn drift(old: &Line, new: &Line) -> Option<Drift> {
+    let h = old.height().max(new.height());
+    let reach = h as isize / 4;
+    if h < 8 {
+        return None;
+    }
+    let wide = |line: &Line| line.right - line.left;
+    let holds = |a: &Line, b: &Line| a.left <= b.left + h / 4 && b.right <= a.right + h / 4;
+    let extent = if wide(old).abs_diff(wide(new)) <= h / 12 + 1 {
+        Extent::Same
+    } else if holds(new, old) {
+        Extent::Longer
+    } else if holds(old, new) {
+        Extent::Shorter
+    } else {
+        return None;
+    };
+    // 有一边没认全时，交界处的字可能缺了偏旁，只比较里面的字。
+    let (left, right) = if extent == Extent::Same {
+        (old.left, old.right)
+    } else {
+        let inner = h / 2;
+        let (left, right) = (
+            old.left.max(new.left) + inner,
+            old.right.min(new.right).saturating_sub(inner),
+        );
+        if right < left + h {
+            return None;
+        }
+        (left, right)
+    };
+    // 大字隔点取样，计算量和字号无关。
+    let step = (h / 24).max(1);
+    let near = |v: usize, by: isize| v.wrapping_add_signed(by);
+    let (top, bottom) = (old.top.min(new.top), old.bottom.max(new.bottom));
+    let compare = |from: usize, dx: isize, dy: isize| {
+        let (mut before, mut after, mut both) = (0, 0, 0);
+        for y in (top..bottom).step_by(step) {
+            for x in (from..(from + h / 2).min(right)).step_by(step) {
+                let (a, b) = (old.covers(x, y), new.covers(near(x, dx), near(y, dy)));
+                before += usize::from(a);
+                after += usize::from(b);
+                both += usize::from(a && b);
+            }
+        }
+        let changed = before + after - 2 * both;
+        let all = before + after - both;
+        let (thin, thick) = (before.min(after), before.max(after));
+        // 发光时强时弱，笔画会一粗一细，这时细的应该几乎全在粗的里面。
+        if changed * 3 <= all.max(9) || (changed * 2 <= all && (thin - both) * 8 <= thin) {
+            Likeness::Same
+        } else if thin * 4 <= thick {
+            Likeness::Blank
+        } else {
+            Likeness::Different
+        }
+    };
+    // 步长要明显小于笔画的粗细，否则挪动落在两步之间就对不上。
+    let fine = (h / 40).max(1);
+    let mut offsets: Vec<(isize, isize)> = (-reach..=reach)
+        .step_by(fine)
+        .flat_map(|dy| (-reach..=reach).step_by(fine).map(move |dx| (dx, dy)))
+        .collect();
+    let mut last = (0, 0);
+    let (mut most, mut blank, mut total) = (0, 0, 0);
+    for from in (left..right).step_by(h / 2) {
+        total += 1;
+        // 没动过的字按没动算。摇摆时相邻的字挪动得差不多，从前一处的位移开始找。
+        let still = compare(from, 0, 0);
+        if still == Likeness::Blank {
+            blank += 1;
+        } else if still == Likeness::Different {
+            let (x, y) = last;
+            offsets.sort_by_key(|(dx, dy)| (dx - x).abs().max((dy - y).abs()));
+            last = offsets
+                .iter()
+                .copied()
+                .find(|&(dx, dy)| compare(from, dx, dy) == Likeness::Same)?;
+            most = most.max(last.0.unsigned_abs().max(last.1.unsigned_abs()));
+        }
+    }
+    // 粘在一起的几个字可能整个没认出来，大部分字对得上才算同一行。
+    (blank * 3 <= total).then_some(Drift { most, extent })
 }
 
 // 单行模型统一缩放到固定字高，左右额外留出笔画边界，避免首尾偏旁贴边。
@@ -579,12 +792,24 @@ impl Band {
     }
 }
 
-fn extract(image: &GrayImage, tone: Tone, expected: &[Band], layout: Layout) -> (usize, Vec<Line>) {
+/// 一次分行的结果。
+#[derive(Default)]
+pub(super) struct Located {
+    /// 成行程度的评分，用来比较同一画面的两种二值化结果。
+    pub score: usize,
+    /// 这些字在输入图中是浅色。
+    pub bright: bool,
+    /// 最可能的一至两行字幕。
+    pub lines: Vec<Line>,
+    /// 字幕所在的行里有几个字连成一片，可能因此漏字。
+    pub glued: bool,
+}
+
+fn extract(image: &GrayImage, tone: Tone, expected: &[Band], layout: Layout) -> Located {
     let (width, height) = (image.width() as usize, image.height() as usize);
     let stride = width + 2;
-    let (parts, runs) = segment(image, tone);
-    let mut score = 0;
-    let mut result: Vec<Line> = Vec::new();
+    let (parts, runs, wide) = segment(image, tone);
+    let mut rows: Vec<Candidate> = Vec::new();
     let mut found = candidates(&parts, &runs, width, height, layout);
     let expects = |top, bottom| expected.iter().any(|band| band.holds(top, bottom));
     for line in &mut found {
@@ -594,23 +819,51 @@ fn extract(image: &GrayImage, tone: Tone, expected: &[Band], layout: Layout) -> 
         }
     }
     found.sort_by_key(|l| std::cmp::Reverse(l.score));
-    for line in found {
-        if result
-            .iter()
-            .any(|r| line.top - 1 < r.bottom && line.bottom - 1 > r.top)
-        {
-            continue;
-        }
-        // 同一屏的两行歌词总是相邻，远处的线条属于画面。
-        if let Some(first) = result.first() {
+    for mut line in found {
+        if let Some(first) = rows.first_mut() {
+            if first.shared(&line) > 0
+                && !(expects(line.top, line.bottom) && part_rows(first, &mut line))
+            {
+                continue;
+            }
+            // 同一屏的两行歌词总是相邻，远处的线条属于画面。
             let apart = (line.top + line.bottom).abs_diff(first.top + first.bottom) / 2;
+            // 整块居中的字幕，两行一样大，很小的字也属于画面。落在空着的那一行里的，
+            // 是只认出了半截的字。
+            let middle = (line.top + line.bottom) as f64 / 2.0;
+            let half = || {
+                expected.iter().any(|b| {
+                    let (top, bottom) = (b.mid - b.height / 2.0, b.mid + b.height / 2.0);
+                    let shared = bottom.min(first.bottom as f64) - top.max(first.top as f64);
+                    shared * 6.0 <= b.height && (top..bottom).contains(&middle)
+                })
+            };
+            // 紧贴在歌词上方、只占一小段的小字是注音。
+            let wide = |l: &Candidate| {
+                let right = l.parts.iter().map(|p| p.right).max().unwrap_or(0);
+                right.saturating_sub(l.parts[0].left)
+            };
+            let ruby = || {
+                line.bottom <= first.top
+                    && first.top - line.bottom < line.height()
+                    && wide(&line) * 3 < wide(first) * 2
+            };
+            let tiny = line.height() * 2 < first.height() && (expected.len() > 2 || ruby());
             if expects(first.top, first.bottom)
                 && !expects(line.top, line.bottom)
-                && apart * 2 > 5 * first.height()
+                && (apart * 2 > 5 * first.height() || tiny && !half())
             {
                 continue;
             }
         }
+        rows.push(line);
+        if rows.len() == 2 {
+            break;
+        }
+    }
+    let mut score = 0;
+    let mut result: Vec<Line> = Vec::new();
+    for line in rows {
         let left = line.parts[0].left;
         let right = line.parts.iter().map(|p| p.right).max().unwrap();
         let h = line.bottom - line.top;
@@ -634,35 +887,40 @@ fn extract(image: &GrayImage, tone: Tone, expected: &[Band], layout: Layout) -> 
             bottom: line.bottom - 1,
             ink: crop,
         });
-        if result.len() == 2 {
-            break;
-        }
     }
     result.sort_unstable_by_key(|line| line.top);
-    (score, result)
+    let known = expected
+        .iter()
+        .map(|b| (b.mid - b.height / 2.0, b.mid + b.height / 2.0));
+    let found = result.iter().map(|l| (l.top as f64, l.bottom as f64));
+    let glued = known
+        .chain(found)
+        .any(|(top, bottom)| wide.iter().any(|w| w.fills(top, bottom)));
+    Located {
+        score,
+        bright: matches!(tone, Tone::Bright(_)),
+        lines: result,
+        glued,
+    }
 }
 
-/// 找出最可能的一至两行字幕，同时返回这些字在输入图中是浅色还是深色。
-/// 另外给出成行程度的评分，用来比较同一画面的两种二值化结果。layout 是字幕的排法。
-pub(super) fn locate(
-    image: &GrayImage,
-    expected: &[Band],
-    layout: Layout,
-) -> (usize, bool, Vec<Line>) {
+/// 找出最可能的一至两行字幕。layout 是字幕的排法。
+pub(super) fn locate(image: &GrayImage, expected: &[Band], layout: Layout) -> Located {
     if !(16..=1536).contains(&image.width()) || !(8..=1000).contains(&image.height()) {
-        return (0, false, Vec::new());
+        return Located::default();
     }
     let dark = extract(image, Tone::DARK, expected, layout);
     let pixels = &image.as_raw()[..(image.width() * image.height()) as usize];
     // 二值化已统一为白底黑字，只有近乎纯黑的原画面还需要尝试反色。
     if pixels.iter().all(|&p| p == 0 || p == 255)
-        && (!dark.1.is_empty() || pixels.iter().filter(|&&p| p == 255).count() * 10 > pixels.len())
+        && (!dark.lines.is_empty()
+            || pixels.iter().filter(|&&p| p == 255).count() * 10 > pixels.len())
     {
-        return (dark.0, false, dark.1);
+        return dark;
     }
     let bright = extract(image, Tone::BRIGHT, expected, layout);
     // 同一短句的实心字与反色描边有时都能成行，选择被描边包住的较小字形。
-    if dark.1.len() == bright.1.len() && !dark.1.is_empty() {
+    if dark.lines.len() == bright.lines.len() && !dark.lines.is_empty() {
         let inside = |a: &Line, b: &Line| {
             let (a, b) = (&a.ink, &b.ink);
             b.width() > a.width()
@@ -670,17 +928,18 @@ pub(super) fn locate(
                 && b.width() - a.width() <= a.height() / 2
                 && b.height() - a.height() <= a.height() / 3
         };
-        if dark.1.iter().zip(&bright.1).all(|(a, b)| inside(a, b)) {
-            return (dark.0, false, dark.1);
+        let pairs = || dark.lines.iter().zip(&bright.lines);
+        if pairs().all(|(a, b)| inside(a, b)) {
+            return dark;
         }
-        if dark.1.iter().zip(&bright.1).all(|(a, b)| inside(b, a)) {
-            return (bright.0, true, bright.1);
+        if pairs().all(|(a, b)| inside(b, a)) {
+            return bright;
         }
     }
-    if bright.0 > dark.0 {
-        (bright.0, true, bright.1)
+    if bright.score > dark.score {
+        bright
     } else {
-        (dark.0, false, dark.1)
+        dark
     }
 }
 
@@ -725,7 +984,7 @@ mod tests {
     use super::*;
 
     fn locate(image: &GrayImage) -> Vec<GrayImage> {
-        let rows = super::locate(image, &[], Layout::Centred).2;
+        let rows = super::locate(image, &[], Layout::Centred).lines;
         rows.into_iter().map(|line| line.ink).collect()
     }
 
@@ -777,7 +1036,7 @@ mod tests {
                 }
             }
         }
-        let column = super::locate(&image, &[], Layout::Column).2;
+        let column = super::locate(&image, &[], Layout::Column).lines;
         assert_eq!(column.len(), 1);
         let ink = &column[0].ink;
         let marked = |x: &u32| (0..ink.height()).any(|y| ink[(*x, y)][0] == 0);
@@ -804,6 +1063,103 @@ mod tests {
         assert_eq!(lines[0].width(), lines[1].width() + 10);
         assert!(lines[0].width() < 130);
         assert!(lines.iter().all(|line| line[(0, 0)][0] == 255));
+    }
+
+    fn paint(image: &mut GrayImage, left: u32, top: u32, width: u32, height: u32) {
+        for y in top..top + height {
+            for x in left..left + width {
+                image[(x, y)][0] = 0;
+            }
+        }
+    }
+
+    // 上下两行各六个字，整体倾斜，行框上下重叠。下面一行后几个字顶上有一点，伸进了上面一行。
+    #[test]
+    fn two_tilted_rows_that_overlap_are_told_apart() {
+        let mut image = GrayImage::from_pixel(320, 100, image::Luma([255]));
+        for (row, top) in [(0, 14), (1, 44)] {
+            for i in 0..6 {
+                let (x, y) = (74 + i * 30, top + i * 2);
+                paint(&mut image, x, y, 22, 3);
+                paint(&mut image, x, y + 19, 22, 3);
+                paint(&mut image, x, y, 3, 22);
+                paint(&mut image, x + 19, y, 3, 22);
+                paint(&mut image, x + 6, y + 9, 10, 3);
+                if row == 1 && i >= 2 {
+                    paint(&mut image, x + 9, y - 5, 4, 3);
+                }
+            }
+        }
+        let band = |mid| Band { mid, height: 32.0 };
+        let known = [band(30.0), band(60.0)];
+        let found = super::locate(&image, &known, Layout::Centred);
+        let ink: Vec<_> = found
+            .lines
+            .iter()
+            .map(|l| l.ink.as_raw().iter().filter(|&&p| p == 0).count())
+            .collect();
+        let all = image.as_raw().iter().filter(|&&p| p == 0).count();
+        let dots = 4 * 4 * 3;
+        assert_eq!(ink, [(all - dots) / 2, (all + dots) / 2]);
+    }
+
+    #[test]
+    fn tiny_words_next_to_a_known_row_are_scenery() {
+        let draw = |top: u32, count: u32| {
+            let mut image = caption(1, 0, 255);
+            for i in 0..count {
+                paint(&mut image, 90 + i * 8, top, 6, 2);
+                paint(&mut image, 90 + i * 8, top, 2, 9);
+                paint(&mut image, 90 + i * 8, top + 7, 6, 2);
+            }
+            image
+        };
+        let band = |mid| Band { mid, height: 22.0 };
+        let read = |image: &GrayImage, known: &[Band]| -> Vec<_> {
+            let found = super::locate(image, known, Layout::Centred).lines;
+            found.iter().map(|l| (l.top, l.bottom)).collect()
+        };
+        let image = draw(50, 8);
+        let rows = |known: &[Band]| read(&image, known);
+        // 整块居中、有时一行有时两行的字幕。
+        assert_eq!(rows(&[band(23.0), band(7.0), band(39.0)]), [(12, 34)]);
+        // 普通字幕下面的小字可能是译文。
+        assert_eq!(rows(&[band(23.0)]), [(12, 34), (50, 59)]);
+        // 翻转过来，小字在歌词上方。紧贴着、只占一小段的是注音。
+        let over = |top| image::imageops::flip_vertical(&draw(top, 6));
+        let tall = image.height() as usize;
+        let known = [band(tall as f64 - 23.0)];
+        let main = (tall - 34, tall - 12);
+        assert_eq!(read(&over(38), &known), [main]);
+        assert_eq!(read(&over(50), &known), [(tall - 59, tall - 50), main]);
+    }
+
+    #[test]
+    fn a_row_that_moved_is_recognised_even_when_a_part_was_missed() {
+        let line = |left: u32, top: u32, glyphs: std::ops::Range<u32>| {
+            let mut image = GrayImage::from_pixel(400, 80, image::Luma([255]));
+            for i in glyphs {
+                let (x, y) = (left + i * 30, top);
+                paint(&mut image, x, y, 22, 3);
+                paint(&mut image, x, y + 21, 22, 3);
+                paint(&mut image, x + i * 5 % 15, y, 4, 24);
+                paint(&mut image, x + 18, y, 4, 24);
+            }
+            super::locate(&image, &[], Layout::Free).lines.remove(0)
+        };
+        let whole = line(100, 20, 0..7);
+        let seen = |other: &Line| drift(&whole, other).map(|d| (d.most, d.extent));
+        assert_eq!(seen(&line(100, 20, 0..7)), Some((0, Extent::Same)));
+        assert_eq!(seen(&line(100, 24, 0..7)), Some((4, Extent::Same)));
+        assert_eq!(seen(&line(100, 24, 0..5)), Some((4, Extent::Shorter)));
+        let short = line(100, 24, 2..7);
+        assert_eq!(
+            drift(&short, &whole).map(|d| d.extent),
+            Some(Extent::Longer)
+        );
+        // 挪得太远，或者换了字。
+        assert_eq!(seen(&line(100, 32, 0..7)), None);
+        assert_eq!(seen(&line(70, 20, 1..8)), None);
     }
 
     #[test]

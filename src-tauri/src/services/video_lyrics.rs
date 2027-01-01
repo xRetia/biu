@@ -326,6 +326,11 @@ pub fn release(id: &str) {
     }
 }
 
+/// 启动时调用，此时还没有提取任务。
+pub fn sweep(cache: &Path) {
+    online::sweep(cache);
+}
+
 pub fn shutdown() {
     let mut state = session();
     state.generation = state.generation.wrapping_add(1);

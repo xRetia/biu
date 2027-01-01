@@ -44,6 +44,10 @@ pub fn run() {
                 services::bili::init_cookie_store(data_dir.join("cookies.json"));
                 services::furigana::init(data_dir.join("furigana-dict"), app.handle().clone());
             }
+            #[cfg(windows)]
+            if let Ok(cache) = app.path().app_cache_dir() {
+                services::video_lyrics::sweep(&cache);
+            }
             app.manage(AppState::new(0.8));
             app.manage(services::download::DownloadManager::new(app.handle().clone()));
             app.manage(services::syncplay::SyncplayManager::new());

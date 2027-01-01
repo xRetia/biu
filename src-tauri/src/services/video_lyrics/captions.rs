@@ -10,7 +10,7 @@ use image::GrayImage;
 use super::{
     auto_region::Place,
     frames::{self, Contrast, Crop, Grid, Region},
-    lines::{self, Band, Layout, Line},
+    lines::{self, Band, Extent, Layout, Line},
 };
 
 /// 合成画面的间隔。相邻帧几乎相同，间隔更短只增加开销。
@@ -29,8 +29,16 @@ const GHOST_MS: u64 = 120;
 const MASK_MS: u64 = 500;
 /// 屏幕上已有字幕时，新笔画要在原处停留这么久才算字幕。
 const SETTLE_MS: u64 = 240;
+/// 摇摆的字幕偶尔有几帧认不全，连续这么久对不上才算换了句。
+const SWAY_MS: u64 = 200;
+/// 不再挪动超过这段时间，就按静止的字幕处理。
+const REST_MS: u64 = 600;
+/// 摇摆时同一行连续这么久没认全，就当作换了句。
+const MISS_MS: u64 = 2000;
 /// 已有字幕中的个别字被替换时，要排除缓慢移动的背景，确认时间更长。
 const REPLACE_MS: u64 = 400;
+/// 合成过这么多帧，背景基本已经压掉。
+const STEADY: u32 = 5;
 /// 半个字至少有这么多笔画点，才能判断它是否离开。
 const SOLID: u16 = 6;
 
@@ -42,11 +50,16 @@ pub(super) struct Row {
     pub single: GrayImage,
     /// 笔画图，白底黑字。
     pub ink: GrayImage,
+    /// 每一列有没有像笔画的亮处。几个字连成一片时笔画图里会缺字，要靠它区分缺字和空格。
+    /// 竖排逐字摆正的为空。
+    pub marks: Vec<bool>,
     /// 行中心、行高占选区高度的比例，用于剔除位置不符的画面文字。
     pub mid: f32,
     pub height: f32,
     /// 竖排逐字摆正时量出的每个字前面空没空一格。横排为空。
     pub spaced: Vec<bool>,
+    /// 字幕都居中，这一行却短短一截偏在一边，另一边是空的。多半是画面里的字。
+    pub astray: bool,
 }
 
 pub(super) struct Caption {
@@ -100,13 +113,26 @@ impl Tally {
 }
 
 /// 一次分行的结果。
+#[derive(Clone)]
 struct Found {
     bright: bool,
     /// 白字压在同样明亮的背景上，只靠一圈浅色描边区分。
     faint: bool,
+    /// 发光的字只有最亮的部分才是笔画时，区分笔画的阈值。
+    strict: Option<u8>,
     lines: Vec<Line>,
+    /// 每行左右居中。
+    centred: bool,
+    /// 已知的几处歌词在分行图里的位置。
+    known: Vec<Band>,
     /// 分行图相对选区原像素的缩放。
     scale: f64,
+}
+
+impl Found {
+    fn width(&self) -> usize {
+        self.lines.iter().map(|l| l.right - l.left).sum()
+    }
 }
 
 struct Patch {
@@ -116,6 +142,8 @@ struct Patch {
     bottom: usize,
     width: usize,
     height: usize,
+    /// 选区的竖直中线在这张图里的位置。
+    centre: f64,
 }
 
 struct Held {
@@ -124,7 +152,12 @@ struct Held {
     grown: u64,
     bright: bool,
     faint: bool,
+    strict: Option<u8>,
+    /// 刚看到时，区分笔画的阈值比字色暗多少。
+    gap: f32,
     lines: Vec<Line>,
+    /// 已知每一行歌词应有的上下边界，只认出半截字时用来补全。
+    rooms: Vec<Option<(usize, usize)>>,
     grid: Grid,
     /// 分行图相对选区原像素的缩放。
     scale: f64,
@@ -141,6 +174,9 @@ struct Held {
     clear: bool,
     ink_level: f32,
     rim_level: f32,
+    /// 合成图里并进了几帧，其中字色最多比 ink_level 暗多少。
+    merged: u32,
+    dip: f32,
     /// 字幕出现之前的画面，用来分辨哪些图案本来就在。
     before: Option<Vec<u8>>,
     /// 每半个字原有的笔画点数。
@@ -151,6 +187,19 @@ struct Held {
     passed: Vec<Pair>,
     /// 第一个字开始离开时的合成图和单帧，里面还没有混入离开之后的画面。
     intact: Option<(Vec<u8>, Vec<u8>)>,
+    /// 整行在轻轻摇摆时，最初的位置。摇摆的画面叠在一起会糊，不合成。
+    home: Option<Vec<usize>>,
+    /// 最近一次挪动的时刻。
+    moved_at: u64,
+    /// 摇摆途中更清楚的一帧，输出时用它的图。
+    best: Option<Box<Held>>,
+    /// 从什么时候起一直没有认全。
+    lacking: Option<u64>,
+    /// 其中少了一整行的，从什么时候开始。
+    missing: Option<u64>,
+    /// 刚刚多认出一截，这是之前的字。下一帧没有再认出来就退回去，每句只退一次。
+    sure: Option<Box<Held>>,
+    doubted: bool,
     dying: Option<u64>,
     partial: Option<u64>,
     fuse_at: u64,
@@ -192,7 +241,10 @@ impl Held {
         let Found {
             bright,
             faint,
+            strict,
             lines,
+            centred,
+            known,
             scale,
         } = found;
         let least = if faint { 24 } else { 36 };
@@ -266,7 +318,8 @@ impl Held {
         for p in &pairs {
             whole[p.chunk as usize] += 1;
         }
-        let patch = Patch::around(&lines, scale, crop);
+        let rooms = rooms(&lines, &known);
+        let patch = Patch::around(&lines, &rooms, scale, crop, centred);
         let first = crop
             .part(patch.left, patch.top, patch.right, patch.bottom)
             .resize(patch.width, patch.height)?
@@ -276,7 +329,10 @@ impl Held {
             grown: time,
             bright,
             faint,
+            strict,
+            gap: 0.0,
             lines,
+            rooms,
             grid,
             scale,
             pairs,
@@ -289,11 +345,20 @@ impl Held {
             clear: false,
             ink_level: 0.0,
             rim_level: 0.0,
+            merged: 0,
+            dip: 0.0,
             before: None,
             whole,
             left_at: vec![None; chunks],
             passed: Vec::new(),
             intact: None,
+            home: None,
+            moved_at: time,
+            best: None,
+            lacking: None,
+            missing: None,
+            sure: None,
+            doubted: false,
             dying: None,
             partial: None,
             fuse_at: time + FUSE_MS,
@@ -301,6 +366,10 @@ impl Held {
             pending: None,
         };
         (held.ink_level, held.rim_level) = held.levels(luma);
+        if let Some(c) = strict {
+            let cut = if bright { c } else { 255 - c };
+            held.gap = (held.ink_level - f32::from(cut)).abs();
+        }
         Ok(Some(held))
     }
 
@@ -375,6 +444,9 @@ impl Held {
     }
 
     fn fuse(&mut self, time: u64, crop: &Crop, luma: &[u8]) -> Result<(), String> {
+        if self.home.is_some() {
+            return Ok(());
+        }
         // 首帧常把一小块背景当成笔画。连续几次都不见的点不再参与判断。
         let gone: Vec<bool> = self.pairs.iter().map(|p| !self.present(luma, p)).collect();
         let mut gone = gone.into_iter();
@@ -401,11 +473,21 @@ impl Held {
             .part(p.left, p.top, p.right, p.bottom)
             .resize(p.width, p.height)?
             .into_raw();
-        let clear = !self.clear && time >= self.start + BLEND_MS;
+        let mut clear = !self.clear && time >= self.start + BLEND_MS;
+        // 刚出现时背景更干净，就不重来。之后换成和字一样亮的背景，字会看不清。
+        let worse = if self.bright {
+            rim - self.rim_level
+        } else {
+            self.rim_level - rim
+        };
+        if clear && worse > 24.0 {
+            (self.clear, clear) = (true, false);
+        }
         if gain > 10.0 || clear {
             // 还在淡入，或者前一句刚刚淡完，它的描边会留在合成图里。以更清楚的画面重新开始。
             self.clear |= clear;
             (self.ink_level, self.rim_level) = (ink, rim);
+            (self.merged, self.dip) = (0, 0.0);
             self.fused.copy_from_slice(&next);
             self.single = next;
             self.recent.clear();
@@ -413,6 +495,7 @@ impl Held {
         }
         // 下一句淡入时，这一句往往还看得清。最近几帧先放着，确认字幕没有马上结束再合成。
         self.recent.push_back(next);
+        self.dip = self.dip.min(gain);
         if self.recent.len() <= LAG {
             return Ok(());
         }
@@ -429,15 +512,21 @@ impl Held {
             }
         }
         self.single = next;
+        self.merged += 1;
+        if self.merged >= STEADY {
+            self.best = None;
+        }
         Ok(())
     }
 
+    /// even 表示选区左右对称，它的中线就是画面的中线。
     /// after 是字幕消失之后的画面。前后两句有相同的字时没有意义，由调用方传 None。
     fn finish(
         mut self,
         end: u64,
         region_height: usize,
         layout: Layout,
+        even: bool,
         after: Option<&[u8]>,
     ) -> Caption {
         self.restore_swept();
@@ -475,7 +564,7 @@ impl Held {
                 }
             })
             .collect();
-        let mut found = lines::locate(&binary, &known, layout).2;
+        let mut found = lines::locate(&binary, &known, layout).lines;
         let mut rows = Vec::new();
         for (i, line) in self.lines.iter().enumerate() {
             let map = |v: usize, origin: usize| {
@@ -498,15 +587,52 @@ impl Held {
                 // 背景和字色接近时，合成图里可能认不出首尾的字，也可能把背景当成字。
                 // 以逐帧核对过的笔画为准，首尾只多留一个偏旁的宽度。
                 let tall = core.bottom - core.top;
-                l = l.max(core.reach.0.saturating_sub(tall / 3)).min(core.left);
-                r = r.min(core.reach.1 + tall / 3).max(core.right);
+                let mut reach = core.reach;
+                // 强光里的字和旁边反差很小，逐帧核对不到；字距慢慢拉开时，两头的字一直在挪。
+                // 首帧和合成图认出了同样的范围，又正好居中，就以它为准。白字压在同样明亮的
+                // 背景上时，两边的背景也会像字，不能这样放宽。
+                let both = (l.max(left), r.min(right));
+                let centred = layout == Layout::Centred
+                    && !self.faint
+                    && (both.0 + both.1).abs_diff((p.centre * 2.0) as usize) * 5 <= tall * 3;
+                if self.strict.is_some() || centred {
+                    reach = (reach.0.min(both.0), reach.1.max(both.1));
+                }
+                l = l.max(reach.0.saturating_sub(tall / 3)).min(core.left);
+                r = r.min(reach.1 + tall / 3).max(core.right);
                 let slack = tall / 8;
                 (t, b) = (
                     t.max(core.top.saturating_sub(slack)),
                     b.min(core.bottom + slack),
                 );
             }
+            // 发光的字上下粘连时，一行可能只认出半截，按整行字的高度裁图。
+            let room = self.rooms[i].map(|(top, bottom)| (map(top, p.top), map(bottom, p.top)));
+            if let Some((top, bottom)) = room.filter(|&room| partial(b.saturating_sub(t), room)) {
+                // 字号本来就小的一行，上下是空的。
+                if top < t && inked(&binary, l..r, top..t) > 0.03 {
+                    t = top;
+                }
+                if bottom > b && inked(&binary, l..r, b..bottom) > 0.03 {
+                    b = bottom;
+                }
+            }
             let h = b.saturating_sub(t).max(1);
+            // 居中的一行偏在一边，缺的那一边多半还有字，只是和背景一样亮而没有认出来。
+            // 偏得不多时也可能是标点或者排版造成的，那一边是暗的就不动。
+            let around = (p.centre * 2.0) as usize;
+            let lean = (l + r).abs_diff(around);
+            let mut astray = false;
+            if layout == Layout::Centred && lean * 5 > h * 3 {
+                let (from, to) = (around.saturating_sub(r), around.saturating_sub(l));
+                let empty = if from < l { from..l } else { r..to };
+                let lit = inked(&binary, empty, t..b) > 0.2;
+                let far = lean * 5 > h * 6;
+                astray = even && far && !lit && lean * 2 > r - l;
+                if far || lit {
+                    (l, r) = (l.min(from), r.max(to));
+                }
+            }
             let (mx, my) = (h / 3, (h / 8).max(2));
             let (x0, y0) = (l.saturating_sub(mx), t.saturating_sub(my));
             let (x1, y1) = ((r + mx).min(p.width), (b + my).min(p.height));
@@ -521,17 +647,27 @@ impl Held {
                 let (x, y) = (x0 as u32 + x, y0 as u32 + y);
                 let here = better
                     .as_ref()
+                    .filter(|f| (f.left..f.right).contains(&(x as usize)))
                     .map_or(binary[(x, y)][0] == 0, |f| f.covers(x as usize, y as usize));
                 image::Luma([if here { 0 } else { 255 }])
             });
+            let marks = (x0..x1)
+                .map(|x| {
+                    // 一直亮到上下边缘的是背景，字不会碰到边缘。
+                    let lit = |y: usize| binary[(x as u32, y as u32)][0] == 0;
+                    !lit(y0) && !lit(y1 - 1) && (y0..y1).any(lit)
+                })
+                .collect();
             let part = |v: usize| (v as f64 / zoom + p.top as f64) / region_height as f64;
             rows.push(Row {
                 fused: cut(&fused),
                 single: cut(&single),
                 ink,
+                marks,
                 mid: ((part(t) + part(b)) / 2.0) as f32,
                 height: (part(b) - part(t)) as f32,
                 spaced: Vec::new(),
+                astray,
             });
         }
         Caption {
@@ -684,10 +820,14 @@ impl Held {
         };
         // 用更严的阈值区分笔画，避免文字隔着柔和的描边与背后的图案粘连。
         let strict = self.rim_level + (self.ink_level - self.rim_level) * 0.75;
-        let cut = if self.faint {
-            strict
-        } else {
-            (self.ink_level + self.rim_level) / 2.0
+        let middle = (self.ink_level + self.rim_level) / 2.0;
+        // 发光忽明忽暗，阈值跟着合成图里的字色走。
+        let margin = self.gap - self.dip;
+        let cut = match self.strict {
+            Some(_) if bright => (self.ink_level - margin).max(middle),
+            Some(_) => (self.ink_level + margin).min(middle),
+            None if self.faint => strict,
+            None => middle,
         };
         let binary = mask(cut);
         if self.faint {
@@ -763,7 +903,13 @@ impl Held {
 }
 
 impl Patch {
-    fn around(lines: &[Line], scale: f64, crop: &Crop) -> Self {
+    fn around(
+        lines: &[Line],
+        rooms: &[Option<(usize, usize)>],
+        scale: f64,
+        crop: &Crop,
+        centred: bool,
+    ) -> Self {
         let h = lines.iter().map(Line::height).max().unwrap_or(1);
         let small = lines.iter().map(Line::height).min().unwrap_or(1);
         let to = |v: usize| (v as f64 / scale) as usize;
@@ -772,6 +918,21 @@ impl Patch {
         let right = lines.iter().map(|l| l.right).max().unwrap_or(0);
         let top = lines.iter().map(|l| l.top).min().unwrap_or(0);
         let bottom = lines.iter().map(|l| l.bottom).max().unwrap_or(0);
+        let (top, bottom) = lines
+            .iter()
+            .zip(rooms)
+            .filter_map(|(line, room)| room.filter(|&room| partial(line.height(), room)))
+            .fold((top, bottom), |(t, b), room| (t.min(room.0), b.max(room.1)));
+        // 居中的字幕偏在一边，多半是另一边有字和背景分不开，两边取同样远。
+        let whole = (crop.width as f64 * scale) as usize;
+        let (left, right) = if centred && (left + right).abs_diff(whole) * 5 > h * 3 {
+            (
+                left.min(whole.saturating_sub(right)),
+                right.max(whole.saturating_sub(left)),
+            )
+        } else {
+            (left, right)
+        };
         // 首尾各留一个半字，给首帧没认出的字和后来的重新定位留出余量。
         let (left, right) = (to(left.saturating_sub(h * 3 / 2)), edge(right + h * 3 / 2));
         let (top, bottom) = (to(top.saturating_sub(h / 2)), edge(bottom + h / 2));
@@ -784,10 +945,61 @@ impl Patch {
             top,
             right,
             bottom,
+            centre: (crop.width as f64 / 2.0 - left as f64) * zoom,
             width: (((right - left) as f64 * zoom).round() as usize).max(8),
             height: (((bottom - top) as f64 * zoom).round() as usize).max(8),
         }
     }
+}
+
+/// 一行的高度明显不到已知的行高，多半只认出了半截字。
+fn partial(height: usize, room: (usize, usize)) -> bool {
+    height * 4 < (room.1 - room.0) * 3
+}
+
+/// 一块区域里有多大比例和字一样亮。
+fn inked(binary: &GrayImage, xs: Range<usize>, ys: Range<usize>) -> f64 {
+    let (width, height) = (binary.width() as usize, binary.height() as usize);
+    let (xs, ys) = (xs.start..xs.end.min(width), ys.start..ys.end.min(height));
+    let area = xs.len() * ys.len();
+    let dark = |y: usize| {
+        let row = &binary.as_raw()[y * width..][..width];
+        row[xs.clone()].iter().filter(|&&p| p == 0).count()
+    };
+    if area == 0 {
+        return 0.0;
+    }
+    ys.map(dark).sum::<usize>() as f64 / area as f64
+}
+
+/// 每一行对应哪一处已知的歌词，返回那里的上下边界。
+fn rooms(lines: &[Line], known: &[Band]) -> Vec<Option<(usize, usize)>> {
+    let middle = |l: &Line| (l.top + l.bottom) as f64 / 2.0;
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            let free = |b: &&Band| {
+                let (top, bottom) = (b.mid - b.height / 2.0, b.mid + b.height / 2.0);
+                let clear = lines.iter().enumerate().all(|(k, other)| {
+                    let shared = bottom.min(other.bottom as f64) - top.max(other.top as f64);
+                    k == i || shared * 6.0 <= b.height
+                });
+                clear && (top..bottom).contains(&middle(line))
+            };
+            known
+                .iter()
+                .filter(free)
+                .min_by(|a, b| {
+                    let far = |b: &Band| (b.mid - middle(line)).abs();
+                    far(a).total_cmp(&far(b))
+                })
+                .map(|b| {
+                    let (top, bottom) = (b.mid - b.height / 2.0, b.mid + b.height / 2.0);
+                    (top.max(0.0) as usize, bottom as usize)
+                })
+        })
+        .collect()
 }
 
 fn signed(luma: &[u8], ink: usize, rim: usize, bright: bool) -> i16 {
@@ -833,6 +1045,8 @@ pub(super) struct Tracker {
     floor: u64,
     /// 刚被舍弃的短暂候选。逐字居中展开时，每个中间状态只存在很短时间。
     ghost: Option<(u64, u64, usize, usize)>,
+    /// 摇摆的字幕对不上以后认出的是哪些字、从什么时候开始。
+    coming: Option<(u64, Vec<Line>)>,
     probe_at: u64,
 }
 
@@ -859,6 +1073,7 @@ impl Tracker {
             held: None,
             floor: 0,
             ghost: None,
+            coming: None,
             probe_at: 0,
         }
     }
@@ -884,10 +1099,19 @@ impl Tracker {
         }
         let mut luma = std::mem::take(&mut self.spare);
         crop.thumb(&mut luma)?;
-        let mut fresh = false;
+        let mut fresh = None;
+        let mut since = None;
         if let Some(held) = &mut self.held {
-            match held.check(time, &luma) {
+            let state = held.check(time, &luma);
+            if time >= held.moved_at + REST_MS {
+                held.home = None;
+            }
+            // 有一行已经走了、另一行还在摇摆时，从少了一行的时候算起。
+            let missing = held.missing;
+            let first = |t: u64| missing.map_or(t, |since| since.min(t));
+            match state {
                 State::Alive => {
+                    (held.lacking, held.missing, held.sure) = (None, None, None);
                     // 等待确认是否换了字时先不合成，避免把两个字叠在一起。
                     let settled = held
                         .pending
@@ -905,23 +1129,153 @@ impl Tracker {
                 }
                 State::Unsure => {}
                 State::Gone(end) => {
-                    closed = self.close(end, Some(&luma));
-                    fresh = true;
+                    let end = first(end);
+                    let mut found = self.find(&crop, true)?;
+                    if self.follow(time, &crop, &luma, found.as_ref())? {
+                        self.coming = None;
+                    } else {
+                        let swaying = self.swaying();
+                        self.note_coming(time, end, found.as_ref());
+                        if !swaying || found.is_none() || time >= end + SWAY_MS {
+                            closed = self.close(end, Some(&luma));
+                            let coming = self.coming.take();
+                            since = coming.filter(|_| swaying).map(|c| c.0);
+                            // 收紧的阈值是给刚才那一句的。下一句用平常的阈值也认得全，就不再收紧。
+                            if let Some(narrow) = found.take_if(|f| f.strict.is_some()) {
+                                let plain = self.find(&crop, true)?;
+                                let fuller = |f: &Found| {
+                                    narrow.width() > f.width() + narrow.lines[0].height() / 2
+                                };
+                                found = plain.filter(|f| !fuller(f)).or(Some(narrow));
+                            }
+                            fresh = Some(found);
+                        }
+                    }
                 }
-                State::Changed(at) => closed = self.suspect(time, &crop, &luma, at)?,
+                State::Changed(at) => {
+                    let at = first(at);
+                    closed = self.suspect(time, &crop, &luma, at)?;
+                }
             }
         }
         self.history.push_back((time, luma));
         if self.history.len() > HISTORY {
             self.spare = self.history.pop_front().map(|f| f.1).unwrap_or_default();
         }
-        if self.held.is_none() && (fresh || time >= self.probe_at) {
+        if self.held.is_none() && (fresh.is_some() || time >= self.probe_at) {
             self.probe_at = time + PROBE_MS;
-            if let Some(found) = self.find(&crop, fresh)? {
+            let found = match fresh {
+                Some(found) => found,
+                None => self.find(&crop, false)?,
+            };
+            if let Some(found) = found {
                 self.open(time, &crop, found)?;
+                // 摇摆的字幕没有停在原处，沿历史画面回溯不到真正的出现时刻。
+                if let (Some(held), Some(since)) = (&mut self.held, since) {
+                    held.start = held.start.min(since.max(self.floor));
+                }
             }
         }
         Ok(closed)
+    }
+
+    fn swaying(&self) -> bool {
+        self.held.as_ref().is_some_and(|h| h.home.is_some())
+    }
+
+    /// 摇摆的字幕离开后，要等一会儿才确认换了句。记下新的一句是从什么时候开始的。
+    fn note_coming(&mut self, time: u64, end: u64, found: Option<&Found>) {
+        let Some(found) = found else {
+            self.coming = None;
+            return;
+        };
+        let same = |lines: &[Line]| {
+            let mut pairs = lines.iter().zip(&found.lines);
+            lines.len() == found.lines.len() && pairs.all(|(a, b)| lines::drift(a, b).is_some())
+        };
+        if !self.coming.as_ref().is_some_and(|c| same(&c.1)) {
+            // 前一句刚走就认出了它，中间没有空档。
+            let at_once = self.history.back().is_none_or(|f| f.0 <= end);
+            let from = if at_once { end } else { time };
+            self.coming = Some((from, found.lines.clone()));
+        }
+    }
+
+    /// 还是同一屏字、只是整行在轻轻摇摆时，换成新位置的笔画接着跟踪。
+    fn follow(
+        &mut self,
+        time: u64,
+        crop: &Crop,
+        luma: &[u8],
+        found: Option<&Found>,
+    ) -> Result<bool, String> {
+        let (Some(held), Some(found)) = (&mut self.held, found) else {
+            return Ok(false);
+        };
+        let Some(mut same) = held.compare(time, found) else {
+            return Ok(false);
+        };
+        let sure = held.sure.take().filter(|_| same.poorer && !same.fuller);
+        let back = sure.and_then(|s| Some((s.compare(time, found).filter(|m| !m.poorer)?, s)));
+        let reverted = back.is_some();
+        if let Some((matched, sure)) = back {
+            *held = *sure;
+            held.doubted = true;
+            same = matched;
+        }
+        // 一行不见了，又在别处多出一行，是换了字。
+        let moved = same.fewer && same.fuller;
+        // 没有挪动，是被画面遮住或者换了背景。
+        if same.most < 2 && !reverted {
+            if let Some(since) = held.lacking.filter(|_| same.poorer && !moved) {
+                // 剩下的字一直都在，接着上一句开始。
+                self.coming = Some((held.missing.unwrap_or(since), found.lines.clone()));
+            }
+            return Ok(false);
+        }
+        if same.poorer {
+            // 少了一整行，多半是真的走了；同一行少认出几个字，多半是发光盖住了。
+            let since = *held.lacking.get_or_insert(time);
+            held.missing = held.missing.or(Some(time)).filter(|_| same.fewer);
+            let patience = if same.fewer { REST_MS } else { MISS_MS };
+            if moved {
+                return Ok(false);
+            }
+            if time >= since + patience {
+                self.coming = Some((held.missing.unwrap_or(since), found.lines.clone()));
+                return Ok(false);
+            }
+            // 这一帧没认全，留着原来的字。
+            held.home = Some(same.home);
+            held.moved_at = time;
+            held.dying = None;
+            held.partial = Some(time);
+            return Ok(true);
+        }
+        let Some(mut next) = Held::new(time, found.clone(), crop, luma)? else {
+            return Ok(false);
+        };
+        let Some(mut held) = self.held.take() else {
+            return Ok(false);
+        };
+        (next.start, next.grown) = (held.start, held.grown);
+        next.home = Some(same.homes);
+        next.doubted = held.doubted;
+        next.before.clone_from(&held.before);
+        if !same.fuller {
+            // 发光时强时弱，留下字和背景反差最大的一帧。静止时合成的图已经压掉背景，
+            // 反差相近时比单独一帧可靠。
+            let best = held.best.take().unwrap_or_else(|| Box::new(held));
+            let clearness = |h: &Held| (h.ink_level - h.rim_level).abs();
+            let bonus = if best.merged >= STEADY { 1.3 } else { 1.0 };
+            if clearness(&best) * bonus > clearness(&next) {
+                next.best = Some(best);
+            }
+        } else if !held.doubted {
+            next.sure = Some(Box::new(held));
+        }
+        self.held = Some(next);
+        Ok(true)
     }
 
     pub(super) fn finish(&mut self, end: u64) -> Option<Caption> {
@@ -946,8 +1300,9 @@ impl Tracker {
                 }
             })
             .collect();
-        let (mut score, bright, mut lines) = lines::locate(&image, &expected, self.layout);
-        let mut faint = false;
+        let mut best = lines::locate(&image, &expected, self.layout);
+        let bright = best.bright;
+        let (mut faint, mut narrow) = (false, None);
         let placed = |lines: &[Line]| {
             expected.is_empty()
                 || lines
@@ -957,11 +1312,37 @@ impl Tracker {
         // 描边在哪个亮度断开因字而异，取成行最完整的一次。
         for cutoff in levels.faint.into_iter().flatten() {
             let strict = crop.render(self.full, self.contrast, cutoff, false)?;
-            let (better, _, found) = lines::locate(&strict, &expected, self.layout);
-            if !found.is_empty() && placed(&found) && (better > score || !placed(&lines)) {
-                (image, score, lines, faint) = (strict, better, found, true);
+            let found = lines::locate(&strict, &expected, self.layout);
+            if !found.lines.is_empty()
+                && placed(&found.lines)
+                && (found.score > best.score || !placed(&best.lines))
+            {
+                (image, best, faint) = (strict, found, true);
             }
         }
+        // 字外面有强光，几个字连成一片时会漏掉。收紧阈值，认出的字明显更多才采用。
+        // 已经这样认出来的一句继续用收紧的阈值，免得笔画一粗一细。
+        let narrowed = self.held.as_ref().is_some_and(|h| h.strict.is_some());
+        if let Some(cutoff) = levels
+            .strict
+            .filter(|_| (best.glued || narrowed) && !faint && !best.lines.is_empty())
+        {
+            let strict = crop.render(self.full, self.contrast, cutoff, false)?;
+            let found = lines::locate(&strict, &expected, self.layout);
+            let size = |lines: &[Line]| -> usize {
+                lines.iter().map(|l| (l.right - l.left) * l.height()).sum()
+            };
+            if placed(&found.lines)
+                && (found.score * 10 > best.score * 11
+                    && size(&found.lines) * 10 > size(&best.lines) * 11
+                    || narrowed
+                        && found.lines.len() >= best.lines.len()
+                        && size(&found.lines) * 10 > size(&best.lines) * 9)
+            {
+                (image, best, narrow) = (strict, found, Some(cutoff));
+            }
+        }
+        let lines = best.lines;
         if lines.is_empty() {
             std::mem::swap(&mut self.seen, &mut self.outline);
             return Ok(None);
@@ -975,7 +1356,10 @@ impl Tracker {
         Ok(Some(Found {
             bright,
             faint,
+            strict: narrow,
             lines,
+            centred: self.layout == Layout::Centred,
+            known: expected,
             scale: image.width() as f64 / crop.width as f64,
         }))
     }
@@ -1018,6 +1402,11 @@ impl Tracker {
         at: u64,
     ) -> Result<Option<Caption>, String> {
         let found = self.find(crop, true)?;
+        if self.follow(time, crop, luma, found.as_ref())? || (self.swaying() && time < at + SWAY_MS)
+        {
+            return Ok(None);
+        }
+        self.coming = None;
         let Some(held) = &mut self.held else {
             return Ok(None);
         };
@@ -1084,6 +1473,11 @@ impl Tracker {
             self.held = Some(next);
             return Ok(closed);
         }
+        if self.swaying() {
+            // 换句时原来的笔画会离开，由那时的核对来处理。
+            self.follow(time, crop, luma, Some(&found))?;
+            return Ok(None);
+        }
         let Some(held) = &mut self.held else {
             return Ok(None);
         };
@@ -1108,8 +1502,7 @@ impl Tracker {
                 return Ok(None);
             }
         };
-        let (bright, faint, scale) = (found.bright, found.faint, found.scale);
-        let Some(mut next) = Held::new(time, found, crop, luma)? else {
+        let Some(mut next) = Held::new(time, found.clone(), crop, luma)? else {
             return Ok(None);
         };
         let confirmed = held
@@ -1119,13 +1512,7 @@ impl Tracker {
         let pending = match confirmed {
             Some(pending) => pending,
             None => {
-                let again = Found {
-                    bright,
-                    faint,
-                    lines: next.lines.clone(),
-                    scale,
-                };
-                let Some(mut fresh) = Held::new(time, again, crop, luma)? else {
+                let Some(mut fresh) = Held::new(time, found, crop, luma)? else {
                     return Ok(None);
                 };
                 fresh.keep_new_strokes(&held.lines);
@@ -1160,7 +1547,7 @@ impl Tracker {
     }
 
     fn close(&mut self, end: u64, after: Option<&[u8]>) -> Option<Caption> {
-        let held = self.held.take()?;
+        let mut held = self.held.take()?;
         let grid = self.grid?;
         if end < held.start + GHOST_MS {
             let line = &held.lines[0];
@@ -1173,11 +1560,83 @@ impl Tracker {
         }
         self.ghost = None;
         self.floor = end;
-        Some(held.finish(end, grid.dy * grid.rows, self.layout, after))
+        if let Some(best) = held.best.take() {
+            held = Held {
+                start: held.start,
+                ..*best
+            };
+        }
+        // 手动框选的区域可能偏在一边，字幕不在它的正中。
+        let even = (self.region.x * 2.0 + self.region.width - 100.0).abs() <= 2.0;
+        Some(held.finish(end, grid.dy * grid.rows, self.layout, even, after))
     }
 }
 
+/// 同一屏字在两个画面里的对应关系。
+struct Match {
+    /// 挪动最多的半个字挪了多远。
+    most: usize,
+    /// 新画面里认出的更多，或者没认全。两种可能同时出现。
+    fuller: bool,
+    poorer: bool,
+    /// 少了一整行。
+    fewer: bool,
+    /// 手里各行最初的位置，以及新画面里各行最初的位置。
+    home: Vec<usize>,
+    homes: Vec<usize>,
+}
+
 impl Held {
+    /// 新画面里是不是还是这一屏字。
+    fn compare(&self, time: u64, found: &Found) -> Option<Match> {
+        if self.scale != found.scale {
+            return None;
+        }
+        let middle = |l: &Line| (l.top + l.bottom) / 2;
+        let home = match &self.home {
+            Some(home) => home.clone(),
+            None => self.lines.iter().map(middle).collect(),
+        };
+        // 离最初的位置不超过四成行高才算摇摆，一直往一个方向移动的是滚动的歌词。
+        let stays = |new: &Line, old: &Line, home: usize| {
+            middle(new).abs_diff(home) * 5 <= old.height().max(new.height()) * 2
+        };
+        let (mut most, mut seen) = (0, 0);
+        let (mut fuller, mut poorer) = (false, false);
+        let mut homes = Vec::new();
+        for new in &found.lines {
+            let same = self
+                .lines
+                .iter()
+                .zip(&home)
+                .find(|(old, home)| stays(new, old, **home));
+            let Some((old, &home)) = same else {
+                // 晃动时上下两行偶尔碰在一起，只认出其中一行，随后才认出另一行。
+                if time > self.start + 1000 {
+                    return None;
+                }
+                fuller = true;
+                homes.push(middle(new));
+                continue;
+            };
+            let drift = lines::drift(old, new)?;
+            most = most.max(drift.most);
+            fuller |= drift.extent == Extent::Longer;
+            poorer |= drift.extent == Extent::Shorter;
+            homes.push(home);
+            seen += 1;
+        }
+        let fewer = seen < self.lines.len();
+        Some(Match {
+            most,
+            fuller,
+            poorer: poorer || fewer,
+            fewer,
+            home,
+            homes,
+        })
+    }
+
     fn keep_new_strokes(&mut self, old: &[Line]) {
         let (grid, scale) = (self.grid, self.scale);
         self.pairs.retain(|p| {
@@ -1298,6 +1757,287 @@ mod tests {
         }
         captions.extend(tracker.finish(6000));
         captions
+    }
+
+    // 整行绕中点来回转动，两端上下挪动 reach 个像素。
+    fn tilt(image: &[u8], reach: f64) -> Vec<u8> {
+        let mut out = image.to_vec();
+        for x in 0..W {
+            let by = (reach * (x as f64 / W as f64 * 2.0 - 1.0)).round() as isize;
+            for y in 250..352 {
+                out[y * W + x] = image[y.wrapping_add_signed(by) * W + x];
+            }
+        }
+        out
+    }
+
+    fn sway(image: impl Fn(u64) -> Vec<u8>, reach: impl Fn(u64) -> f64) -> Vec<Caption> {
+        sway_until(4000, image, reach)
+    }
+
+    fn sway_until(
+        end: u64,
+        image: impl Fn(u64) -> Vec<u8>,
+        reach: impl Fn(u64) -> f64,
+    ) -> Vec<Caption> {
+        let region = Region {
+            x: 0.0,
+            y: 70.0,
+            width: 100.0,
+            height: 30.0,
+        };
+        let mut tracker = Tracker::new(region, Contrast::Light, Vec::new(), Layout::Centred);
+        let mut captions = Vec::new();
+        for time in (0..end).step_by(40) {
+            let image = tilt(&image(time), reach(time));
+            let size = (W as u32, H as u32);
+            captions.extend(tracker.frame(time, size, W, &image, W as u32).unwrap());
+        }
+        captions.extend(tracker.finish(end));
+        captions
+    }
+
+    #[test]
+    fn a_line_rocking_to_and_fro_stays_one_caption() {
+        let rocking = |time: u64| (time as f64 / 160.0).sin() * 8.0;
+        let still = sway(|_| frame(0, None), |_| 0.0);
+        let rocked = sway(|_| frame(0, None), rocking);
+        assert_eq!((still.len(), rocked.len()), (1, 1));
+        assert_eq!((rocked[0].start, rocked[0].end), (0, 4000));
+        // 摇摆的画面没有叠在一起，笔画和静止时一样粗。
+        let ink = |c: &Caption| {
+            let image = &c.rows[0].fused;
+            let bright = image.as_raw().iter().filter(|&&p| p > 200).count();
+            bright as f64 / f64::from(image.width()).powi(2)
+        };
+        let ratio = ink(&rocked[0]) / ink(&still[0]);
+        assert!((0.85..1.15).contains(&ratio), "{ratio}");
+
+        // 摇摆途中换成另一句，仍要分开。
+        let mirrored = |time: u64| {
+            let image = frame(0, None);
+            if time < 2000 {
+                image
+            } else {
+                mirror(&image)
+            }
+        };
+        near(&sway(mirrored, rocking), &[(0, 2000), (2000, 4000)]);
+    }
+
+    // 左右翻转，当作另一句。
+    fn mirror(image: &[u8]) -> Vec<u8> {
+        let rows = image.chunks_exact(W);
+        rows.flat_map(|row| row.iter().rev().copied()).collect()
+    }
+
+    fn times(captions: &[Caption]) -> Vec<(u64, u64)> {
+        captions.iter().map(|c| (c.start, c.end)).collect()
+    }
+
+    fn near(found: &[Caption], expected: &[(u64, u64)]) {
+        let found = times(found);
+        let close =
+            |(a, b): (&(u64, u64), &(u64, u64))| a.0.abs_diff(b.0) <= 80 && a.1.abs_diff(b.1) <= 80;
+        let same = found.len() == expected.len() && found.iter().zip(expected).all(close);
+        assert!(same, "{found:?} {expected:?}");
+    }
+
+    #[test]
+    fn a_line_replaced_just_after_the_rocking_stops_is_noticed() {
+        // 上下两行，下面一行换了字，上面一行不变。
+        let pair = |lower: &[u8]| {
+            let mut image = vec![110; W * H];
+            image[262 * W..306 * W].copy_from_slice(&frame(0, None)[288 * W..332 * W]);
+            image[306 * W..350 * W].copy_from_slice(&lower[288 * W..332 * W]);
+            image
+        };
+        let mut flipped = vec![110; W * H];
+        for y in 288..332 {
+            flipped[y * W..][..W].copy_from_slice(&frame(0, None)[(619 - y) * W..][..W]);
+        }
+        let (first, second) = (pair(&mirror(&frame(0, None))), pair(&flipped));
+        let rest = 1508;
+        let reach = |time: u64| (time.min(rest) as f64 / 160.0).sin() * 4.0;
+        for change in [1600, 1720, 2000, 2600] {
+            let image = |time| if time < change { &first } else { &second };
+            let found = sway(|time| image(time).clone(), reach);
+            near(&found, &[(0, change), (change, 4000)]);
+            assert!(found.iter().all(|c| c.rows.len() == 2));
+        }
+    }
+
+    #[test]
+    fn a_flash_beside_a_rocking_line_is_not_taken_for_a_letter() {
+        for at in [320, 480, 600] {
+            let image = |time: u64| {
+                let mut image = frame(0, None);
+                if time == at {
+                    for y in 288..332 {
+                        let row = &mut image[y * W..][..W];
+                        row.copy_within(LEFT - 2..LEFT + SIZE + 2, LEFT + CHARS * (SIZE + 8) - 2);
+                    }
+                }
+                image
+            };
+            let found = sway_until(880, image, |time| (time as f64 / 160.0).sin() * 8.0);
+            near(&found, &[(0, 880)]);
+            // 十个字，每个字左右连成一片。
+            let ink = &found[0].rows[0].ink;
+            let dark = |x: u32| (0..ink.height()).any(|y| ink[(x, y)][0] == 0);
+            let letters = (1..ink.width()).filter(|&x| dark(x) && !dark(x - 1));
+            assert_eq!(letters.count(), CHARS, "{at}");
+        }
+    }
+
+    #[test]
+    fn a_pause_after_a_rocking_line_is_kept() {
+        let image = |time: u64| match time {
+            0..2000 => frame(0, None),
+            2000..2160 => vec![110; W * H],
+            _ => mirror(&frame(0, None)),
+        };
+        let found = sway(image, |time| (time as f64 / 160.0).sin() * 8.0);
+        near(&found, &[(0, 2000), (2160, 4000)]);
+    }
+
+    #[test]
+    fn a_line_that_settles_slightly_smaller_is_kept_to_its_end() {
+        // 出现时略宽、略低，随即缩到原样，不再动。
+        let image = |time: u64| {
+            let full = frame(0, None);
+            if time >= 1600 {
+                return vec![110; W * H];
+            }
+            let k = 1.0 + 0.03 * (1.0 - time as f64 / 80.0).max(0.0);
+            let drop = (6.0 * (1.0 - time as f64 / 80.0)).max(0.0).round() as usize;
+            let mut out = vec![110; W * H];
+            for y in 250..352 {
+                for x in 0..W {
+                    let from = W as f64 / 2.0 + (x as f64 - W as f64 / 2.0) / k;
+                    out[y * W + x] = full[(y - drop) * W + from as usize];
+                }
+            }
+            out
+        };
+        near(&sway(image, |_| 0.0), &[(0, 1600)]);
+    }
+
+    #[test]
+    fn the_row_left_behind_by_a_rocking_pair_has_no_gap_before_it() {
+        // 两行一起上下浮动，较长的一行先走。
+        let image = |time: u64| {
+            let full = frame(0, None);
+            let mut out = vec![110; W * H];
+            for y in 288..332 {
+                let (from, to) = (LEFT + 2 * (SIZE + 8) - 4, W - LEFT - 2 * (SIZE + 8) - 4);
+                out[(y - 26) * W..][from..to].copy_from_slice(&full[y * W..][from..to]);
+                if time < 2000 {
+                    out[(y + 18) * W..][..W].copy_from_slice(&mirror(&full)[y * W..][..W]);
+                }
+            }
+            let by = ((time as f64 / 160.0).sin() * 4.0).round() as isize;
+            (0..W * H)
+                .map(|i| {
+                    *out.get(i.wrapping_add_signed(by * W as isize))
+                        .unwrap_or(&110)
+                })
+                .collect()
+        };
+        let found = sway(image, |_| 0.0);
+        near(&found, &[(0, 2000), (2000, 4000)]);
+        let rows: Vec<usize> = found.iter().map(|c| c.rows.len()).collect();
+        assert_eq!(rows, [2, 1]);
+    }
+
+    // 每个字从画面里取一段，算出笔画和旁边背景的反差。
+    fn contrasts(row: &Row) -> Vec<u8> {
+        let (w, h) = row.fused.dimensions();
+        (0..CHARS as u32)
+            .map(|n| {
+                let (from, to) = (w * n / CHARS as u32, w * (n + 1) / CHARS as u32);
+                let values = (from..to).flat_map(|x| (h / 4..h * 3 / 4).map(move |y| (x, y)));
+                let mut lumas: Vec<u8> = values.map(|p| row.fused[p][0]).collect();
+                lumas.sort_unstable();
+                lumas[lumas.len() * 9 / 10] - lumas[lumas.len() / 5]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn letters_seen_clearly_at_first_survive_a_background_as_bright_as_they_are() {
+        // 白字先出现在深色画面上，随后两端的背景变得和字一样白。
+        let image = |time: u64| {
+            let mut image = frame(0, None);
+            for p in image.iter_mut().filter(|p| **p != 235) {
+                *p = 24;
+            }
+            if time >= 200 {
+                for row in image.chunks_exact_mut(W) {
+                    row[..LEFT + 2 * (SIZE + 8)].fill(235);
+                    row[W - LEFT - 2 * (SIZE + 8)..].fill(235);
+                }
+            }
+            image
+        };
+        let found = sway(image, |_| 0.0);
+        assert_eq!(found.len(), 1);
+        let clear = contrasts(&found[0].rows[0]);
+        assert!(clear.iter().all(|&c| c > 150), "{clear:?}");
+    }
+
+    #[test]
+    fn a_short_piece_off_to_one_side_is_marked() {
+        // 只留下其中几个字。
+        let only = |keep: Range<usize>| {
+            sway(
+                move |_| {
+                    let mut image = frame(0, None);
+                    for (i, p) in image.iter_mut().enumerate() {
+                        let n = (i % W).saturating_sub(LEFT - 4) / (SIZE + 8);
+                        if !keep.contains(&n) {
+                            *p = 110;
+                        }
+                    }
+                    image
+                },
+                |_| 0.0,
+            )
+        };
+        let marks =
+            |found: Vec<Caption>| -> Vec<bool> { found.iter().map(|c| c.rows[0].astray).collect() };
+        assert_eq!(marks(only(0..CHARS)), [false]);
+        assert_eq!(marks(only(3..7)), [false]);
+        assert_eq!(marks(only(3..6)), [false]);
+        assert_eq!(marks(only(3..5)), [true]);
+    }
+
+    #[test]
+    fn letters_run_together_by_a_strong_glow_are_all_kept() {
+        // 首尾各两个字之间被强光填满，只比笔画略暗。
+        let image = |_| {
+            let mut image = frame(0, None);
+            for (i, p) in image.iter_mut().enumerate() {
+                let (x, y) = (i % W, i / W);
+                let end = LEFT - 4..LEFT + 2 * (SIZE + 8) - 4;
+                let lit =
+                    (end.contains(&x) || end.contains(&(W - 1 - x))) && (288..332).contains(&y);
+                if *p != 235 {
+                    *p = if lit { 206 } else { 24 };
+                }
+            }
+            image
+        };
+        let plain = sway(|_| frame(0, None), |_| 0.0);
+        let found = sway(image, |_| 0.0);
+        assert_eq!(found.len(), 1);
+        let width = |c: &Caption| c.rows[0].fused.width();
+        assert!(
+            width(&found[0]).abs_diff(width(&plain[0])) <= 12,
+            "{} {}",
+            width(&found[0]),
+            width(&plain[0])
+        );
     }
 
     #[test]
