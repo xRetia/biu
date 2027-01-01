@@ -1,9 +1,7 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 
 import { Button, Modal, ModalBody, ModalContent, ModalFooter, ModalHeader, addToast } from "@heroui/react";
 import { RiExternalLinkLine, RiFileCopyLine, RiGroupLine, RiLink } from "@remixicon/react";
-
-import { buildSyncplayDeepLink, buildSyncplayShareLink, type SyncplayRoomInvite } from "@/common/utils/syncplay-invite";
 
 interface Props {
   isOpen: boolean;
@@ -12,19 +10,22 @@ interface Props {
   port: number;
   room: string;
   password?: string;
+  /** 服务器生成的网页分享链接 */
+  shareLink?: string;
+  /** 服务器生成的客户端深链 */
+  shareDeepLink?: string;
 }
 
-const ShareRoomModal = ({ isOpen, onOpenChange, host, port, room, password }: Props) => {
+const ShareRoomModal = ({ isOpen, onOpenChange, host, port, room, password, shareLink, shareDeepLink }: Props) => {
   const [copying, setCopying] = useState(false);
   const [copyingDeep, setCopyingDeep] = useState(false);
 
-  const invite = useMemo<SyncplayRoomInvite>(
-    () => ({ host: host.trim(), port, room: room.trim(), password: password?.trim() || undefined }),
-    [host, port, room, password],
-  );
-  const valid = Boolean(invite.host && invite.room && Number.isInteger(invite.port) && invite.port > 0);
-  const shareLink = valid ? buildSyncplayShareLink(invite) : "";
-  const deepLink = valid ? buildSyncplayDeepLink(invite) : "";
+  const displayHost = host.trim();
+  const displayRoom = room.trim();
+  const link = shareLink?.trim() || "";
+  const deepLink = shareDeepLink?.trim() || "";
+  const hasLink = Boolean(link);
+  const hasDeep = Boolean(deepLink);
 
   const copyText = async (text: string, successTitle: string, setBusy: (busy: boolean) => void) => {
     if (!text) return;
@@ -49,28 +50,28 @@ const ShareRoomModal = ({ isOpen, onOpenChange, host, port, room, password }: Pr
               <RiGroupLine size={20} />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="truncate font-medium">{invite.room || "未命名房间"}</div>
+              <div className="truncate font-medium">{displayRoom || "未命名房间"}</div>
               <div className="text-foreground-400 truncate text-xs">
-                {/^wss?:\/\//i.test(invite.host) ? invite.host : `${invite.host}:${invite.port}`}
-                {invite.password ? " · 密码房" : ""}
+                {/^wss?:\/\//i.test(displayHost) ? displayHost : `${displayHost}:${port}`}
+                {password ? " · 密码房" : ""}
               </div>
             </div>
           </div>
 
           <div className="space-y-1.5">
-            <p className="text-foreground-500 text-xs">分享链接（未安装时会跳转下载页）</p>
+            <p className="text-foreground-500 text-xs">分享链接（由服务器生成，房间无人后自动失效）</p>
             <div className="flex items-center gap-2">
               <code className="bg-default-100 dark:bg-default-50 rounded-small min-w-0 flex-1 truncate px-3 py-2 text-xs">
-                {shareLink || "房间信息不完整"}
+                {link || "服务器未提供分享链接"}
               </code>
               <Button
                 size="sm"
                 variant="flat"
                 isIconOnly
                 isLoading={copying}
-                onPress={() => void copyText(shareLink, "房间分享链接已复制", setCopying)}
+                onPress={() => void copyText(link, "房间分享链接已复制", setCopying)}
                 aria-label="复制分享链接"
-                isDisabled={!valid}
+                isDisabled={!hasLink}
               >
                 <RiFileCopyLine size={16} />
               </Button>
@@ -81,7 +82,7 @@ const ShareRoomModal = ({ isOpen, onOpenChange, host, port, room, password }: Pr
             <p className="text-foreground-500 text-xs">房间深链（已安装 Biu 时直接唤起并填入房间）</p>
             <div className="flex items-center gap-2">
               <code className="bg-default-100 dark:bg-default-50 rounded-small min-w-0 flex-1 truncate px-3 py-2 text-xs">
-                {deepLink || "房间信息不完整"}
+                {deepLink || "服务器未提供房间深链"}
               </code>
               <Button
                 size="sm"
@@ -90,7 +91,7 @@ const ShareRoomModal = ({ isOpen, onOpenChange, host, port, room, password }: Pr
                 isLoading={copyingDeep}
                 onPress={() => void copyText(deepLink, "房间深链已复制", setCopyingDeep)}
                 aria-label="复制房间深链"
-                isDisabled={!valid}
+                isDisabled={!hasDeep}
               >
                 <RiFileCopyLine size={16} />
               </Button>
@@ -101,7 +102,7 @@ const ShareRoomModal = ({ isOpen, onOpenChange, host, port, room, password }: Pr
             <RiLink size={14} className="mt-0.5 shrink-0" />
             <span>
               对方打开链接后会唤起 Biu
-              客户端并自动填入服务器、端口和房间名，确认后即可加入；未安装客户端时分享页会跳转到下载页面。
+              客户端并自动填入服务器、端口和房间名，确认后即可加入；未安装客户端时分享页会跳转到下载页面。分享链接由服务器生成，房间无人一段时间后会失效并提示房间不存在。
             </span>
           </p>
 
@@ -111,8 +112,8 @@ const ShareRoomModal = ({ isOpen, onOpenChange, host, port, room, password }: Pr
               color="primary"
               variant="flat"
               startContent={<RiFileCopyLine size={16} />}
-              onPress={() => void copyText(shareLink, "房间分享链接已复制", setCopying)}
-              isDisabled={!valid}
+              onPress={() => void copyText(link, "房间分享链接已复制", setCopying)}
+              isDisabled={!hasLink}
             >
               复制分享链接
             </Button>
@@ -120,8 +121,8 @@ const ShareRoomModal = ({ isOpen, onOpenChange, host, port, room, password }: Pr
               size="sm"
               variant="flat"
               startContent={<RiExternalLinkLine size={16} />}
-              onPress={() => shareLink && void window.electron.openExternal(shareLink)}
-              isDisabled={!valid}
+              onPress={() => link && void window.electron.openExternal(link)}
+              isDisabled={!hasLink}
             >
               在浏览器打开
             </Button>
@@ -130,7 +131,7 @@ const ShareRoomModal = ({ isOpen, onOpenChange, host, port, room, password }: Pr
               variant="flat"
               startContent={<RiLink size={16} />}
               onPress={() => void copyText(deepLink, "房间深链已复制", setCopyingDeep)}
-              isDisabled={!valid}
+              isDisabled={!hasDeep}
             >
               复制房间深链
             </Button>

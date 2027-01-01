@@ -113,6 +113,22 @@ let reconcileTimer: ReturnType<typeof setInterval> | undefined;
 let reconnectAttempts = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 let activeConnection: ConnectionParams | undefined;
+
+interface JoinWaiter {
+  resolve: () => void;
+  reject: (error: Error) => void;
+}
+/** 邀请弹窗等待首次加入结果时的挂起点：收到 Hello 成功、收到 Error 或超时后释放 */
+let joinWaiter: JoinWaiter | null = null;
+
+function settleJoinWaiter(ok: boolean, error?: string): boolean {
+  const waiter = joinWaiter;
+  if (!waiter) return false;
+  joinWaiter = null;
+  if (ok) waiter.resolve();
+  else waiter.reject(new Error(error || "加入房间失败"));
+  return true;
+}
 let switching = false;
 let switchingTo: string | undefined;
 let switchSeq = 0;
@@ -255,6 +271,10 @@ interface ConnectionParams {
   password?: string;
   baseRoom?: string;
   roomPasswordHash?: string;
+  /** 加入方式：true 允许房间不存在时创建；false 要求房间存在 */
+  createRoom: boolean;
+  /** 服务端生成的邀请凭证 */
+  inviteToken?: string;
 }
 
 interface CurrentRoomFile {
@@ -867,6 +887,10 @@ function applyServerRoomState(data: SyncplayBiuRoomState) {
       if (face) store.setAvatar(name, face);
     }
   }
+  store.setRoomShareLink(typeof data.shareLink === "string" && data.shareLink ? data.shareLink : undefined);
+  store.setRoomShareDeepLink(
+    typeof data.shareDeepLink === "string" && data.shareDeepLink ? data.shareDeepLink : undefined,
+  );
 }
 
 function handleRoomControl(sender: string, message: RoomControlMessage) {
@@ -1440,6 +1464,7 @@ function handleMessage(message: SyncplayIncoming) {
     }
     store.setStatus("connected");
     store.setError(undefined);
+    settleJoinWaiter(true);
     log.info("[syncplay] hello", {
       username: hello.username,
       room: hello.room?.name,
@@ -1505,7 +1530,7 @@ function handleMessage(message: SyncplayIncoming) {
   if (message.Error) {
     const text = message.Error.message || "Syncplay 服务器返回错误";
     log.warn("[syncplay] server error", text);
-    addToast({ title: text, color: "danger" });
+    if (!settleJoinWaiter(false, text)) addToast({ title: text, color: "danger" });
     // Syncplay 服务端发送 Error 后必然主动断开（如密码错误、被房主移出），一律停止自动重连并恢复本地状态
     const wasHost = selfIsHostAuthority();
     activeConnection = undefined;
@@ -2414,6 +2439,8 @@ async function connectTransport(connection: ConnectionParams) {
     password: connection.password,
     baseRoom: connection.baseRoom,
     roomPasswordHash: connection.roomPasswordHash,
+    createRoom: connection.createRoom,
+    inviteToken: connection.inviteToken,
     send: message => {
       sendOutgoing(message);
     },
@@ -2551,6 +2578,44 @@ async function connectTransport(connection: ConnectionParams) {
   }
 }
 
+/**
+ * 等待首次加入结果：收到服务端 Hello 视为成功；收到 Error / 断开 / 超时视为失败。
+ * 仅供邀请弹窗在服务端拒绝（如房间不存在）时给出准确提示，不影响 joinSyncplayRoom 自身的返回时机。
+ */
+export function waitForSyncplayJoin(timeoutMs = 12_000): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (useSyncplayStore.getState().status === "connected") {
+      resolve();
+      return;
+    }
+    let done = false;
+    const waiter: JoinWaiter = {
+      resolve: () => finish(resolve),
+      reject: error => finish(() => reject(error)),
+    };
+    const startedAt = Date.now();
+    const timer = setInterval(tick, 50);
+    function tick() {
+      const state = useSyncplayStore.getState();
+      if (state.status === "connected") {
+        finish(resolve);
+      } else if (state.status === "disconnected") {
+        finish(() => reject(new Error(state.error || "加入房间失败")));
+      } else if (Date.now() - startedAt >= timeoutMs) {
+        finish(() => reject(new Error("加入房间超时")));
+      }
+    }
+    function finish(fn: () => void) {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      if (joinWaiter === waiter) joinWaiter = null;
+      fn();
+    }
+    joinWaiter = waiter;
+  });
+}
+
 export async function joinSyncplayRoom(params: {
   serverHost: string;
   serverPort: number;
@@ -2560,6 +2625,10 @@ export async function joinSyncplayRoom(params: {
   password?: string;
   /** 房间密码：用于派生隔离真实房间名，只有密码一致才会进入同一房间 */
   roomPassword?: string;
+  /** 服务端生成的邀请凭证 */
+  inviteToken?: string;
+  /** 是否允许在房间不存在时创建（默认 true；分享链接加入传 false） */
+  allowCreate?: boolean;
 }) {
   const request = ++joinRequest;
   const host = params.serverHost.trim();
@@ -2617,6 +2686,8 @@ export async function joinSyncplayRoom(params: {
     baseRoom,
     password: params.password,
     roomPasswordHash,
+    createRoom: params.allowCreate !== false,
+    inviteToken: params.inviteToken?.trim() || undefined,
   };
   await connectTransport(activeConnection);
   if (request !== joinRequest || !activeConnection) return;
@@ -2649,6 +2720,8 @@ export async function joinSyncplayRoomFromInvite(invite: SyncplayRoomInvite) {
     username,
     room: invite.room,
     roomPassword: invite.password,
+    inviteToken: invite.invite,
+    allowCreate: false,
   });
 }
 

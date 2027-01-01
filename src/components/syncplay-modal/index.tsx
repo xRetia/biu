@@ -84,6 +84,8 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
   const admins = useSyncplayStore(s => s.admins);
   const songRequestPolicy = useSyncplayStore(s => s.songRequestPolicy);
   const avatars = useSyncplayStore(s => s.avatars);
+  const roomShareLink = useSyncplayStore(s => s.roomShareLink);
+  const roomShareDeepLink = useSyncplayStore(s => s.roomShareDeepLink);
   const syncplayInvite = useModalStore(s => s.syncplayInvite);
   const onOpenConfirmModal = useModalStore(s => s.onOpenConfirmModal);
   const biliUser = useUser(s => s.user);
@@ -107,6 +109,8 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
   const [chatText, setChatText] = useState("");
   const [joining, setJoining] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [inviteToken, setInviteToken] = useState<string | undefined>();
+  const [fromInvite, setFromInvite] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const connected = status === "connected";
@@ -128,6 +132,8 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
     setCustomPort(choice === "custom" ? serverPort : 443);
     setName(defaultName);
     setRoomName(stripSyncplayRoomKeySuffix(room));
+    setInviteToken(undefined);
+    setFromInvite(false);
   }, [isOpen, serverHost, serverPort, room, defaultName]);
 
   // 房主改密后 store.password 会更新，加入表单需要跟着回显，否则重进会用旧密码
@@ -145,11 +151,21 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
     setCustomPort(choice === "custom" ? syncplayInvite.port : 443);
     setRoomName(syncplayInvite.room);
     setRoomPassword(syncplayInvite.password ?? "");
+    setInviteToken(syncplayInvite.invite);
+    setFromInvite(true);
     useModalStore.getState().consumeSyncplayInvite();
   }, [isOpen, syncplayInvite]);
 
   const handleServerChoiceChange = (choice: ServerChoice) => {
     setServerChoice(choice);
+    setInviteToken(undefined);
+    setFromInvite(false);
+  };
+
+  const handleRoomNameChange = (value: string) => {
+    setRoomName(value);
+    setInviteToken(undefined);
+    setFromInvite(false);
   };
 
   useEffect(() => {
@@ -176,6 +192,8 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
         username: name,
         room: roomName,
         roomPassword: roomPassword.trim() || undefined,
+        inviteToken: fromInvite ? inviteToken : undefined,
+        allowCreate: !fromInvite,
       });
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
@@ -330,7 +348,11 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
                       labelPlacement="outside"
                       className="flex-1"
                       value={customHost ?? ""}
-                      onValueChange={setCustomHost}
+                      onValueChange={value => {
+                        setCustomHost(value);
+                        setInviteToken(undefined);
+                        setFromInvite(false);
+                      }}
                       placeholder="域名、IP 或 wss://example.com"
                       isDisabled={joining || status === "connecting"}
                     />
@@ -339,7 +361,11 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
                       labelPlacement="outside"
                       className="w-28"
                       value={String(customPort)}
-                      onValueChange={value => setCustomPort(Number(value) || 443)}
+                      onValueChange={value => {
+                        setCustomPort(Number(value) || 443);
+                        setInviteToken(undefined);
+                        setFromInvite(false);
+                      }}
                       placeholder="443"
                       isDisabled={joining || status === "connecting"}
                     />
@@ -359,7 +385,7 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
                     label="房间名"
                     labelPlacement="outside"
                     value={roomName}
-                    onValueChange={setRoomName}
+                    onValueChange={handleRoomNameChange}
                     placeholder="和好友约定同一个房间名"
                     maxLength={35}
                     isDisabled={joining || status === "connecting"}
@@ -621,6 +647,8 @@ const SyncplayModal = ({ isOpen, onOpenChange }: Props) => {
         port={serverPort}
         room={stripSyncplayRoomKeySuffix(room)}
         password={password || undefined}
+        shareLink={roomShareLink}
+        shareDeepLink={roomShareDeepLink}
       />
     </>
   );

@@ -1201,6 +1201,13 @@ pub fn cookie_get(name: &str) -> Option<String> {
     jar_get(name)
 }
 
+/// 清空内存中的 Cookie 会话；磁盘上的 cookies.json 由存储清理删除。
+pub fn clear_cookie_jar() {
+    if let Ok(mut guard) = JAR.lock() {
+        guard.clear();
+    }
+}
+
 pub fn cookie_set(name: &str, value: &str, expiration_date: Option<i64>) {
     let now = unix_secs() as i64;
     if value.is_empty() || expiration_date.map(|time| time <= now).unwrap_or(false) {

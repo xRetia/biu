@@ -7,9 +7,7 @@ use crate::services::video_lyrics::{
 };
 
 fn pack_root(window: &WebviewWindow) -> Result<PathBuf, String> {
-    window
-        .path()
-        .app_local_data_dir()
+    crate::services::paths::local_data_dir(window.app_handle())
         .map_err(|_| "无法定位增强包目录".into())
 }
 
@@ -118,9 +116,7 @@ pub async fn video_lyrics_picture(
     updates: Channel<u8>,
 ) -> Result<Preview, String> {
     check_main(&window)?;
-    let root = window
-        .path()
-        .app_cache_dir()
+    let root = crate::services::paths::cache_dir(window.app_handle())
         .map_err(|_| "无法定位临时画面目录")?;
     let task = video_lyrics::online::Request::begin(job_id)?;
     tauri::async_runtime::spawn_blocking(move || {

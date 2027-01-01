@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 const LOG_FILE: &str = "biu.log";
 const OLD_LOG_FILE: &str = "biu.old.log";
@@ -15,7 +15,7 @@ static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// 初始化应用统一日志目录（应用日志目录）。前端 `write_log` 与后端 `backend_log!` 共用写入 `biu.log`。
 pub fn init(app: &AppHandle) {
-    if let Ok(dir) = app.path().app_log_dir() {
+    if let Ok(dir) = crate::services::paths::log_dir(app) {
         let _ = fs::create_dir_all(&dir);
         let _ = LOG_DIR.set(dir);
     }

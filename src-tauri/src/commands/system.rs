@@ -103,7 +103,7 @@ pub fn show_file_in_folder(file_path: String) -> bool {
 
 #[tauri::command]
 pub fn open_log_dir(app: AppHandle) -> bool {
-    match app.path().app_log_dir() {
+    match crate::services::paths::log_dir(&app) {
         Ok(dir) => {
             let _ = std::fs::create_dir_all(&dir);
             system::open_path(&dir.to_string_lossy()).is_ok()

@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 use crate::services::player::PlayerStatus;
 use crate::services::{audio, bili, cache};
@@ -20,10 +20,7 @@ pub async fn player_load(
     let latest = state.latest_token.clone();
     latest.store(token, Ordering::SeqCst);
 
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| format!("路径错误: {:?}", error))?
+    let cache_dir = crate::services::paths::cache_dir(&app)?
         .join("audio")
         .to_string_lossy()
         .to_string();

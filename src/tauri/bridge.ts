@@ -339,13 +339,8 @@ const tauriElectron = {
   getAppVersion: () => invoke<string>("app_version"),
   isDev: () => invoke<boolean>("is_dev"),
   getFonts: () => invoke<IFontInfo[]>("get_fonts"),
-  getAppCacheInfo: () => invoke<AppCacheInfo>("cache_info"),
-  clearAppCache: () =>
-    invoke<{
-      info: AppCacheInfo;
-      freedBytes: number;
-      errors: string[];
-    }>("cache_clear"),
+  getStorageInfo: () => invoke<AppStorageInfo>("storage_info"),
+  clearStorage: (items: string[]) => invoke<AppStorageClearResult>("storage_clear", { items }),
 
   getCookie: (key: string) => invoke<string | null>("cookie_get", { name: key }).then(value => value ?? undefined),
   setCookie: (name: string, value: string, expirationDate?: number) =>

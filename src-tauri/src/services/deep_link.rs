@@ -10,7 +10,7 @@ const MAX_URL_LEN: usize = 2048;
 
 static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// 校验并规范化深链：`biu://add?type=fav|bbp&id=...` 或 `biu://room?host=...&port=...&room=...`
+/// 校验并规范化深链：`biu://add?type=fav|bbp&id=...` 或 `biu://room?host=...&port=...&room=...&invite=...`
 pub fn normalize_deep_link(raw: &str) -> Option<String> {
     let value = raw.trim().trim_matches('"');
     if value.is_empty() || value.len() > MAX_URL_LEN {
@@ -139,6 +139,7 @@ fn normalize_room_deep_link(value: &str, query: &str) -> Option<String> {
     let mut port: Option<&str> = None;
     let mut room: Option<&str> = None;
     let mut password: Option<&str> = None;
+    let mut invite: Option<&str> = None;
 
     for pair in query.split('&') {
         let (key, val) = pair.split_once('=')?;
@@ -147,6 +148,7 @@ fn normalize_room_deep_link(value: &str, query: &str) -> Option<String> {
             "port" => &mut port,
             "room" => &mut room,
             "password" => &mut password,
+            "invite" => &mut invite,
             _ => return None,
         };
         if slot.is_some() {
@@ -176,6 +178,11 @@ fn normalize_room_deep_link(value: &str, query: &str) -> Option<String> {
     }
     if let Some(password) = password {
         if password.len() > 256 || !password.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return None;
+        }
+    }
+    if let Some(invite) = invite {
+        if invite.len() > 128 || !invite.bytes().all(|byte| byte.is_ascii_graphic()) {
             return None;
         }
     }
@@ -437,6 +444,8 @@ mod tests {
         assert_eq!(normalize_deep_link(link), Some(String::from(link)));
         let link = "biu://room?host=wss%3A%2F%2Fbiumusic.xyz&room=test";
         assert_eq!(normalize_deep_link(link), Some(String::from(link)));
+        let link = "biu://room?host=wss%3A%2F%2Fbiumusic.xyz&port=443&room=test&invite=abc12345";
+        assert_eq!(normalize_deep_link(link), Some(String::from(link)));
     }
 
     #[test]
@@ -459,6 +468,10 @@ mod tests {
         );
         assert_eq!(
             normalize_deep_link("biu://room?host=syncplay.pl&port=8999&room=x&extra=1"),
+            None
+        );
+        assert_eq!(
+            normalize_deep_link("biu://room?host=syncplay.pl&port=8999&room=x&invite=a b"),
             None
         );
     }

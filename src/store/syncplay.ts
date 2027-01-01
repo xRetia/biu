@@ -53,6 +53,10 @@ interface SyncplayState {
   songRequestPolicy: SongRequestPolicy;
   /** 成员头像地址（按用户名） */
   avatars: Record<string, string>;
+  /** 服务端生成的网页分享链接 */
+  roomShareLink?: string;
+  /** 服务端生成的客户端房间深链 */
+  roomShareDeepLink?: string;
   /** 房间同步的播放模式（PlayMode 枚举值） */
   roomPlayMode?: number;
   /** 房间同步的播放倍速 */
@@ -74,6 +78,8 @@ interface SyncplayState {
   setSongRequestPolicy: (policy: SongRequestPolicy) => void;
   setRoomPlaySettings: (settings: { playMode?: number; rate?: number }) => void;
   setAvatar: (name: string, face?: string) => void;
+  setRoomShareLink: (shareLink?: string) => void;
+  setRoomShareDeepLink: (shareDeepLink?: string) => void;
   pushChat: (message: SyncplayChatMessage) => void;
   resetRoom: () => void;
 }
@@ -149,6 +155,8 @@ export const useSyncplayStore = create<SyncplayState>(set => ({
   admins: [],
   songRequestPolicy: "all",
   avatars: {},
+  roomShareLink: undefined,
+  roomShareDeepLink: undefined,
   roomPlayMode: undefined,
   roomRate: undefined,
   setStatus: status => set({ status }),
@@ -180,6 +188,8 @@ export const useSyncplayStore = create<SyncplayState>(set => ({
       if (state.avatars[name] === face) return state;
       return { avatars: { ...state.avatars, [name]: face } };
     }),
+  setRoomShareLink: roomShareLink => set({ roomShareLink: roomShareLink || undefined }),
+  setRoomShareDeepLink: roomShareDeepLink => set({ roomShareDeepLink: roomShareDeepLink || undefined }),
   pushChat: message =>
     set(state => {
       // 本地乐观消息与服务端回显去重：同一个人 5 秒内发送相同内容只保留一条
@@ -213,6 +223,8 @@ export const useSyncplayStore = create<SyncplayState>(set => ({
       admins: [],
       songRequestPolicy: "all",
       avatars: {},
+      roomShareLink: undefined,
+      roomShareDeepLink: undefined,
       roomPlayMode: undefined,
       roomRate: undefined,
     }),
