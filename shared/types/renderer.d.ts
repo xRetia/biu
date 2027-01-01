@@ -79,21 +79,59 @@ declare global {
     enhanced?: boolean;
     simplify?: boolean;
     autoRegion?: boolean;
+    /** 选区里是竖排字幕，只有增强识别支持。 */
+    vertical?: boolean;
+    /** 用户已配置并开启看图模型时使用。服务商和 Key 由后端读取。 */
+    remote?: boolean;
+    /** 只读这几个时段（毫秒），用来核对已有歌词的时间。 */
+    spans?: [number, number][];
   }
 
   interface VideoLyricProgress {
     audio: boolean;
     time: number;
+    /** 刚读完的一屏字幕，只供提前显示，不能保存。 */
+    draft?: { start: number; end: number; lines: string[]; scores: number[] };
+    /** 看图模型已处理和总共的字幕张数。 */
+    remote?: [number, number];
   }
 
   interface VideoLyricAnalysis {
-    frames: { time: number; lines: string[]; samples: number }[];
+    /** scores 与 lines 对应，为每行最没有把握的一个字的可信度。系统文字识别不提供。 */
+    frames: { time: number; lines: string[]; samples: number; scores?: number[] }[];
     cues: { time: number; end: number; strength: number }[];
     /** 每 20 ms 的主要频带位图，仅用于核对复唱，不含音频采样。 */
     bands?: number[];
     duration: number;
     ocrCalls: number;
-    selectedRegion?: { region: VideoLyricRegion; contrast: VideoLyricOptions["contrast"] };
+    /** 每屏字幕的起止已逐帧核对，不是固定间隔的取样时刻。 */
+    exact?: boolean;
+    selectedRegion?: { region: VideoLyricRegion; contrast: VideoLyricOptions["contrast"]; vertical?: boolean };
+    remote?: {
+      name: string;
+      read: number;
+      total: number;
+      tokens?: [number, number];
+      /** 每张图都得到了答复。这时的 error 只说明有几处没能再核对，或者超出数量的没有发送。 */
+      finished?: boolean;
+      error?: string;
+    };
+  }
+
+  interface VideoLyricApiSettings {
+    enabled: boolean;
+    provider: string;
+    baseUrl: string;
+    providers: { id: string; name: string; models: string[]; site: string; model: string; hasKey: boolean }[];
+  }
+
+  interface VideoLyricApiUpdate {
+    enabled: boolean;
+    provider: string;
+    model: string;
+    baseUrl: string;
+    /** 不传表示沿用已保存的 Key。 */
+    key?: string;
   }
 
   type VideoLyricTarget = { kind: "online"; bvid: string; cid: string } | { kind: "local"; id: string };
@@ -118,6 +156,13 @@ declare global {
     extract: (options: VideoLyricOptions, updates: (value: VideoLyricProgress) => void) => Promise<VideoLyricAnalysis>;
     cancel: (sourceId: string, jobId: number) => Promise<void>;
     release: (sourceId: string) => Promise<void>;
+    /** 看图模型设置，返回内容不含 Key。 */
+    api?: () => Promise<VideoLyricApiSettings>;
+    saveApi?: (update: VideoLyricApiUpdate) => Promise<VideoLyricApiSettings>;
+    /** 删除一家服务商的 Key。正在使用的就是这一家时，改回本机识别。 */
+    forgetApi?: (provider: string) => Promise<VideoLyricApiSettings>;
+    /** 按填写的内容测试，不改动已保存的设置。 */
+    testApi?: (update: VideoLyricApiUpdate) => Promise<void>;
   }
 
   interface ElectronAPI {

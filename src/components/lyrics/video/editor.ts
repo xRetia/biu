@@ -39,10 +39,11 @@ export function mergeNext(lines: VideoVerse[], index: number) {
   const left = lines[index],
     right = lines[index + 1];
   if (!left || !right) return lines;
+  const betweenHan = /\p{Script=Han}\s*$/u.test(left.text) && /^\s*\p{Script=Han}/u.test(right.text);
   const secondary = cleanCaption([left.secondary, right.secondary].filter(Boolean).join(" "));
   return lines.toSpliced(index, 2, {
     time: left.time,
-    text: cleanCaption(left.text.trim() + " " + right.text.trim()),
+    text: cleanCaption(left.text.trim() + (betweenHan ? "" : " ") + right.text.trim()),
     ...(secondary ? { secondary } : {}),
     review: false,
   });

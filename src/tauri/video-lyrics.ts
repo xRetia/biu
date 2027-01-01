@@ -15,4 +15,8 @@ export const videoLyrics: VideoLyricAPI = {
     }),
   cancel: (sourceId, jobId) => invoke("video_lyrics_cancel", { sourceId, jobId }),
   release: sourceId => invoke("video_lyrics_release", { sourceId }),
+  api: () => invoke("video_lyrics_api"),
+  saveApi: update => invoke("video_lyrics_api_save", { update }),
+  forgetApi: provider => invoke("video_lyrics_api_forget", { provider }),
+  testApi: update => invoke("video_lyrics_api_test", { update }),
 };

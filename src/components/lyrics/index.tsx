@@ -58,6 +58,7 @@ const hasLyricsCacheTarget = (playItem: PlayItem) => {
 const activeTextBase = "text-white drop-shadow-[0_4px_24px_rgba(0,0,0,0.35)]";
 
 const DEFAULT_FONT_SIZE = 20;
+const NO_LINES: LyricLine[] = [];
 const DEFAULT_OFFSET = 0;
 /** 用户停止滚动/触摸后回正到当前行的延迟 */
 const USER_SCROLL_RECENTER_DELAY_MS = 2000;
@@ -164,8 +165,12 @@ const Lyrics = ({
     const binding = currentBvid ? s.bindings[currentBvid] : undefined;
     return binding ? getLyricBindingKey(binding) : "";
   });
-  const [lyrics, setLyrics] = useState<LyricLine[]>([]);
-  const [translatedLyrics, setTranslatedLyrics] = useState<LyricLine[]>([]);
+  const [savedLyrics, setLyrics] = useState<LyricLine[]>([]);
+  const [savedTranslation, setTranslatedLyrics] = useState<LyricLine[]>([]);
+  // 视频歌词识别途中先显示已读出的句子。取消或失败后自动回到原歌词，不写缓存也不送去翻译。
+  const draft = useVideoTask(s => (s.pending?.key === lyricsKey ? s.pending?.draft : undefined));
+  const lyrics: LyricLine[] = draft ?? savedLyrics;
+  const translatedLyrics = draft ? NO_LINES : savedTranslation;
   const [offset, setOffset] = useState<number>(DEFAULT_OFFSET);
   const [fontSize, setFontSize] = useState<number>(DEFAULT_FONT_SIZE);
   const showTranslation = useSettings(s => s.showLyricsTranslation);
@@ -534,24 +539,37 @@ const Lyrics = ({
    * 经跨窗口单飞补翻并按原行时间戳对齐展示（写回缓存并广播给桌面歌词）。失败不循环重试，重新开关翻译或切歌时再试。
    */
   useEffect(() => {
-    if (!showTranslation || isLoading || !lyrics.length || translatedLyrics.length) return;
+    if (!showTranslation || draft || isLoading || !lyrics.length || translatedLyrics.length) return;
 
     const attempted = translationAttemptRef.current;
     if (attempted?.signature === lyricsSignature && attempted.retryToken === translationRetryToken) return;
     translationAttemptRef.current = { signature: lyricsSignature, retryToken: translationRetryToken };
 
     let disposed = false;
+    let settled = false;
     const playItem = usePlayList.getState().getPlayItem();
     const localKey = playItem?.source === "local" ? lyricsKey : undefined;
     void ensureLyricsTranslation(lyricsKey, lyrics, { bvid: playItem?.bvid, localKey }).then(result => {
+      settled = true;
       if (disposed || !result.length) return;
       setTranslatedLyrics(prev => (prev.length ? prev : result));
     });
 
     return () => {
       disposed = true;
+      // 视频歌词草稿可能在译文返回前临时顶替显示。恢复原歌词后要能重新取得译文。
+      if (!settled) translationAttemptRef.current = null;
     };
-  }, [showTranslation, isLoading, lyrics, translatedLyrics.length, lyricsSignature, lyricsKey, translationRetryToken]);
+  }, [
+    showTranslation,
+    draft,
+    isLoading,
+    lyrics,
+    translatedLyrics.length,
+    lyricsSignature,
+    lyricsKey,
+    translationRetryToken,
+  ]);
 
   const translationMap = useMemo(() => {
     if (!translatedLyrics?.length) return new Map<number, string>();
@@ -794,6 +812,17 @@ const Lyrics = ({
     [parseLrc],
   );
 
+  // 切歌后新歌词还没到时，这里仍是上一首的内容，因此连同所属歌曲一起给出。
+  // 提取途中的草稿只有前几句，不能拿去修改后存成整首。
+  const shownLyrics = useCallback(() => {
+    const attempt = lyricsAttemptRef.current;
+    return {
+      key: attempt?.completed ? attempt.key : undefined,
+      lyrics: serializeLrcToText(savedLyrics),
+      tLyrics: savedTranslation.length ? serializeLrcToText(savedTranslation) : undefined,
+    };
+  }, [savedLyrics, savedTranslation]);
+
   const handleLyricsAdopted = useCallback(
     (text?: string, translation?: string) => {
       applyLyrics(text, translation);
@@ -813,6 +842,10 @@ const Lyrics = ({
         )
           return;
         applyLyrics(change.lyrics, change.tLyrics);
+        if (change.offset === undefined) return;
+        setOffset(change.offset);
+        postLyricsOffset(change.offset);
+        postDesktopLyricsOffset(change.offset);
       }),
     [applyLyrics],
   );
@@ -1093,7 +1126,13 @@ const Lyrics = ({
           </div>
         )}
       </div>
-      <LyricsSearchModal isOpen={isSearchOpen} onOpenChange={setIsSearchOpen} onLyricsAdopted={handleLyricsAdopted} />
+      <LyricsSearchModal
+        isOpen={isSearchOpen}
+        onOpenChange={setIsSearchOpen}
+        onLyricsAdopted={handleLyricsAdopted}
+        shown={shownLyrics}
+        offset={offset}
+      />
     </>
   );
 };

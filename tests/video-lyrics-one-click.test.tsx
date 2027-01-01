@@ -104,6 +104,9 @@ test("延迟方向、帧抖动和翻译时间不一致", () => {
   expect(result?.delta).toBe(-500);
   expect(parseLrcToLines(result?.text)[1].words?.[0].start).toBe(3500);
   expect(result?.translated).toBeUndefined();
+  const credit = frameLines.map((_, i) => "[00:" + String(1 + i * 3).padStart(2, "0") + ".000]line " + i);
+  const tLyrics = ["[00:00.500]译：某人", ...credit].join("\n");
+  expect(calibrateLyrics({ lyrics: timed, tLyrics }, shifted, 20000)?.translated).toContain("[00:00.000]译：某人");
 });
 
 test("改词、漏行、整段重复、渐进漂移和超出时长时都不套用固定偏移", () => {
@@ -337,7 +340,7 @@ test("只点一次就完成匹配、增强包准备、自动选框、校时、�
   expect(match).toHaveBeenCalledWith({ kind: "online", bvid: song.bvid, cid: "1" });
   expect(install).toHaveBeenCalledWith("video", expect.any(Number), false, expect.any(Function), true);
   expect(extract).toHaveBeenCalledWith(
-    expect.objectContaining({ sourceId: "video", autoRegion: true, enhanced: true, simplify: true }),
+    expect.objectContaining({ sourceId: "video", autoRegion: true, enhanced: true, simplify: false, remote: true }),
     expect.any(Function),
   );
   expect(picker).not.toHaveBeenCalled();
@@ -476,13 +479,29 @@ test("连续点击提取后撤销能恢复最初的版本，后续手动选择�
   expect(saved[key].lyrics).toBe("another selection");
 });
 
-test.each(["offline", "winml"])("增强不可用时自动重试系统识别 %s", async reason => {
-  if (reason === "offline") install.mockRejectedValueOnce("离线");
-  else extract.mockRejectedValueOnce("系统 WinML 无法加载字幕模型");
-  await extractCurrentLyrics(song);
-  expect(extract.mock.calls.at(-1)![0]).toMatchObject({ enhanced: false, simplify: false, autoRegion: true });
-  expect(saved[key].lyrics).toBe(text);
-  expect(release).toHaveBeenCalledOnce();
+test.each(["offline", "winml"])("增强不可用时自动重试系统识别，已有歌词等校对后再换 %s", async reason => {
+  for (const existing of [false, true]) {
+    release.mockClear();
+    saved[key] = existing ? { ...original } : { lyrics: "", offset: 50 };
+    if (reason === "offline") install.mockRejectedValueOnce("离线");
+    else extract.mockRejectedValueOnce("系统 WinML 无法加载字幕模型");
+    await extractCurrentLyrics(song);
+    expect(extract.mock.calls.at(-1)![0]).toMatchObject({ enhanced: false, simplify: false, autoRegion: true });
+    expect(saved[key].lyrics).toBe(existing ? original.lyrics : text);
+    expect(useVideoTask.getState().held?.[key]?.text).toBe(existing ? text : undefined);
+    expect(release).toHaveBeenCalledOnce();
+  }
+});
+
+test("提取期间刚搜到的歌词同样不会被没有把握的结果覆盖", async () => {
+  delete saved[key];
+  extract.mockImplementationOnce(async () => {
+    saved[key] = { lyrics: "[00:01.000]刚搜到的歌词", externalSource: "netease" };
+    return longSong(i => (i % 4 ? 0.9 : 0.3));
+  });
+  await extractCurrentLyrics(longItem);
+  expect(saved[key].lyrics).toBe("[00:01.000]刚搜到的歌词");
+  expect(useVideoTask.getState().held?.[key]?.verses).toHaveLength(40);
 });
 
 test.each(["missing", "empty", "invalid", "failed", "local-mismatch", "watermark"])(
@@ -578,4 +597,363 @@ test("撤销回空缓存后，迟到的机翻不能把提取结果重新写回�
 test("原文已经改变时不因时间戳相同而套用上一个版本的译文", async () => {
   saved[key] = { lyrics: "[00:00.100]New notice", tLyrics: "[00:00.100]新通知" };
   expect(await ensureLyricsTranslation(key, [{ time: 100, text: "Earlier notice" }])).toEqual([]);
+});
+
+/** 四分钟的歌，每句的把握程度由 score 决定。 */
+function longSong(score: (i: number) => number, count = 40, every = 5000): VideoLyricAnalysis {
+  const frames = Array.from({ length: count }, (_, i) => [
+    { time: 1000 + i * every, lines: ["第" + i + "站到了"], samples: 8, scores: [score(i)] },
+    { time: 3000 + i * every, lines: [], samples: 4 },
+  ]).flat();
+  return { frames, cues: [], bands: [], duration: 240000, ocrCalls: count, exact: true };
+}
+const longItem = { ...song, duration: 240 };
+
+test("画面上的字基本没读出来时，任何情况下都不替换歌词并说明原因", async () => {
+  for (const previous of [original, undefined]) {
+    if (previous) saved[key] = { ...previous };
+    else delete saved[key];
+    extract.mockResolvedValueOnce(longSong(i => (i % 2 ? 0.9 : 0.2), 8, 28000));
+    await extractCurrentLyrics(longItem);
+    expect(saved[key]).toEqual(previous);
+    expect(toast).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "未替换原歌词", description: expect.stringContaining("没能可靠识别") }),
+    );
+  }
+  expect(setStore).not.toHaveBeenCalled();
+});
+
+test("不少字没把握时保留已有歌词并留下结果供校对，没有歌词时先用上", async () => {
+  const unsure = longSong(i => (i % 4 ? 0.9 : 0.3));
+  extract.mockResolvedValue(unsure);
+  await extractCurrentLyrics(longItem);
+  expect(saved[key]).toEqual(original);
+  expect(useVideoTask.getState().held?.[key]?.verses).toHaveLength(40);
+  expect(useVideoTask.getState().last).toBeUndefined();
+  manualLyricsChosen(key);
+  expect(useVideoTask.getState().held?.[key]).toBeUndefined();
+
+  delete saved[key];
+  await extractCurrentLyrics(longItem);
+  expect(parseLrcToLines(saved[key].lyrics)).toHaveLength(40);
+  expect(toast).toHaveBeenLastCalledWith(
+    expect.objectContaining({ description: expect.stringContaining("「修改歌词」") }),
+  );
+});
+
+test("改过字的歌词不会被提取结果替换，识别途中也不提前换掉，新结果留给用户决定", async () => {
+  const mine = { ...original, edited: true };
+  saved[key] = mine;
+  extract.mockImplementationOnce(async (_, notify) => {
+    for (let i = 0; i < 6; i++)
+      notify({
+        audio: false,
+        time: i * 1000,
+        draft: { start: i * 1000, end: i * 1000 + 900, lines: ["第" + i + "句"], scores: [0.99] },
+      });
+    expect(useVideoTask.getState().pending?.draft).toBeUndefined();
+    return longSong(() => 0.99);
+  });
+  expect(await extractCurrentLyrics(longItem)).toBeUndefined();
+  expect(saved[key]).toEqual(mine);
+  expect(setStore).not.toHaveBeenCalled();
+  expect(useVideoTask.getState().held?.[key]?.verses).toHaveLength(40);
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: "这首歌词你改过，没有替换" }));
+  // 用户查看后决定采用，或者在搜索里另选一份，就不再算改过的歌词。
+  await saveSelectedLyrics(key, song.bvid, text);
+  expect(saved[key].edited).toBeUndefined();
+  extract.mockResolvedValueOnce(longSong(() => 0.99));
+  await extractCurrentLyrics(longItem);
+  expect(parseLrcToLines(saved[key].lyrics)).toHaveLength(40);
+});
+
+test("正在修改、还没保存的歌词既不被提取替换，也不被撤销换掉", async () => {
+  await extractCurrentLyrics(song);
+  const applied = structuredClone(saved[key]);
+  useVideoTask.setState({ editing: key });
+  await undoVideoLyrics(key);
+  expect(saved[key]).toEqual(applied);
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: "还有没保存的修改" }));
+
+  extract.mockResolvedValueOnce(longSong(() => 0.99));
+  await extractCurrentLyrics(longItem);
+  expect(saved[key]).toEqual(applied);
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: "你正在修改这首歌词，没有替换" }));
+  // 保存修改后仍可查看这次的结果；别的歌再留下结果也不会挤掉它。
+  manualLyricsChosen(key, true);
+  saved["BVother-9"] = { lyrics: text, externalSource: "user", edited: true };
+  extract.mockResolvedValueOnce(longSong(() => 0.99));
+  await extractCurrentLyrics({ ...longItem, bvid: "BVother", cid: "9" });
+  expect(Object.keys(useVideoTask.getState().held ?? {})).toEqual([key, "BVother-9"]);
+});
+
+test("正在修改的 B 站字幕没有缓存，提取结果同样不替换", async () => {
+  delete saved[key];
+  useVideoTask.setState({ editing: key });
+  extract.mockResolvedValueOnce(longSong(() => 0.99));
+  expect(await extractCurrentLyrics(longItem)).toBeUndefined();
+  expect(saved[key]?.lyrics).toBeUndefined();
+  expect(useVideoTask.getState().held?.[key]?.verses).toHaveLength(40);
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: "你正在修改这首歌词，没有替换" }));
+});
+
+test.each([
+  [-1000, 0],
+  [50, 50],
+])("校正时间后，专门补这次误差的偏移 %s 归零，撤销时放回；其他偏移不动", async (offset, after) => {
+  const mine = { ...original, lyrics: timed, tLyrics: undefined, offset };
+  saved[key] = mine;
+  extract.mockResolvedValueOnce({
+    duration: 20000,
+    ocrCalls: 6,
+    frames: reference.map(v => ({ time: v.time, lines: [v.text], samples: 10 })),
+    cues: reference.map(v => ({ time: v.time, end: v.time + 1750, strength: 0.9 })),
+  });
+  await extractCurrentLyrics({ ...song, duration: 20 });
+  expect(parseLrcToLines(saved[key].lyrics)[0].time).toBe(2000);
+  expect(saved[key].offset).toBe(after);
+  expect(useVideoTask.getState().change?.offset).toBe(after ? undefined : 0);
+  await undoVideoLyrics(key);
+  expect(saved[key]).toEqual(mine);
+});
+
+const shiftedFilm = {
+  duration: 20000,
+  ocrCalls: 6,
+  frames: reference.map(v => ({ time: v.time, lines: [v.text], samples: 10 })),
+  cues: reference.map(v => ({ time: v.time, end: v.time + 1750, strength: 0.9 })),
+};
+
+test("提取期间才调的偏移同样归零，连续提取两次后撤销仍能放回", async () => {
+  const mine = { ...original, lyrics: timed, tLyrics: undefined, offset: 0 };
+  saved[key] = mine;
+  extract.mockImplementationOnce(async () => {
+    saved[key].offset = -900;
+    return shiftedFilm;
+  });
+  await extractCurrentLyrics({ ...song, duration: 20 });
+  expect(saved[key].offset).toBe(0);
+  extract.mockResolvedValueOnce(shiftedFilm);
+  await extractCurrentLyrics({ ...song, duration: 20 });
+  await undoVideoLyrics(key);
+  expect(saved[key]).toEqual({ ...mine, offset: -900 });
+});
+
+test("提取期间补上的逐字时间和译文不会被只平移时间的旧版本覆盖", async () => {
+  saved[key] = { ...original, lyrics: timed.replace(/<[^>]*>/g, ""), tLyrics: undefined, externalSource: "qqmusic" };
+  extract.mockImplementationOnce(async () => {
+    Object.assign(saved[key], { lyrics: timed, tLyrics: "[00:01.000]North gate" });
+    return shiftedFilm;
+  });
+  await extractCurrentLyrics({ ...song, duration: 20 });
+  expect(parseLrcToLines(saved[key].lyrics)[0]).toMatchObject({ time: 2000, words: expect.any(Array) });
+  expect(saved[key].tLyrics).toBe("[00:02.000]North gate");
+  expect(toast).toHaveBeenLastCalledWith(
+    expect.objectContaining({ description: "原歌词与画面吻合，时间已整体延后1000 毫秒" }),
+  );
+});
+
+test("画面里只有寥寥几句时，不替换完整的歌词", async () => {
+  const full = Array.from(
+    { length: 30 },
+    (_, i) => "[00:" + String(i + 1).padStart(2, "0") + ".000]原来的第" + i + "句",
+  );
+  saved[key] = { ...original, lyrics: full.join("\n"), externalSource: "qqmusic" };
+  extract.mockResolvedValueOnce(shiftedFilm);
+  await extractCurrentLyrics({ ...song, duration: 20 });
+  expect(saved[key].lyrics).toBe(full.join("\n"));
+  expect(useVideoTask.getState().held?.[key].verses).toHaveLength(6);
+  expect(toast).toHaveBeenLastCalledWith(
+    expect.objectContaining({ title: "画面里只读出 6 句，比原歌词少很多，先保留原歌词" }),
+  );
+});
+
+test("改过字的歌词只需整体平移时间时，保留改过的字和标记，撤销后标记也还在", async () => {
+  const mine = { ...original, lyrics: timed, tLyrics: undefined, edited: true };
+  saved[key] = mine;
+  extract.mockResolvedValueOnce({
+    duration: 20000,
+    ocrCalls: 6,
+    frames: reference.map(v => ({ time: v.time, lines: [v.text], samples: 10 })),
+    cues: reference.map(v => ({ time: v.time, end: v.time + 1750, strength: 0.9 })),
+  });
+  await extractCurrentLyrics({ ...song, duration: 20 });
+  expect(saved[key].edited).toBe(true);
+  expect(parseLrcToLines(saved[key].lyrics)[0]).toMatchObject({ time: 2000, text: "北门集合。" });
+  await undoVideoLyrics(key);
+  expect(saved[key]).toEqual(mine);
+});
+
+test("边识别边显示的歌词不写缓存，取消后立即撤下", async () => {
+  delete saved[key];
+  const wait = Promise.withResolvers<VideoLyricAnalysis>();
+  let notify!: (progress: VideoLyricProgress) => void;
+  extract.mockImplementationOnce((_, send) => {
+    notify = send;
+    return wait.promise;
+  });
+  const running = extractCurrentLyrics(longItem);
+  await vi.waitFor(() => expect(extract).toHaveBeenCalledOnce());
+  const clock = vi.spyOn(performance, "now").mockReturnValue(5000);
+  notify({ audio: false, time: 1000, draft: { start: 1000, end: 2000, lines: ["先开门"], scores: [0.95] } });
+  // 一秒内只刷新一次，跳过的句子随下一次一起出现。
+  clock.mockReturnValue(5400);
+  notify({ audio: false, time: 2000, draft: { start: 2000, end: 3000, lines: ["脱下鞋"], scores: [0.95] } });
+  expect(useVideoTask.getState().pending?.draft).toHaveLength(1);
+  clock.mockReturnValue(6100);
+  notify({ audio: false, time: 3000, draft: { start: 3000, end: 5000, lines: ["再进屋"], scores: [0.95] } });
+  clock.mockRestore();
+  expect(useVideoTask.getState().pending?.draft?.map(v => [v.time, v.text])).toEqual([
+    [1000, "先开门"],
+    [2000, "脱下鞋"],
+    [3000, "再进屋"],
+  ]);
+  // 后续进度不能把已经显示的歌词冲掉。
+  notify({ audio: false, time: 9000 });
+  expect(useVideoTask.getState().pending?.draft).toHaveLength(3);
+  cancelVideoTask();
+  notify({ audio: false, time: 5000, draft: { start: 5000, end: 7000, lines: ["关好窗"], scores: [0.95] } });
+  expect(useVideoTask.getState().pending).toBeUndefined();
+  wait.resolve(longSong(() => 0.95));
+  await running;
+  expect(setStore).not.toHaveBeenCalled();
+});
+
+test("看图模型调用失败时照常采用本机结果，并说明原因", async () => {
+  extract.mockResolvedValueOnce({
+    ...longSong(() => 0.95),
+    remote: { name: "DeepSeek", read: 0, total: 40, error: "账户余额不足" },
+  });
+  await extractCurrentLyrics(longItem);
+  expect(parseLrcToLines(saved[key].lyrics)).toHaveLength(40);
+  expect(toast).toHaveBeenLastCalledWith(
+    expect.objectContaining({ description: "DeepSeek调用失败（账户余额不足），其余字幕由本机识别" }),
+  );
+});
+
+test("没有替换原歌词时，也说明看图模型为什么没用上", async () => {
+  const remote = { name: "DeepSeek", read: 0, total: 40, error: "API Key 无效或没有权限" };
+  // 增强识别没有结果，退回系统识别后仍要带上原因。
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), frames: [], remote });
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), exact: undefined });
+  await extractCurrentLyrics(longItem);
+  const reason = { description: expect.stringContaining("API Key 无效或没有权限") };
+  expect(extract).toHaveBeenCalledTimes(2);
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining(reason));
+  // 字都没有把握时不采用，同样带上原因。
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.1), remote });
+  await extractCurrentLyrics(longItem);
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining(reason));
+});
+
+test.each([
+  ["账户余额不足", "DeepSeek：账户余额不足"],
+  [undefined, "这次改用了系统识别，没有使用看图模型"],
+])("系统识别也没有找到字幕时，仍说明看图模型为什么没用上（%s）", async (error, reason) => {
+  const remote = { name: "DeepSeek", read: 0, total: error ? 9 : 0, error };
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), frames: [], remote });
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), frames: [] });
+  vi.stubGlobal("electron", {
+    ...window.electron,
+    videoLyrics: { ...window.electron.videoLyrics, api: async () => ({ enabled: true }) },
+  });
+  await extractCurrentLyrics(longItem);
+  expect(toast).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      title: "未替换原歌词",
+      description: "未识别到文字，请调整字幕框或文字颜色后重试。" + reason,
+    }),
+  );
+});
+
+test("增强包装不上又没能可靠识别时，说明没有使用看图模型", async () => {
+  install.mockRejectedValueOnce(new Error("离线"));
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.1) });
+  vi.stubGlobal("electron", {
+    ...window.electron,
+    videoLyrics: { ...window.electron.videoLyrics, api: async () => ({ enabled: true }) },
+  });
+  await extractCurrentLyrics(longItem);
+  expect(toast).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      title: "未替换原歌词",
+      description: expect.stringContaining("中文增强包没有装好，没有使用看图模型"),
+    }),
+  );
+});
+
+test("每句都读到了、只是没能再次核对时，不说没有读完", async () => {
+  const error = "个别有分歧的字没能再次核对，等待回复超时";
+  // 有一张看不清，没有采用。
+  const remote = { name: "DeepSeek", read: 39, total: 40, finished: true, error };
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), remote });
+  await extractCurrentLyrics(longItem);
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ description: "DeepSeek：" + error }));
+});
+
+test("看图模型只读到空白、改用系统识别时，不说其余字幕由本机识别", async () => {
+  saved[key] = { ...saved[key], lyrics: "" };
+  const remote = { name: "DeepSeek", read: 10, total: 25, error: "网络连接失败" };
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), frames: [], remote });
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), exact: undefined });
+  await extractCurrentLyrics(longItem);
+  const description = "DeepSeek没有读出可用的字幕（网络连接失败），这次改用了系统识别，有些字可能不准";
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ description }));
+});
+
+test("看图模型的答复一句也没用上时，不说字幕由它读取", async () => {
+  const remote = { name: "DeepSeek", read: 0, total: 40, finished: true, tokens: [12000, 100] as [number, number] };
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), remote });
+  await extractCurrentLyrics(longItem);
+  const description = "DeepSeek没有读出可用的字，歌词仍由本机识别";
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ description }));
+});
+
+test.each([
+  [false, "中文增强包没有装好，没有使用看图模型"],
+  [true, "这次改用了系统识别，没有使用看图模型"],
+])("一张图也没有发送时说明没有使用看图模型（增强包可用 %s）", async (installed, reason) => {
+  if (!installed) install.mockRejectedValueOnce(new Error("离线"));
+  // 增强识别没有找到字幕，看图模型也就没有图可看。
+  else {
+    const remote = { name: "DeepSeek", read: 0, total: 0 };
+    extract.mockResolvedValueOnce({ ...longSong(() => 0.95), frames: [], remote });
+  }
+  vi.stubGlobal("electron", {
+    ...window.electron,
+    videoLyrics: { ...window.electron.videoLyrics, api: async () => ({ enabled: true }) },
+  });
+  extract.mockResolvedValueOnce({ ...longSong(() => 0.95), exact: undefined });
+  await extractCurrentLyrics(longItem);
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ description: expect.stringContaining(reason) }));
+});
+
+test("看图模型读完后告诉用户用了多少 token", async () => {
+  extract.mockResolvedValueOnce({
+    ...longSong(() => 0.95),
+    remote: { name: "DeepSeek", read: 40, total: 40, tokens: [12000, 900] },
+  });
+  await extractCurrentLyrics(longItem);
+  expect(toast).toHaveBeenLastCalledWith(
+    expect.objectContaining({ description: "字幕由DeepSeek照图读取，用了 12900 token" }),
+  );
+});
+
+test.each([true, false])("已有歌词只是整体偏早时抽样即可，对不上才读完整个视频（吻合 %s）", async matching => {
+  const full = longSong(() => 0.95);
+  const stamp = (ms: number) => "[0" + Math.floor(ms / 60000) + ":" + ((ms % 60000) / 1000).toFixed(3).padStart(6, "0");
+  const lines = Array.from({ length: 40 }, (_, i) => stamp(i * 5000 - (i ? 1000 : 0)) + "]第" + i + "站到了。");
+  saved[key] = { ...original, lyrics: lines.join("\n"), tLyrics: undefined };
+  extract.mockImplementation(async options => {
+    if (!options.spans) return full;
+    const frames = full.frames.filter(f => options.spans!.some(([from, to]) => f.time >= from && f.time < to));
+    return { ...full, frames: matching ? frames : frames.map(f => ({ ...f, lines: f.lines.map(() => "另一首歌") })) };
+  });
+  await extractCurrentLyrics(longItem);
+  expect(extract).toHaveBeenCalledTimes(matching ? 1 : 2);
+  expect(extract.mock.calls[0][0].spans).toHaveLength(3);
+  expect(extract.mock.calls[0][0].remote).toBeUndefined();
+  const result = parseLrcToLines(saved[key].lyrics);
+  expect(result).toHaveLength(40);
+  expect(result[20]).toMatchObject({ time: 101000, text: matching ? "第20站到了。" : "第20站到了" });
 });

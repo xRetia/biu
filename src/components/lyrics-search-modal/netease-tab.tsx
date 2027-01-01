@@ -7,7 +7,8 @@ import { hasWordTiming, parseLrcToLines, resolveNeteaseLyricsResponse } from "@/
 
 import LyricsPreviewModal from "./lyrics-preview-modal";
 
-export type AdoptLyricsHandler = (lyricsText: string, tLyricsText?: string) => Promise<boolean>;
+/** edited 表示用户采用前改过字，以后提取时不能直接替换。 */
+export type AdoptLyricsHandler = (lyricsText: string, tLyricsText?: string, edited?: boolean) => Promise<boolean>;
 
 interface NeteaseTabProps {
   songs: NeteaseSong[];

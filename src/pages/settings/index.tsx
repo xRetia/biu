@@ -5,6 +5,7 @@ import { Tab, Tabs } from "@heroui/react";
 import { useShallow } from "zustand/react/shallow";
 import { shallow } from "zustand/shallow";
 
+import VideoApiSettings from "@/components/lyrics/video/api-settings";
 import ScrollContainer from "@/components/scroll-container";
 import { useAppUpdateStore } from "@/store/app-update";
 import { useSettings } from "@/store/settings";
@@ -244,6 +245,11 @@ const SettingsPage = () => {
             <Tab key="shortcut" title="快捷键">
               <ShortcutSettingsPage />
             </Tab>
+            {window.electron?.videoLyrics?.api ? (
+              <Tab key="videoLyrics" title="视频歌词">
+                <VideoApiSettings />
+              </Tab>
+            ) : null}
           </Tabs>
         </div>
       </div>

@@ -17,6 +17,8 @@ use crate::services::{bili::USER_AGENT, proxy};
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_INIT: u64 = 1024 * 1024;
 const MAX_TIME: Duration = Duration::from_secs(180);
+/// 连续这么多次一个字节也没有收到才放弃。
+const MAX_TRIES: u32 = 5;
 const NO_VIDEO: &str = "当前视频没有可用的独立 H.264 画面流，请改用本地视频";
 const TOO_BIG: &str = "视频画面流超过 256 MiB，请改用本地视频";
 const READ_FAILED: &str = "无法读取视频画面，请稍后重试或改用本地视频";
@@ -265,28 +267,73 @@ fn request(
     Ok((reply, total))
 }
 
+/// 中断的原因。线路问题可以换一个节点，从断开的地方接着下载。
+#[derive(Debug, PartialEq)]
+enum Fault {
+    Link,
+    Stop(String),
+}
+
+/// 写入 offset 到 end 之间的内容。offset 随写入前进，中断后仍指向下一个要写的字节。
 fn copy_part(
     reader: &mut impl Read,
     out: &mut impl Write,
-    range: Range<u64>,
+    offset: &mut u64,
+    end: u64,
     total: u64,
     progress: &mut impl FnMut(u8) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
     let mut buf = vec![0u8; 64 * 1024];
-    let mut offset = range.start;
-    while offset < range.end {
-        let limit = buf.len().min((range.end - offset) as usize);
-        let n = reader.read(&mut buf[..limit]).map_err(|_| READ_FAILED)?;
+    while *offset < end {
+        let limit = buf.len().min((end - *offset) as usize);
+        let n = reader.read(&mut buf[..limit]).map_err(|_| Fault::Link)?;
         if n == 0 {
-            return Err(READ_FAILED.into());
+            return Err(Fault::Link);
         }
-        offset += n as u64;
         // 即使百分比没变，仍在每次读完后检查取消，取消后不再写入。
-        progress((offset * 100 / total).min(99) as u8)?;
-        out.write_all(&buf[..n]).map_err(|_| WRITE_FAILED)?;
+        let done = *offset + n as u64;
+        progress((done * 100 / total).min(99) as u8).map_err(Fault::Stop)?;
+        out.write_all(&buf[..n])
+            .map_err(|_| Fault::Stop(WRITE_FAILED.into()))?;
+        *offset = done;
     }
-    if reader.read(&mut [0]).map_err(|_| READ_FAILED)? != 0 {
-        return Err(READ_FAILED.into());
+    Ok(())
+}
+
+/// 分段取完余下的内容。node 是同一画面流的第几个节点，open 返回这一段的内容和文件总长。
+fn copy_rest<R: Read>(
+    out: &mut impl Write,
+    mut offset: u64,
+    total: u64,
+    mut node: usize,
+    mut open: impl FnMut(usize, Range<u64>) -> Option<(R, u64)>,
+    progress: &mut impl FnMut(u8) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut tries = 0;
+    while offset < total {
+        progress((offset * 100 / total) as u8)?;
+        let (start, end) = (offset, (offset + transfer::PART_BYTES).min(total));
+        // 总长不同说明不是同一份文件，不能接在后面。
+        let part = open(node, start..end).filter(|(_, size)| *size == total);
+        let result = match part {
+            Some((mut reader, _)) => copy_part(&mut reader, out, &mut offset, end, total, progress),
+            None => Err(Fault::Link),
+        };
+        match result {
+            Ok(()) => tries = 0,
+            Err(Fault::Stop(reason)) => return Err(reason),
+            Err(Fault::Link) => {
+                tries = if offset > start { 1 } else { tries + 1 };
+                if tries >= MAX_TRIES {
+                    return Err(READ_FAILED.into());
+                }
+                node += 1;
+                for _ in 0..tries * 2 {
+                    progress((offset * 100 / total) as u8)?;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -300,35 +347,41 @@ pub(crate) fn fetch(
     let since = Instant::now();
     let streams = choices(dash_response)?;
     let mut error = READ_FAILED;
-    // 只在写入首字节之前尝试备用节点或低一档清晰度，避免拼接不同画面流。
-    for (url, init_len) in streams
+    // 只在写入首字节之前尝试低一档清晰度，避免拼接不同画面流。之后只在同一画面流的节点间切换。
+    for (stream, node) in streams
         .iter()
-        .flat_map(|s| s.urls.iter().map(move |url| (url, s.init_len)))
+        .flat_map(|s| (0..s.urls.len()).map(move |node| (s, node)))
         .take(12)
     {
         progress(0)?;
-        let (mut reply, total) = match request(url, 0, init_len - 1, since) {
+        let (urls, init_len) = (&stream.urls, stream.init_len);
+        let (mut reply, total) = match request(&urls[node], 0, init_len - 1, since) {
             Ok(part) => part,
             Err(reason) => {
                 error = reason;
                 continue;
             }
         };
-        let first_end = if reply.status().as_u16() == 200 {
-            total
-        } else {
-            init_len
-        };
-        let prefix = init_len.min(first_end);
+        let prefix = init_len.min(total);
+        let whole = reply.status().as_u16() == 200;
         let mut body = reply.body_mut().as_reader();
         let mut init = Vec::with_capacity(prefix as usize);
-        copy_part(
-            &mut body.by_ref().take(prefix),
+        let mut offset = 0;
+        match copy_part(
+            &mut body,
             &mut init,
-            0..prefix,
+            &mut offset,
+            prefix,
             total,
             &mut progress,
-        )?;
+        ) {
+            Ok(()) => {}
+            Err(Fault::Link) => {
+                error = READ_FAILED;
+                continue;
+            }
+            Err(Fault::Stop(reason)) => return Err(reason),
+        }
         if video_only(&init).is_none() {
             error = NO_VIDEO;
             continue;
@@ -341,30 +394,25 @@ pub(crate) fn fetch(
             .map_err(|_| WRITE_FAILED)?;
         file.write_all(&init).map_err(|_| WRITE_FAILED)?;
         // 节点忽略 Range 时，只允许首个响应返回完整文件，仍按同一长度上限流式写入。
-        copy_part(
-            &mut body,
-            &mut file,
-            prefix..first_end,
-            total,
-            &mut progress,
-        )?;
-        let mut offset = first_end;
-        while offset < total {
-            progress((offset * 100 / total) as u8)?;
-            let end = (offset + transfer::PART_BYTES).min(total);
-            let (mut part, size) = request(url, offset, end - 1, since)?;
-            if size != total {
-                return Err(READ_FAILED.into());
-            }
-            copy_part(
-                &mut part.body_mut().as_reader(),
+        if whole {
+            let rest = copy_part(
+                &mut body,
                 &mut file,
-                offset..end,
+                &mut offset,
+                total,
                 total,
                 &mut progress,
-            )?;
-            offset = end;
+            );
+            if let Err(Fault::Stop(reason)) = rest {
+                return Err(reason);
+            }
         }
+        let open = |node: usize, part: Range<u64>| {
+            let url = &urls[node % urls.len()];
+            let (reply, size) = request(url, part.start, part.end - 1, since).ok()?;
+            Some((reply.into_body().into_reader(), size))
+        };
+        copy_rest(&mut file, offset, total, node, open, &mut progress)?;
         file.flush().map_err(|_| WRITE_FAILED)?;
         if file.metadata().map(|m| m.len()).ok() != Some(total) {
             return Err(WRITE_FAILED.into());
@@ -541,22 +589,72 @@ mod tests {
     #[test]
     fn checks_each_read_for_cancellation_and_never_writes_excess_bytes() {
         let input = vec![1; 128 * 1024];
+        let size = input.len() as u64;
         let mut out = Vec::new();
         let mut calls = 0;
-        let size = input.len() as u64;
-        let result = copy_part(&mut input.as_slice(), &mut out, 0..size, size, &mut |_| {
+        let mut cancel = |_| {
             calls += 1;
             if calls == 2 {
                 Err("cancel".into())
             } else {
                 Ok(())
             }
-        });
-        assert_eq!(result, Err("cancel".into()));
-        assert_eq!(out.len(), 64 * 1024);
-        out.clear();
-        assert!(copy_part(&mut input.as_slice(), &mut out, 0..3, 3, &mut |_| Ok(())).is_err());
-        assert_eq!(out.len(), 3);
-        assert!(copy_part(&mut &input[..1], &mut out, 0..2, 2, &mut |_| Ok(())).is_err());
+        };
+        let mut at = 0;
+        let result = copy_part(
+            &mut input.as_slice(),
+            &mut out,
+            &mut at,
+            size,
+            size,
+            &mut cancel,
+        );
+        assert_eq!(result, Err(Fault::Stop("cancel".into())));
+        assert_eq!((out.len(), at), (64 * 1024, 64 * 1024));
+        let copy = |input: &[u8], end| {
+            let (mut out, mut at) = (Vec::new(), 0);
+            let result = copy_part(&mut &*input, &mut out, &mut at, end, end, &mut |_| Ok(()));
+            (result, out.len())
+        };
+        assert_eq!(copy(&input, 3), (Ok(()), 3));
+        assert_eq!(copy(&input[..1], 2), (Err(Fault::Link), 1));
+    }
+
+    #[test]
+    fn a_broken_connection_continues_from_the_same_byte_on_another_node() {
+        let whole: Vec<u8> = (0..transfer::PART_BYTES as usize + 5_000)
+            .map(|i| (i / 7) as u8)
+            .collect();
+        let total = whole.len() as u64;
+        let mut asked = Vec::new();
+        let mut out = whole[..1_000].to_vec();
+        let open = |node: usize, part: Range<u64>| {
+            asked.push((node, part.start));
+            let all = &whole[part.start as usize..part.end as usize];
+            match asked.len() {
+                // 中途断开，接着连不上，再遇到另一份文件。
+                1 => Some((&all[..3_000], total)),
+                2 => None,
+                3 => Some((all, total + 1)),
+                _ => Some((all, total)),
+            }
+        };
+        copy_rest(&mut out, 1_000, total, 1, open, &mut |_| Ok(())).unwrap();
+        assert!(out == whole);
+        let second = 4_000 + transfer::PART_BYTES;
+        let expected = [(1, 1_000), (2, 4_000), (3, 4_000), (4, 4_000), (4, second)];
+        assert_eq!(asked, expected);
+
+        // 一直没有进展时放弃，取消时立即停下。
+        let mut count = 0;
+        let dead = |_: usize, _: Range<u64>| -> Option<(&[u8], u64)> {
+            count += 1;
+            None
+        };
+        let result = copy_rest(&mut Vec::new(), 0, 10, 0, dead, &mut |_| Ok(()));
+        assert_eq!((result, count), (Err(READ_FAILED.into()), MAX_TRIES));
+        let dead = |_: usize, _: Range<u64>| -> Option<(&[u8], u64)> { None };
+        let result = copy_rest(&mut Vec::new(), 0, 10, 0, dead, &mut |_| Err("stop".into()));
+        assert_eq!(result, Err("stop".into()));
     }
 }

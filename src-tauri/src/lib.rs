@@ -48,6 +48,10 @@ pub fn run() {
                 services::bili::init_cookie_store(data_dir.join("cookies.json"));
                 services::furigana::init(data_dir.join("furigana-dict"), app.handle().clone());
             }
+            #[cfg(windows)]
+            if let Ok(cache) = services::paths::cache_dir(app.handle()) {
+                services::video_lyrics::sweep(&cache);
+            }
             app.manage(AppState::new(0.8));
             app.manage(services::download::DownloadManager::new(app.handle().clone()));
             app.manage(services::syncplay::SyncplayManager::new());
@@ -172,6 +176,14 @@ pub fn run() {
             commands::video_lyrics::video_lyrics_extract,
             #[cfg(windows)]
             commands::video_lyrics::video_lyrics_cancel,
+            #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_api,
+            #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_api_save,
+            #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_api_test,
+            #[cfg(windows)]
+            commands::video_lyrics::video_lyrics_api_forget,
             #[cfg(windows)]
             commands::video_lyrics::video_lyrics_release,
             commands::system::open_external,

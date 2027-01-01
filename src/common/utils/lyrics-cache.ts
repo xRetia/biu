@@ -71,22 +71,64 @@ export function updateLyricsCacheEntry(
   return updateLyricsCacheByKey(`${bvid}-${cid}`, update);
 }
 
-/** 用户主动选择的版本优先于自动搜歌。长任务在同一把缓存锁内确认是否仍可写。 */
-export async function saveSelectedLyrics(
+type Selected = Pick<MusicLyrics, "tLyrics" | "edited" | "offset"> & { lyrics: string };
+
+/**
+ * 换上用户选择的歌词。choose 在缓存锁内拿到此刻的歌词，返回 undefined 表示不再适合写入。
+ * 换了歌词后，改过的标记随之清除，除非 choose 明确保留。
+ */
+export async function replaceLyrics(
+  key: string,
+  bvid: string | undefined,
+  choose: (previous: MusicLyrics | undefined) => Selected | undefined,
+) {
+  let written = false;
+  await updateLyricsCacheByKey(key, previous => {
+    const next = choose(previous);
+    if (!next) return previous;
+    written = true;
+    return {
+      ...previous,
+      tLyrics: undefined,
+      edited: undefined,
+      ...next,
+      externalSource: "user",
+      externalBindingKey: undefined,
+    };
+  });
+  if (written) broadcastLyricsCacheRefresh(bvid, bvid ? undefined : key);
+  return written;
+}
+
+/** 用户主动选择的版本优先于自动搜歌。 */
+export function saveSelectedLyrics(
   key: string,
   bvid: string | undefined,
   lyrics: string,
   tLyrics?: string,
-  accept?: (previous: MusicLyrics | undefined) => boolean,
+  edited?: boolean,
 ) {
-  let written = false;
+  return replaceLyrics(key, bvid, () => ({ lyrics, tLyrics, edited: edited || undefined }));
+}
+
+/**
+ * 保存逐句修改。edit 在缓存锁内拿到最新的歌词，缓存里还没有歌词时拿到 undefined。
+ * 它返回 undefined 表示改不上去，此时什么也不写。
+ */
+export async function saveEditedLyrics(
+  key: string,
+  bvid: string | undefined,
+  edit: (current: MusicLyrics | undefined) => { lyrics: string; tLyrics?: string } | undefined,
+) {
+  let saved: MusicLyrics | undefined;
   await updateLyricsCacheByKey(key, previous => {
-    if (accept && !accept(previous)) return previous;
-    written = true;
-    return { ...previous, lyrics, tLyrics, externalSource: "user", externalBindingKey: undefined };
+    const text = edit(previous?.lyrics ? previous : undefined);
+    if (!text) return previous;
+    saved = { ...previous, ...text, externalSource: "user", externalBindingKey: undefined, edited: true };
+    return saved;
   });
-  if (written) broadcastLyricsCacheRefresh(bvid, bvid ? undefined : key);
-  return written;
+  if (saved) broadcastLyricsCacheRefresh(bvid, bvid ? undefined : key);
+  return saved;
 }
 
 /** 逐字搜索可能比视频提取或手动选词更晚返回。只给发起搜索时的同一份原文和译文升级。 */

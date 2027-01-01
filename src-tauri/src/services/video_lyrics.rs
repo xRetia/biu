@@ -1,5 +1,7 @@
 //! 视频歌词的源文件授权与单任务生命周期。主进程只代理预览、接收进度及文本。
+pub mod api_config;
 mod auto_region;
+mod captions;
 mod frames;
 mod lines;
 mod model;
@@ -7,7 +9,11 @@ mod ocr;
 pub mod online;
 pub mod pack;
 mod reader;
+mod reading;
+mod remote;
 pub mod source;
+mod transcript;
+mod upright;
 mod voice;
 mod worker;
 
@@ -69,6 +75,19 @@ struct Active {
     job: u32,
     child: Child,
     _limit: OwnedHandle,
+    /// 已经把看图模型的设置交给识别进程，正在发送或即将发送图片。
+    sending: bool,
+}
+
+impl Active {
+    /// 向识别进程补充一行内容。
+    fn tell(&mut self, line: &impl serde::Serialize) -> Result<(), String> {
+        let error = "与提取任务的连接已断开";
+        let mut text = serde_json::to_vec(line).map_err(|_| error)?;
+        text.push(b'\n');
+        let pipe = self.child.stdin.as_mut().ok_or(error)?;
+        pipe.write_all(&text).map_err(|_| error.into())
+    }
 }
 
 // 同一 EXE 中只有临时进程加入 Windows 作业对象。即使媒体损坏也不会无限分配，
@@ -95,8 +114,27 @@ fn limits() -> Result<OwnedHandle, String> {
             std::mem::size_of_val(&info) as u32,
         )
         .map_err(|_| error)?;
+        // 占用上限由系统执行，视频再复杂也不会挤占播放。旧系统或远程桌面策略不支持时，
+        // 仍有线程数限制，不影响提取。
+        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+        let mut rate = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+            ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+            ..Default::default()
+        };
+        rate.Anonymous.CpuRate = cpu_rate(cpus);
+        let _ = SetInformationJobObject(
+            HANDLE(owned.as_raw_handle()),
+            JobObjectCpuRateControlInformation,
+            std::ptr::from_ref(&rate).cast(),
+            std::mem::size_of_val(&rate) as u32,
+        );
         Ok(owned)
     }
+}
+
+// 提取最多占整机处理器的份额，单位万分之一。核心较少的电脑至少给一个核心，否则等待过久。
+fn cpu_rate(cpus: u32) -> u32 {
+    (10_000 / cpus.max(1)).max(700)
 }
 
 impl Drop for Active {
@@ -288,6 +326,11 @@ pub fn release(id: &str) {
     }
 }
 
+/// 启动时调用，此时还没有提取任务。
+pub fn sweep(cache: &Path) {
+    online::sweep(cache);
+}
+
 pub fn shutdown() {
     let mut state = session();
     state.generation = state.generation.wrapping_add(1);
@@ -295,6 +338,14 @@ pub fn shutdown() {
     state.last_fetch = 0;
     state.active.take();
     state.source.take();
+}
+
+/// 用户关闭、删除或更换了看图模型。正在进行的提取不再发送图片，其余字幕用本机读数。
+pub(super) fn stop_remote() {
+    if let Some(task) = session().active.as_mut().filter(|a| a.sending) {
+        // 写入失败说明识别进程已经结束。
+        let _ = task.tell(&"stop");
+    }
 }
 
 struct Run<'a>(&'a str, u32);
@@ -307,6 +358,8 @@ impl Drop for Run<'_> {
 pub fn extract(
     options: Options,
     model_dir: Option<PathBuf>,
+    remote: bool,
+    choose: impl Fn() -> worker::RemoteChoice,
     mut progress: impl FnMut(Progress) -> Result<(), String>,
 ) -> Result<Analysis, String> {
     let (pipe, _run) = {
@@ -323,7 +376,7 @@ pub fn extract(
             return Err(CANCELLED.into());
         }
         source.last_job = options.job_id;
-        let mut request = serde_json::to_vec(&(&source.path, &options, model_dir))
+        let mut request = serde_json::to_vec(&(&source.path, &options, model_dir, remote))
             .map_err(|_| "无法生成识别参数")?;
         request.push(b'\n');
         if request.len() as u64 > worker::MAX_REQUEST {
@@ -333,6 +386,7 @@ pub fn extract(
             id: source.id.clone(),
             job: options.job_id,
             _limit: limits()?,
+            sending: false,
             child: Command::new(std::env::current_exe().map_err(|_| "找不到播放器程序")?)
                 .arg(worker::ARG)
                 // 在繁忙的机器上低优先级进程可能数分钟得不到运行时间。
@@ -388,6 +442,13 @@ pub fn extract(
         }
         match serde_json::from_str(&line).map_err(|_| "无法解析识别结果")? {
             worker::Reply::Progress(update) => progress(update)?,
+            worker::Reply::AskRemote => {
+                let mut state = session();
+                let task = state.active.as_mut().ok_or(CANCELLED)?;
+                let choice = choose();
+                task.sending = matches!(choice, Ok(Some(_)));
+                task.tell(&choice)?;
+            }
             worker::Reply::Finished(result) => return result,
         }
     }
