@@ -14,12 +14,23 @@ declare global {
     error?: string | null;
   }
 
-  /** 可清理缓存（播放音频与本地封面）的占用（字节） */
-  interface AppCacheInfo {
+  /** 存储占用分类信息（字节） */
+  interface AppStorageItemInfo {
+    id: string;
+    bytes: number;
+  }
+
+  /** 应用本地存储占用：totalBytes 为各分类之和 */
+  interface AppStorageInfo {
     totalBytes: number;
-    clearableBytes: number;
-    audioBytes: number;
-    coverBytes: number;
+    items: AppStorageItemInfo[];
+  }
+
+  /** 清理存储项的结果：清理后的占用、实际释放量与错误 */
+  interface AppStorageClearResult {
+    info: AppStorageInfo;
+    freedBytes: number;
+    errors: string[];
   }
 
   interface LocalMusicItem {
@@ -135,14 +146,10 @@ declare global {
     takePendingDeepLinks?: () => Promise<string[]>;
     /** 获取本地安装的字体列表 */
     getFonts: () => Promise<IFontInfo[]>;
-    /** 获取可清理缓存（音频、本地封面）的占用 */
-    getAppCacheInfo?: () => Promise<AppCacheInfo>;
-    /** 清理可重新生成的缓存，返回实际释放量、清理后的占用和错误 */
-    clearAppCache?: () => Promise<{
-      info: AppCacheInfo;
-      freedBytes: number;
-      errors: string[];
-    }>;
+    /** 获取应用本地存储占用（按分类） */
+    getStorageInfo?: () => Promise<AppStorageInfo>;
+    /** 清理指定的存储分类，返回清理后的占用、实际释放量和错误 */
+    clearStorage?: (items: string[]) => Promise<AppStorageClearResult>;
     /** 导航到指定路由 */
     navigate: (cb: (path: string) => void) => VoidFunction;
     /** 获取某个 cookie */

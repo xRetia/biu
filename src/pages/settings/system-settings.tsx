@@ -17,9 +17,9 @@ import { PRIVACY_POLICY_URL, THIRD_PARTY_NOTICES_URL } from "@/common/constants/
 import FontSelect from "@/components/font-select";
 import UpdateCheckButton from "@/components/update-check-button";
 
-import { CacheSettings } from "./cache-settings";
 import ColorSettings from "./color-settings";
 import ImportExport from "./export-import";
+import { StorageSettings } from "./storage-settings";
 
 type SystemSettingsTabProps = {
   appVersion: string;
@@ -348,7 +348,7 @@ export const SystemSettingsTab = ({
       </div>
 
       <Divider />
-      <CacheSettings />
+      <StorageSettings />
 
       <Divider />
       <h2>关于应用</h2>
