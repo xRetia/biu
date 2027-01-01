@@ -120,7 +120,7 @@ test("第 3 代极验的提交内容保持不变", async () => {
       onClose: noop,
       onSuccess: (cb: () => void) => (queueMicrotask(cb), captcha),
       getValidate: () => ({ geetest_challenge: "c2", geetest_validate: "v", geetest_seccode: "s" }),
-    } as unknown as GeetestCaptcha;
+    } as unknown as Parameters<typeof callback>[0];
     callback(captcha);
   };
 
