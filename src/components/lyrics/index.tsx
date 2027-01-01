@@ -130,7 +130,7 @@ const Lyrics = ({
   color?: string;
   centered?: boolean;
   showControls?: boolean;
-  /** 本地全屏入口不自动用文件标题联网搜词。 */
+  /** 纯本地入口：只读同目录 .lrc，不联网匹配（本地视频等同目录伴生场景用）。 */
   localOnly?: boolean;
   /** 打开评论面板（仅在线视频曲目提供） */
   onOpenComments?: () => void;
