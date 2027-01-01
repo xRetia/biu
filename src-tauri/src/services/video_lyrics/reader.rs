@@ -7,7 +7,12 @@ use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTIT
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const TICKS_PER_MS: u64 = 10_000;
-const STEP_MS: u64 = 250;
+/// 系统文字识别每次都要读整个选区，按固定网格取样。
+pub(super) const GRID_MS: u64 = 250;
+/// 逐帧跟踪只看少量像素。略短于 30 fps 的帧距，60 fps 时隔帧取样。
+pub(super) const FRAME_MS: u64 = 25;
+/// 需要整帧转换的格式（10 位、旋转、倒置）降低取样频率，避免转换本身成为主要开销。
+const CONVERT_MS: u64 = 100;
 const MAX_MS: u64 = 30 * 60 * 1_000;
 const TRACK_TOLERANCE_MS: u64 = 2_000;
 const TOO_LONG: &str = "暂不支持超过 30 分钟的视频";
@@ -103,8 +108,19 @@ fn open(path: &Path) -> Result<(IMFSourceReader, u64), String> {
 }
 
 // 多核机器上系统解码器按线程数预留帧缓冲，4K 时仅解码就可能超过作业内存上限。
+// 1080p 及以下按处理器数量给 2 到 4 条，不占满配置较低的电脑。
 // 仅调整当前提取任务的解码器。旧版系统和不支持该属性的解码器继续用默认值。
 fn limit_decoder_threads(reader: &IMFSourceReader) {
+    let small = unsafe { reader.GetCurrentMediaType(VIDEO) }
+        .ok()
+        .and_then(|media| dimensions(&media).ok())
+        .is_some_and(|(w, h)| w * h <= 1920 * 1200);
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = if small {
+        (cpus / 4).clamp(2, 4) as u32
+    } else {
+        2
+    };
     let Ok(ext) = reader.cast::<IMFSourceReaderEx>() else {
         return;
     };
@@ -123,8 +139,29 @@ fn limit_decoder_threads(reader: &IMFSourceReader) {
             // AVDecNumWorkerThreads 为 1 表示自动选择。
             let _ = decoder
                 .GetAttributes()
-                .and_then(|a| a.SetUINT32(&CODECAPI_AVDecNumWorkerThreads, 2));
+                .and_then(|a| a.SetUINT32(&CODECAPI_AVDecNumWorkerThreads, threads));
         }
+    }
+}
+
+// 大画面的解码占了大部分处理器时间。跳过不被其他帧参考的画面，1080p 的用量约降一半，
+// 剩余画面的间隔约 70 毫秒。小画面解码很快，保留每一帧和完整画质。
+// 解码器收到第一帧数据后才接受该设置，不支持时保持原样。
+fn save_effort(reader: &IMFSourceReader, layout: &Layout) {
+    if layout.width * layout.height <= 1024 * 600 {
+        return;
+    }
+    // SAFETY: 仅在同步调用期间使用解码器接口。
+    unsafe {
+        let _ = reader
+            .cast::<IMFSourceReaderEx>()
+            .and_then(|ext| {
+                let mut transform = None;
+                ext.GetTransformForStream(VIDEO, 0, None, &mut transform)?;
+                transform.ok_or_else(windows::core::Error::empty)
+            })
+            .and_then(|decoder| decoder.cast::<IMFQualityAdvise>())
+            .and_then(|advise| advise.SetDropMode(MF_DROP_MODE_2));
     }
 }
 
@@ -188,6 +225,11 @@ impl Layout {
         }
     }
 
+    /// 亮度平面可以直接使用，不需要换行序、换位深或旋转。
+    fn is_plain(&self) -> bool {
+        self.stride > 0 && self.bytes_per_pixel == 1 && self.rotation == 0
+    }
+
     fn display_size(&self) -> (u32, u32) {
         if matches!(self.rotation, 90 | 270) {
             (self.height, self.width)
@@ -207,7 +249,7 @@ impl Layout {
         if pitch < width * self.bytes_per_pixel || required > bytes.len() {
             return Err(BAD_FRAME.into());
         }
-        if self.stride > 0 && self.bytes_per_pixel == 1 && self.rotation == 0 {
+        if self.is_plain() {
             return Ok((pitch, &bytes[..required]));
         }
         // 解码器保留手机视频的旋转元数据，按播放器实际显示方向还原用户框选的坐标。
@@ -242,12 +284,66 @@ impl Drop for Locked<'_> {
     }
 }
 
+struct Locked2D<'a>(&'a IMF2DBuffer2);
+
+impl Drop for Locked2D<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.0.Unlock2D();
+        }
+    }
+}
+
+// 解码器的帧缓冲可以直接读，省去每帧一次的整图复制。格式不符时返回 None，由调用方走通用路径。
+fn borrow_plane<T>(
+    sample: &IMFSample,
+    layout: &Layout,
+    visit: &mut impl FnMut(usize, &[u8]) -> T,
+) -> Option<T> {
+    if !layout.is_plain() {
+        return None;
+    }
+    unsafe {
+        if sample.GetBufferCount().ok()? != 1 {
+            return None;
+        }
+        let buffer = sample.GetBufferByIndex(0).ok()?;
+        let plane = buffer.cast::<IMF2DBuffer2>().ok()?;
+        let (mut scan, mut pitch, mut start, mut len) =
+            (std::ptr::null_mut(), 0i32, std::ptr::null_mut(), 0u32);
+        plane
+            .Lock2DSize(
+                MF2DBuffer_LockFlags_Read,
+                &mut scan,
+                &mut pitch,
+                &mut start,
+                &mut len,
+            )
+            .ok()?;
+        let _lock = Locked2D(&plane);
+        let pitch = usize::try_from(pitch).ok()?;
+        let offset = (scan as usize).checked_sub(start as usize)?;
+        let need = pitch.checked_mul(layout.height as usize)?;
+        if scan.is_null()
+            || pitch < layout.width as usize
+            || offset.checked_add(need)? > len as usize
+        {
+            return None;
+        }
+        // SAFETY: 缓冲区在 _lock 析构前保持锁定，起点和长度已按系统返回的边界核验。
+        Some(visit(pitch, std::slice::from_raw_parts(scan, need)))
+    }
+}
+
 fn with_frame(
     sample: &IMFSample,
     layout: &Layout,
     scratch: &mut Vec<u8>,
-    visit: impl FnOnce(usize, &[u8]) -> Result<(), String>,
+    mut visit: impl FnMut(usize, &[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
+    if let Some(result) = borrow_plane(sample, layout, &mut visit) {
+        return result;
+    }
     // Lock 返回按媒体类型默认步幅连续排列的图像。只锁命中采样时间的帧。
     let buffer = unsafe { sample.ConvertToContiguousBuffer() }.map_err(|_| BAD_FRAME)?;
     let (mut data, mut capacity, mut len) = (std::ptr::null_mut(), 0, 0);
@@ -351,14 +447,20 @@ pub(super) fn probe(
     Ok(())
 }
 
+/// 顺序解码整段视频，按 pace 指定的间隔回调。不小于 GRID_MS 时对齐到固定网格。
+/// spans 不为空时只读其中的时段，按先后顺序跳转。
 pub(super) fn scan(
     path: &Path,
     at_ms: Option<u64>,
+    spans: &[(u64, u64)],
+    pace: u64,
     mut visit: impl FnMut(u64, u32, u32, usize, &[u8]) -> Result<(), String>,
 ) -> Result<u64, String> {
     let _runtime = Runtime::start()?;
     let (reader, duration) = open(path)?;
-    let mut next = at_ms.unwrap_or(0);
+    let mut spans = spans.iter().copied();
+    let mut span = spans.next();
+    let mut next = at_ms.or(span.map(|s| s.0)).unwrap_or(0);
     if next > duration {
         return Err("试读时间超出视频范围".into());
     }
@@ -368,6 +470,8 @@ pub(super) fn scan(
     let mut origin = None;
     let mut last_end = 0;
     let mut idle = 0;
+    // 跳转会清空解码器，省力设置要在其后的第一帧重新应用。
+    let mut fresh = at_ms.is_none();
     // 最多按 240 fps 加预留帧计算；连续空样本或停滞的时间戳也要有界。
     for _ in 0..(duration.div_ceil(1000) * 240 + 1024) {
         idle += 1;
@@ -377,9 +481,13 @@ pub(super) fn scan(
         let (pts, sample, eof) = next_sample(&reader, &mut layout)?;
         if let Some(sample) = sample {
             // 含 B 帧的视频首个 PTS 可能不为 0。试读先取得同一时间原点，再仅定位一次。
+            if std::mem::take(&mut fresh) {
+                save_effort(&reader, &layout);
+            }
             if origin.is_none() && next > 0 {
                 origin = Some(pts);
                 seek(&reader, next)?;
+                fresh = at_ms.is_none();
                 continue;
             }
             let start = *origin.get_or_insert(pts);
@@ -397,6 +505,17 @@ pub(super) fn scan(
                 last_end = end;
                 idle = 0;
             }
+            if span.is_some_and(|s| ms >= s.1) {
+                span = spans.next();
+                let Some((from, _)) = span else {
+                    return Ok(duration);
+                };
+                next = from;
+                last_end = 0;
+                seek(&reader, next)?;
+                fresh = true;
+                continue;
+            }
             // 试读取覆盖当前时刻的画面，不要在字幕临近消失时误取下一帧。
             if ms < duration && (ms >= next || (at_ms.is_some() && end > next)) {
                 let (width, height) = layout.display_size();
@@ -406,8 +525,14 @@ pub(super) fn scan(
                 if at_ms.is_some() {
                     return Ok(duration);
                 }
-                // 以整片时间轴为准，避免帧间隔不能整除 250 ms 时逐步漂移。
-                next = (ms / STEP_MS + 1) * STEP_MS;
+                next = if pace >= GRID_MS {
+                    // 以整片时间轴为准，避免帧间隔不能整除网格时逐步漂移。
+                    (ms / pace + 1) * pace
+                } else if layout.is_plain() {
+                    ms + pace
+                } else {
+                    ms + pace.max(CONVERT_MS)
+                };
             }
         }
         if eof {

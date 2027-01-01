@@ -24,7 +24,7 @@ import {
   type SubtitleRegion,
   type VideoSource,
 } from "@/components/lyrics/video/media";
-import { targetFor, useVideoTask } from "@/components/lyrics/video/one-click";
+import { dropHeld, targetFor, useVideoTask } from "@/components/lyrics/video/one-click";
 import QuickVideoButton from "@/components/lyrics/video/quick-button";
 import { cleanCaption, type VideoVerse } from "@/components/lyrics/video/segments";
 
@@ -61,7 +61,7 @@ export default function VideoLyricsTab({
   const [previewFailed, setPreviewFailed] = useState(false);
   const [contrast, setContrast] = useState<Contrast>("light");
   const [enhanced, setEnhanced] = useState(false);
-  const [simplify, setSimplify] = useState(true);
+  const [simplify, setSimplify] = useState(false);
   const [pack, setPack] = useState<Awaited<ReturnType<VideoLyricAPI["model"]>>>();
   const [region, setRegion] = useState<SubtitleRegion>(defaultRegion);
   const [notice, setNotice] = useState("");
@@ -72,11 +72,18 @@ export default function VideoLyricsTab({
   const [saving, setSaving] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const job = useRef<AbortController | null>(null);
+  /** 识别得到、用户还没有动过的结果。 */
+  // 校对前的样子。corrected 表示里面已经有用户以前改过的字。
+  const recognized = useRef<{ verses: VideoVerse[]; corrected?: boolean }>({ verses: [] });
   const title = target?.pageTitle || target?.title || source?.name.replace(/\.[^.]*$/, "") || "视频歌词";
   const reviewing = verses.length > 0;
   const automatic = useVideoTask(s => !!s.pending);
-  const last = useVideoTask(s => s.last);
-  const canReview = !!last && last.key === songLyricsCacheKey(target);
+  const applied = useVideoTask(s => s.last);
+  const targetKey = songLyricsCacheKey(target);
+  const held = useVideoTask(s => s.held?.[targetKey]);
+  // 没有把握而暂存的结果比上次采用的更新，优先校对。
+  const last = held ?? applied;
+  const canReview = !!last && last.key === targetKey;
   const busy = !!progress || automatic;
   const recognition = { enhanced, simplify: enhanced && simplify };
   const canAnalyze = !enhanced || !!pack?.installed;
@@ -166,6 +173,7 @@ export default function VideoLyricsTab({
       changeSource(next);
       setReviewOriginal(true);
       setVerses(last.verses);
+      recognized.current = { verses: last.verses, corrected: last.edited };
       if (last.selectedRegion) {
         setRegion(last.selectedRegion.region);
         setContrast(last.selectedRegion.contrast);
@@ -259,10 +267,13 @@ export default function VideoLyricsTab({
       );
       if (signal.aborted) return;
       setVerses(result.verses);
+      recognized.current = { verses: result.verses };
       setNotice(
-        result.hasVoice
-          ? "已检测到声音，未匹配的行仍按画面时间，请复听标记行。"
-          : "未检测到可靠人声，使用了字幕出现时间，请逐句核对。",
+        result.verdict !== "reliable"
+          ? "不少字没有把握，请对照画面逐句核对后再采用。"
+          : result.hasVoice
+            ? "已检测到声音，未匹配的行仍按画面时间，请复听标记行。"
+            : "未检测到可靠人声，使用了字幕出现时间，请逐句核对。",
       );
       seek(result.verses[0].time);
     });
@@ -298,8 +309,13 @@ export default function VideoLyricsTab({
                 line.secondary?.trim() ? [{ time: line.time, text: cleanCaption(line.secondary) }] : [],
               ),
             );
-        const saved = translated ? await onAdoptLyrics(text, translated) : await onAdoptLyrics(text);
-        if (saved) addToast({ title: "已采用视频歌词", color: "success" });
+        const view = (rows: VideoVerse[]) => JSON.stringify(rows.map(row => [row.time, row.text, row.secondary]));
+        const edited = !!recognized.current.corrected || view(verses) !== view(recognized.current.verses);
+        const saved = await onAdoptLyrics(text, translated || undefined, edited);
+        if (saved) {
+          if (last && last === held) dropHeld(targetKey);
+          addToast({ title: "已采用视频歌词", color: "success" });
+        }
       }
     } catch {
       setError("保存失败，请检查目标文件和权限");
@@ -336,7 +352,7 @@ export default function VideoLyricsTab({
             {!progress && <QuickVideoButton item={target} onStart={onAutoStart} />}
             {canReview && (
               <Button size="sm" variant="flat" isDisabled={busy} onPress={reviewLast}>
-                校对上次提取
+                {last === held ? "校对识别结果" : "校对上次提取"}
               </Button>
             )}
             {download && target?.bvid && target.cid && (

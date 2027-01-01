@@ -1,4 +1,5 @@
 import { alignRepeats } from "./repeats";
+import { arrangeScreens } from "./screens";
 
 /** 时间统一为相对于视频起点的毫秒。 */
 export type SubtitleFrame = VideoLyricAnalysis["frames"][number];
@@ -26,15 +27,23 @@ interface Track {
 
 export function cleanCaption(text: string) {
   // OCR 内容和用户编辑均不能给同一行注入第二个时间戳。
-  return text
-    .replace(/\[\d+:\d+(?:[.:]\d+)?\]|<\d+:\d+(?:[.:]\d+)?>/g, "")
-    .replace(/\s+/gu, " ")
-    .replace(/([一-鿿]) +(?=[一-鿿])/gu, "$1")
-    .replace(/^[♪♫♩\s]+|[♪♫♩\s]+$/gu, "")
-    .trim();
+  return (
+    text
+      .replace(/\[\d+:\d+(?:[.:]\d+)?\]|<\d+:\d+(?:[.:]\d+)?>/g, "")
+      // 同一行里的空格是画面上的停顿，保留；汉字之间的换行只是排版。
+      .replace(/(\p{Script=Han})\s*\n\s*(?=\p{Script=Han})/gu, "$1")
+      .replace(/\s+/gu, " ")
+      .replace(/^[♪♫♩\s]+|[♪♫♩\s]+$/gu, "")
+      .trim()
+  );
 }
 
-function key(text: string) {
+/** Windows 系统识别会在每个汉字之间插入空格，无法用来判断画面上的停顿。 */
+function cleanSystemText(text: string) {
+  return cleanCaption(text).replace(/([一-鿿]) +(?=[一-鿿])/gu, "$1");
+}
+
+export function textKey(text: string) {
   return text
     .normalize("NFKC")
     .toLowerCase()
@@ -66,16 +75,24 @@ function similarity(a: string, b: string) {
   return cost[b.length] <= threshold ? 1 : 0;
 }
 
-function script(text: string) {
+export function script(text: string) {
   if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) return "kana";
   if (/\p{Script=Hangul}/u.test(text)) return "hangul";
   if (/\p{Script=Han}/u.test(text)) return "han";
   if (/\p{Script=Latin}/u.test(text)) return "latin";
   return "";
 }
+/** 已确定是双语字幕后，这一屏的两行是否为原文和译文。日文歌里会有整句汉字或英文，译文的文字体系不变。 */
+export function isPair(layout: string, upper: string, lower: string) {
+  const [main, other] = layout.split("-");
+  const [a, b] = [script(upper), script(lower)];
+  return b === other && a !== "" && (a !== b || main === "kana");
+}
+
 // 双语上下行会长时间按固定文字体系一起换屏。单次同屏或同语种滚动不能当作译文。
-function pairedLayout(frames: SubtitleFrame[]) {
-  const votes = new Map<string, { count: number; primary: Set<string>; secondary: Set<string> }>();
+export function pairedLayout(frames: SubtitleFrame[]) {
+  // 译文的文字体系固定，原文可能偶尔换成英文，因此按下面一行归类。
+  const votes = new Map<string, { count: number; primary: Set<string>; secondary: Set<string>; main: string[] }>();
   let total = 0;
   for (const { lines, samples } of frames) {
     if (!lines.length) continue;
@@ -84,15 +101,17 @@ function pairedLayout(frames: SubtitleFrame[]) {
     const a = script(lines[0]),
       b = script(lines[1]);
     if (!a || !b || a === b) continue;
-    const id = a + "-" + b;
-    const vote = votes.get(id) ?? { count: 0, primary: new Set<string>(), secondary: new Set<string>() };
+    const vote = votes.get(b) ?? { count: 0, primary: new Set<string>(), secondary: new Set<string>(), main: [] };
     vote.count += samples;
-    vote.primary.add(key(lines[0]));
-    vote.secondary.add(key(lines[1]));
-    votes.set(id, vote);
+    vote.primary.add(textKey(lines[0]));
+    vote.secondary.add(textKey(lines[1]));
+    vote.main.push(a);
+    votes.set(b, vote);
   }
-  for (const [id, vote] of votes) {
-    if (vote.count * 5 >= total * 3 && vote.primary.size >= 3 && vote.secondary.size >= 3) return id;
+  for (const [other, { count, primary, secondary, main }] of votes) {
+    if (count * 5 < total * 3 || primary.size < 3 || secondary.size < 3) continue;
+    const times = (kind: string) => main.filter(item => item === kind).length;
+    return main.reduce((best, kind) => (times(kind) > times(best) ? kind : best)) + "-" + other;
   }
 }
 
@@ -106,14 +125,13 @@ function trackRows(frames: SubtitleFrame[], duration: number, cues: VocalCue[]) 
     while (onset < cues.length && (cues[onset].time < frame.time - 250 || cues[onset].strength < 0.65)) onset++;
     const newPhrase = onset < cues.length && cues[onset].time <= frame.time + 600;
     active = active.filter(track => frame.time - track.end <= 260);
-    const rows = frame.lines.map(cleanCaption).filter(text => key(text));
-    const sub =
-      layout && rows.length === 2 && layout === script(rows[0]) + "-" + script(rows[1]) ? rows.pop() : undefined;
-    const subKey = sub && key(sub);
+    const rows = frame.lines.map(cleanSystemText).filter(text => textKey(text));
+    const sub = layout && rows.length === 2 && isPair(layout, rows[0], rows[1]) ? rows.pop() : undefined;
+    const subKey = sub && textKey(sub);
     // 解码器可以把连续画面压成一条记录。未压缩时也要求新副行至少出现两帧。
-    const stableSub = sub && (frame.samples >= 2 || cleanCaption(frames[i + 1]?.lines[1] ?? "") === sub);
+    const stableSub = sub && (frame.samples >= 2 || cleanSystemText(frames[i + 1]?.lines[1] ?? "") === sub);
     for (const [row, text] of rows.entries()) {
-      const signature = key(text);
+      const signature = textKey(text);
       let score = 0,
         best: Track | undefined;
       for (const track of active) {
@@ -166,7 +184,11 @@ function trackRows(frames: SubtitleFrame[], duration: number, cues: VocalCue[]) 
         const votes = [...t.votes].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length);
         let [text, support] = votes[0];
         for (const [variant, count] of votes) {
-          if (count >= 2 && key(variant).startsWith(key(text)) && key(variant).length > key(text).length) {
+          if (
+            count >= 2 &&
+            textKey(variant).startsWith(textKey(text)) &&
+            textKey(variant).length > textKey(text).length
+          ) {
             text = variant;
             support = count;
           }
@@ -179,11 +201,11 @@ function trackRows(frames: SubtitleFrame[], duration: number, cues: VocalCue[]) 
   );
 }
 
-function joinWords(left: string, right: string) {
+export function joinWords(left: string, right: string, gap = "") {
   if (/\b[a-z]\.$/i.test(left) && /^[a-z]\./i.test(right)) return left + right;
   const wordBoundary = /[a-z0-9]$/i.test(left) && /^[a-z0-9]/i.test(right);
   const afterPunctuation = /[a-z0-9][.,!?;:]+$/i.test(left) && /^[a-z]/i.test(right);
-  return wordBoundary || afterPunctuation ? left + " " + right : left + right;
+  return left + (wordBoundary || afterPunctuation ? " " : gap) + right;
 }
 
 interface Span extends VideoVerse {
@@ -193,7 +215,7 @@ interface Span extends VideoVerse {
 // 淡入、遮挡时最初几帧可能各自错了不同的字，没能形成稳定轨道。
 // 只有多帧和独立起声都指向同一句时才回溯时间，不把残缺的字拿来投票。
 function fadedStart(frames: SubtitleFrame[], cues: VocalCue[], row: { text: string; start: number }, after: number) {
-  const stable = key(row.text);
+  const stable = textKey(row.text);
   if (stable.length < 6 || stable.length > 80 || row.start - after < 500) return;
   const earliest = Math.max(after, row.start - 1500);
   const cue = cues.findLast(c => c.strength >= 0.65 && c.time >= earliest && c.time <= row.start - 480);
@@ -202,7 +224,7 @@ function fadedStart(frames: SubtitleFrame[], cues: VocalCue[], row: { text: stri
   for (const frame of frames) {
     if (frame.time >= row.start) break;
     if (frame.time < after || Math.abs(frame.time - cue.time) > 550 || frame.lines.length !== 1) continue;
-    const sample = key(frame.lines[0]);
+    const sample = textKey(frame.lines[0]);
     if (sample.length !== stable.length) continue;
     let same = 0;
     for (let i = 0; i < stable.length; i++) if (sample[i] === stable[i]) same++;
@@ -243,7 +265,9 @@ export function segmentLyrics(
   rawCues: VocalCue[],
   duration: number,
   bands: number[] = [],
+  exact = false,
 ): VideoVerse[] {
+  if (exact) return arrangeScreens(frames, rawCues, duration);
   const cues = groupVoices(rawCues);
   const tracks = trackRows(frames, duration, cues);
   const rows: typeof tracks = [];
@@ -254,8 +278,8 @@ export function segmentLyrics(
       prev &&
       track.start >= prev.end &&
       track.start - prev.end <= 800 &&
-      (key(prev.text) === key(track.text) ||
-        (Math.min(prev.support, track.support) <= 5 && similarity(key(prev.text), key(track.text)) === 1)) &&
+      (textKey(prev.text) === textKey(track.text) ||
+        (Math.min(prev.support, track.support) <= 5 && similarity(textKey(prev.text), textKey(track.text)) === 1)) &&
       !cues.some(cue => cue.strength >= 0.65 && Math.abs(cue.time - track.start) < 500)
     ) {
       if (track.support > prev.support) {
@@ -313,7 +337,7 @@ export function segmentLyrics(
       !prev.secondary &&
       !row.secondary &&
       row.start - prev.end <= 260 &&
-      key(prev.text) !== key(row.text) &&
+      textKey(prev.text) !== textKey(row.text) &&
       !/[。！？!?；;]$/.test(prev.text) &&
       prev.text.length + row.text.length <= 30
     ) {
@@ -341,7 +365,7 @@ export function segmentLyrics(
   if (rawCues.length && bands.length)
     alignRepeats(
       spans,
-      spans.map(row => key(row.text)),
+      spans.map(row => textKey(row.text)),
       bands,
     );
   return spans.map(({ time, text, review, secondary }) => ({

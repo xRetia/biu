@@ -1,9 +1,10 @@
-import { segmentLyrics } from "./segments";
+import { judge, type Verdict } from "./quality";
+import { segmentLyrics, type SubtitleFrame, type VideoVerse } from "./segments";
 
 export type SubtitleRegion = VideoLyricRegion;
 export type Contrast = VideoLyricOptions["contrast"];
 export type VideoSource = VideoLyricSource;
-export type Recognition = Pick<VideoLyricOptions, "enhanced" | "simplify" | "autoRegion">;
+export type Recognition = Pick<VideoLyricOptions, "enhanced" | "simplify" | "autoRegion" | "spans">;
 export const defaultRegion: SubtitleRegion = { x: 4, y: 68, width: 92, height: 30 };
 
 export function findVideoDownload(tasks: MediaDownloadTask[], bvid?: string, cid?: string) {
@@ -136,6 +137,29 @@ export async function previewRegion(
   return result.frames[0]?.lines ?? [];
 }
 
+export type Preview = (verses: VideoVerse[], until: number, verdict: Verdict) => void;
+
+/** 整页歌词重绘比较费处理器，途中的歌词不必每认出一句就刷新一次。 */
+const REFRESH = 1000;
+
+/** 识别途中先行显示的歌词。按最终结果同样的规则分行，但不保存。 */
+function collectDrafts(notify: Preview) {
+  const frames: SubtitleFrame[] = [];
+  let shown = -Infinity;
+  return (draft: NonNullable<VideoLyricProgress["draft"]>) => {
+    // 同一屏字幕中途被打断后会合并重发。
+    while (frames.length && frames[frames.length - 1].time >= draft.start) frames.pop();
+    frames.push({ time: draft.start, lines: draft.lines, scores: draft.scores, samples: 2 });
+    frames.push({ time: draft.end, lines: [], samples: 2 });
+    if (performance.now() - shown < REFRESH) return;
+    shown = performance.now();
+    // 没有把握的画面不显示，但仍要计入整体是否可靠。
+    const clear = frames.filter(f => !f.lines.length || Math.min(...f.scores!) >= 0.5);
+    const verses = segmentLyrics(clear, [], draft.end + 1, [], true);
+    notify(verses, draft.end, judge(frames, verses, 0));
+  };
+}
+
 export async function extractVideoLyrics(
   source: VideoSource,
   region: SubtitleRegion,
@@ -144,12 +168,15 @@ export async function extractVideoLyrics(
   progress: (label: string, fraction: number) => void,
   duration: number,
   recognition?: Recognition,
+  preview?: Preview,
 ) {
   if (duration > 1800000) throw new Error("请选择 30 分钟以内的歌曲视频");
+  const drafts = preview && collectDrafts(preview);
   const {
     frames,
     cues,
     bands,
+    exact,
     selectedRegion,
     duration: actual,
   } = await analyze(
@@ -157,15 +184,22 @@ export async function extractVideoLyrics(
     region,
     contrast,
     signal,
-    ({ audio, time }) => {
+    ({ audio, time, draft }) => {
       const n = duration > 0 ? Math.max(0, Math.min(1, time / duration)) : 0;
-      progress(audio ? "分析发声和停顿" : "识别画面字幕", audio ? 0.85 + 0.15 * n : 0.85 * n);
+      if (draft) drafts?.(draft);
+      else progress(audio ? "分析发声和停顿" : "识别画面字幕", audio ? 0.9 + 0.1 * n : 0.8 * n);
     },
     undefined,
     recognition,
   );
   if (!frames.some(f => f.lines.length)) throw new Error("未识别到文字，请调整字幕框或文字颜色后重试");
-  const verses = segmentLyrics(frames, cues, actual, bands);
+  const verses = segmentLyrics(frames, cues, actual, bands, exact);
   if (!verses.length) throw new Error("没有连续出现的字幕，请缩小识别区域或更换文字颜色");
-  return { verses, hasVoice: cues.length > 0, duration: actual, selectedRegion };
+  return {
+    verses,
+    hasVoice: cues.length > 0,
+    duration: actual,
+    selectedRegion,
+    verdict: judge(frames, verses, actual),
+  };
 }

@@ -46,6 +46,40 @@ pub(super) fn probe_image(
     )
 }
 
+/// 画面大片和字一样亮时，字与背景只隔着一圈略暗的描边，常规阈值会把两者连成一片。
+/// 返回只留下最亮笔画的几个阈值，由宽到严；画面不够亮时返回 None。
+pub(super) fn faint_cutoffs(pixels: &[u8], regular: u8) -> Option<[u8; 3]> {
+    let mut histogram = [0usize; 256];
+    for &p in pixels {
+        histogram[p as usize] += 1;
+    }
+    faint(&histogram, pixels.len(), regular)
+}
+
+fn faint(histogram: &[usize; 256], total: usize, regular: u8) -> Option<[u8; 3]> {
+    let bright: usize = histogram[regular as usize + 1..].iter().sum();
+    if bright * 4 < total {
+        return None;
+    }
+    let mut count = 0;
+    let peak = (0..=255u8).rev().find(|&n| {
+        count += histogram[n as usize];
+        count * 200 >= total
+    })?;
+    // 纯白的背景往往比白字还亮一点，压缩后笔画内部也有几级起伏。
+    let cutoffs = [13, 19, 28].map(|n| peak - peak / n);
+    (cutoffs[0] > regular).then_some(cutoffs)
+}
+
+/// 一次取样得到的二值化参数。
+#[derive(Clone, Copy, Default, Debug)]
+pub(super) struct Levels {
+    pub cutoff: u8,
+    pub expand: bool,
+    /// 大片画面和字一样亮时，另需尝试的更严阈值。
+    pub faint: Option<[u8; 3]>,
+}
+
 pub(super) struct Sampler {
     region: Region,
     contrast: Contrast,
@@ -54,13 +88,22 @@ pub(super) struct Sampler {
     current: Vec<u8>,
 }
 
-impl Sampler {
-    pub(super) fn new(region: Region, contrast: Contrast) -> Result<Self, String> {
+impl Region {
+    /// 选区用百分比表示，必须完整落在画面内。
+    pub(super) fn check(&self) -> Result<(), String> {
         let valid =
             |start: f64, size: f64| start >= 0.0 && size > 0.0 && start + size <= 100.0 + 1e-9;
-        if !valid(region.x, region.width) || !valid(region.y, region.height) {
-            return Err(BAD_REGION.into());
+        if valid(self.x, self.width) && valid(self.y, self.height) {
+            Ok(())
+        } else {
+            Err(BAD_REGION.into())
         }
+    }
+}
+
+impl Sampler {
+    pub(super) fn new(region: Region, contrast: Contrast) -> Result<Self, String> {
+        region.check()?;
         Ok(Self {
             region,
             contrast,
@@ -78,19 +121,23 @@ impl Sampler {
         y: &[u8],
     ) -> Result<Option<GrayImage>, String> {
         let crop = Crop::new(self.region, width, height, stride, y)?;
-        let (cutoff, expand) = crop.signature(self.contrast, width < 1280, &mut self.current)?;
+        let levels = crop.signature(self.contrast, width < 1280, false, &mut self.current)?;
         // 始终和最近一次送去识别的画面比较，逐帧淡入的字幕也能累计到变化阈值。
         if self.dimensions == (width, height) && same_edges(&self.previous, &self.current) {
             return Ok(None);
         }
-        let image = crop.render(width, self.contrast, cutoff, expand)?;
+        let image = crop.render(width, self.contrast, levels.cutoff, levels.expand)?;
         self.dimensions = (width, height);
         std::mem::swap(&mut self.previous, &mut self.current);
         Ok(Some(image))
     }
 }
 
-fn same_edges(previous: &[u8], current: &[u8]) -> bool {
+pub(super) fn same_edges(previous: &[u8], current: &[u8]) -> bool {
+    // 还没有可比的画面。
+    if previous.len() != current.len() {
+        return false;
+    }
     let mut old_ink = 0;
     let mut ink = 0;
     let mut changes = 0;
@@ -106,15 +153,26 @@ fn same_edges(previous: &[u8], current: &[u8]) -> bool {
     changes <= (ink / 40).max(4)
 }
 
-struct Crop<'a> {
+/// 从亮度平面借出的一块矩形，不复制像素。
+#[derive(Clone, Copy)]
+pub(super) struct Crop<'a> {
     data: &'a [u8],
     stride: usize,
-    width: usize,
-    height: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// 逐帧比较用的稀疏取样网格，像素数有固定上限，不随视频分辨率增长。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Grid {
+    pub dx: usize,
+    pub dy: usize,
+    pub cols: usize,
+    pub rows: usize,
 }
 
 impl<'a> Crop<'a> {
-    fn new(
+    pub(super) fn new(
         region: Region,
         width: u32,
         height: u32,
@@ -152,17 +210,51 @@ impl<'a> Crop<'a> {
         &self.data[y * self.stride..][..self.width]
     }
 
-    fn signature(
+    /// 截取其中一小块。坐标使用当前矩形内的像素。
+    pub(super) fn part(&self, left: usize, top: usize, right: usize, bottom: usize) -> Crop<'a> {
+        let (right, bottom) = (right.min(self.width), bottom.min(self.height));
+        let (left, top) = (left.min(right - 1), top.min(bottom - 1));
+        Crop {
+            data: &self.data[top * self.stride + left..],
+            stride: self.stride,
+            width: right - left,
+            height: bottom - top,
+        }
+    }
+
+    pub(super) fn grid(&self) -> Grid {
+        let dx = self.width.div_ceil(640);
+        let dy = self.height.div_ceil(192);
+        Grid {
+            dx,
+            dy,
+            cols: self.width.div_ceil(dx),
+            rows: self.height.div_ceil(dy),
+        }
+    }
+
+    /// 按网格取原始亮度，供逐帧核对笔画是否还在。
+    pub(super) fn thumb(&self, out: &mut Vec<u8>) -> Result<(), String> {
+        let grid = self.grid();
+        out.clear();
+        out.try_reserve_exact(grid.cols * grid.rows)
+            .map_err(|_| NO_MEMORY)?;
+        for y in (0..self.height).step_by(grid.dy) {
+            out.extend(self.row(y).iter().step_by(grid.dx));
+        }
+        Ok(())
+    }
+
+    /// 估计字色阈值，同时返回笔画边缘图，供调用方跳过没有变化的画面。
+    pub(super) fn signature(
         &self,
         contrast: Contrast,
         upscale: bool,
+        fine: bool,
         out: &mut Vec<u8>,
-    ) -> Result<(u8, bool), String> {
+    ) -> Result<Levels, String> {
         // 固定小图的像素上限。两块缓冲交替使用，不跟随视频时长增长。
-        let dx = self.width.div_ceil(640);
-        let dy = self.height.div_ceil(192);
-        let cols = self.width.div_ceil(dx);
-        let rows = self.height.div_ceil(dy);
+        let Grid { dx, dy, cols, rows } = self.grid();
         out.clear();
         out.try_reserve_exact(cols * rows).map_err(|_| NO_MEMORY)?;
         let mut histogram = [0usize; 256];
@@ -215,8 +307,15 @@ impl<'a> Crop<'a> {
             && (histogram[..8].iter().sum::<usize>() + histogram[248..].iter().sum::<usize>())
                 * 200
                 < out.len();
+        let faint = if fine && !matches!(contrast, Contrast::Original) {
+            faint(&histogram, out.len(), cutoff)
+        } else {
+            None
+        };
         // 取横、纵方向较强的笔画边缘，忽略背景缓慢明暗变化和微小压缩噪声。
-        let floor = cutoff.saturating_sub(EDGE);
+        // 浅色描边与白字的反差只有深色描边的一半，相应放大后再比较。
+        let floor = faint.map_or(cutoff, |c| c[0]).saturating_sub(EDGE);
+        let gain = if faint.is_some() { 2 } else { 1 };
         for y in 0..rows {
             for x in 0..cols {
                 let i = y * cols + x;
@@ -224,13 +323,18 @@ impl<'a> Crop<'a> {
                 let below = if y + 1 < rows { out[i + cols] } else { out[i] };
                 out[i] = out[i]
                     .saturating_sub(right.min(below).max(floor))
+                    .saturating_mul(gain)
                     .min(2 * EDGE);
             }
         }
-        Ok((cutoff, expand))
+        Ok(Levels {
+            cutoff,
+            expand,
+            faint,
+        })
     }
 
-    fn render(
+    pub(super) fn render(
         &self,
         video_width: u32,
         contrast: Contrast,
@@ -265,7 +369,7 @@ impl<'a> Crop<'a> {
         Ok(image)
     }
 
-    fn resize(&self, width: usize, height: usize) -> Result<GrayImage, String> {
+    pub(super) fn resize(&self, width: usize, height: usize) -> Result<GrayImage, String> {
         let mut pixels = Vec::new();
         pixels
             .try_reserve_exact(width * height)

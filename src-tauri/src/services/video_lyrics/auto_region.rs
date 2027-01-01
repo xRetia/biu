@@ -3,13 +3,24 @@ use std::path::Path;
 
 use super::{
     frames::{self, Contrast, Region},
-    lines, reader,
+    lines::{self, Tone},
+    reader,
 };
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
 pub(super) struct Selection {
     pub region: Region,
     pub contrast: Contrast,
+    /// 歌词所在的一至两行，供逐帧跟踪时优先查看。单位是整幅画面的百分比。
+    #[serde(skip)]
+    pub rows: [Option<Place>; 2],
+}
+
+/// 一行字的中心和高度。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Place {
+    pub mid: f64,
+    pub height: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -44,13 +55,27 @@ impl Row {
 }
 
 fn observe(image: &image::GrayImage) -> Vec<Row> {
-    let mut rows = Vec::new();
-    for contrast in [Contrast::Light, Contrast::Dark] {
-        for row in lines::probe(image, contrast == Contrast::Light) {
-            let unit = 100.0 / image.height() as f64;
+    let mut rows: Vec<Row> = Vec::new();
+    let unit = 100.0 / image.height() as f64;
+    let faint = frames::faint_cutoffs(image.as_raw(), 165).map(|c| Tone::Bright(c[0]));
+    let tones = [
+        (Contrast::Light, Some(Tone::BRIGHT)),
+        (Contrast::Light, faint),
+        (Contrast::Dark, Some(Tone::DARK)),
+    ];
+    for (contrast, tone) in tones {
+        for row in tone.into_iter().flat_map(|t| lines::probe(image, t)) {
+            let mid = (row.top + row.bottom) as f64 * unit / 2.0;
+            // 两种浅色阈值可能认出同一行，不重复计入。
+            if rows
+                .iter()
+                .any(|r| r.contrast == contrast && (r.mid - mid).abs() * 2.0 < r.height)
+            {
+                continue;
+            }
             rows.push(Row {
                 contrast,
-                mid: (row.top + row.bottom) as f64 * unit / 2.0,
+                mid,
                 height: (row.bottom - row.top) as f64 * unit,
                 width: 100.0 * row.width as f64 / image.width() as f64,
                 ink: row.ink,
@@ -88,6 +113,11 @@ fn select(frames: &[Vec<Row>], fallback: Region) -> Option<Selection> {
         tracks.push((score, seed, top, bottom));
     }
     let &(_, best, mut top, mut bottom) = tracks.iter().max_by_key(|t| t.0)?;
+    let place = |row: &Row| Place {
+        mid: row.mid,
+        height: row.height,
+    };
+    let mut rows = [Some(place(best)), None];
     // 合并相邻的双语两行。较远的片名、进度条仍留在选框之外。
     let pair = tracks
         .iter()
@@ -97,7 +127,8 @@ fn select(frames: &[Vec<Row>], fallback: Region) -> Option<Selection> {
                 && (row.mid - best.mid).abs() <= (best.height.max(row.height) * 2.5).min(14.0)
         })
         .max_by_key(|t| t.0);
-    if let Some(&(_, _, a, b)) = pair {
+    if let Some(&(_, row, a, b)) = pair {
+        rows[1] = Some(place(row));
         top = top.min(a);
         bottom = bottom.max(b);
     }
@@ -124,6 +155,7 @@ fn select(frames: &[Vec<Row>], fallback: Region) -> Option<Selection> {
     Some(Selection {
         region,
         contrast: best.contrast,
+        rows,
     })
 }
 

@@ -19,6 +19,7 @@ import { usePlayList } from "@/store/play-list";
 
 import type { AdoptLyricsHandler } from "./netease-tab";
 
+import EditTab, { type ShownLyrics } from "./edit-tab";
 import KugouTab from "./kugou-tab";
 import NeteaseTab from "./netease-tab";
 import QQMusicTab from "./qqmusic-tab";
@@ -28,15 +29,18 @@ const NETEASE_TYPE_SONG = 1;
 const DEFAULT_LIMIT = 20;
 
 const VideoLyricsTab = lazy(() => import("./video-lyrics-tab"));
-type LyricsSearchTab = "netease" | "qqmusic" | "kugou" | "subtitle" | "video";
+type LyricsSearchTab = "netease" | "qqmusic" | "kugou" | "subtitle" | "video" | "edit";
 
 interface Props {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   onLyricsAdopted?: (lyricsText?: string, tLyricsText?: string) => void;
+  /** 播放页正在显示的歌词和偏移，供「修改歌词」使用。 */
+  shown?: () => ShownLyrics;
+  offset?: number;
 }
 
-const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => {
+const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted, shown, offset }: Props) => {
   const playId = usePlayList(state => state.playId);
   const mediaKey = usePlayList(state => songLyricsCacheKey(state.getPlayItem()));
   const canExtract = !!window.electron?.videoLyrics;
@@ -86,7 +90,7 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
   const handleSubmit = useCallback(
     async (tab: LyricsSearchTab = activeTab) => {
       // 视频字幕标签页按当前稿件自动加载，不走关键词搜索
-      if (tab === "subtitle" || tab === "video") return;
+      if (tab === "subtitle" || tab === "video" || tab === "edit") return;
 
       const query = keywordRef.current.trim();
       if (query === "") return;
@@ -153,7 +157,7 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
   }, [isOpen, activeTab, handleSubmit]);
 
   const handleAdoptLyrics = useCallback<AdoptLyricsHandler>(
-    async (lyricsText, tLyricsText) => {
+    async (lyricsText, tLyricsText, edited) => {
       if (!parseLrcToLines(lyricsText).length) {
         addToast({ title: "没有可显示的带时间歌词，已保留原歌词", color: "warning" });
         return false;
@@ -173,6 +177,7 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
           current?.source === "local" ? undefined : current?.bvid,
           lyricsText,
           tLyricsText,
+          edited,
         );
         if (!saved) return false;
         manualLyricsChosen(key);
@@ -240,7 +245,7 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
           {isOpen && !videoOpened && <QuickVideoButton item={getPlayItem()} onStart={() => handleOpenChange(false)} />}
         </ModalHeader>
         <ModalBody className="pb-6">
-          {activeTab !== "video" && (
+          {activeTab !== "video" && activeTab !== "edit" && (
             <div className="flex justify-end gap-2">
               {/* 视频字幕按当前稿件自动列出，不需要关键词搜索 */}
               {activeTab !== "subtitle" && (
@@ -287,6 +292,7 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
             <Tab key="kugou" title="酷狗" />
             <Tab key="subtitle" title="视频字幕" />
             {canExtract ? <Tab key="video" title="从视频提取歌词" /> : null}
+            <Tab key="edit" title="修改歌词" />
           </Tabs>
           {activeTab === "netease" && (
             <NeteaseTab songs={neteaseSongs} loading={neteaseLoading} onAdoptLyrics={handleAdoptLyrics} />
@@ -298,6 +304,7 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
             <KugouTab songs={kugouSongs} loading={kugouLoading} onAdoptLyrics={handleAdoptLyrics} />
           )}
           {activeTab === "subtitle" && <SubtitleTab onAdoptLyrics={handleAdoptLyrics} />}
+          {activeTab === "edit" && <EditTab shown={shown} offset={offset} onSaved={onLyricsAdopted} />}
           {videoOpened && isOpen && canExtract && (
             <div hidden={activeTab !== "video"}>
               <Suspense fallback={<div className="text-default-500 py-6 text-center">加载视频工具…</div>}>
@@ -319,13 +326,13 @@ const LyricsSearchModal = ({ isOpen, onOpenChange, onLyricsAdopted }: Props) => 
                   }}
                   onAdoptLyrics={
                     mediaKey
-                      ? async (text, translated) => {
+                      ? async (text, translated, edited) => {
                           const current = usePlayList.getState().getPlayItem();
                           if (current?.id !== playId || songLyricsCacheKey(current) !== mediaKey) {
                             addToast({ title: "歌曲已切换，未替换歌词", color: "warning" });
                             return false;
                           }
-                          return handleAdoptLyrics(text, translated);
+                          return handleAdoptLyrics(text, translated, edited);
                         }
                       : undefined
                   }

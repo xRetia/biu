@@ -88,8 +88,8 @@ test("折叠连续相同帧后投票、滚动换行和时间不变", async () =>
     [1000, "先开门"],
     [2850, "再进屋"],
   ]);
-  expect(notify).toHaveBeenNthCalledWith(1, "识别画面字幕", 0.425);
-  expect(notify).toHaveBeenNthCalledWith(2, "分析发声和停顿", expect.closeTo(0.925));
+  expect(notify).toHaveBeenNthCalledWith(1, "识别画面字幕", 0.4);
+  expect(notify).toHaveBeenNthCalledWith(2, "分析发声和停顿", expect.closeTo(0.95));
   expect(cancel).not.toHaveBeenCalled();
 });
 

@@ -68,20 +68,27 @@ declare global {
     enhanced?: boolean;
     simplify?: boolean;
     autoRegion?: boolean;
+    /** 只读这几个时段（毫秒），用来核对已有歌词的时间。 */
+    spans?: [number, number][];
   }
 
   interface VideoLyricProgress {
     audio: boolean;
     time: number;
+    /** 刚读完的一屏字幕，只供提前显示，不能保存。 */
+    draft?: { start: number; end: number; lines: string[]; scores: number[] };
   }
 
   interface VideoLyricAnalysis {
-    frames: { time: number; lines: string[]; samples: number }[];
+    /** scores 与 lines 对应，为每行最没有把握的一个字的可信度。系统文字识别不提供。 */
+    frames: { time: number; lines: string[]; samples: number; scores?: number[] }[];
     cues: { time: number; end: number; strength: number }[];
     /** 每 20 ms 的主要频带位图，仅用于核对复唱，不含音频采样。 */
     bands?: number[];
     duration: number;
     ocrCalls: number;
+    /** 每屏字幕的起止已逐帧核对，不是固定间隔的取样时刻。 */
+    exact?: boolean;
     selectedRegion?: { region: VideoLyricRegion; contrast: VideoLyricOptions["contrast"] };
   }
 

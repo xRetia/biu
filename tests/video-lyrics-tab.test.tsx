@@ -79,37 +79,40 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("复听并确认时保留已校准的逐字歌词和译文，改动时间后不复用原标签", async () => {
-  const text = "[00:01.310]<00:01.310>今天有雨<00:02.200>\n[00:02.900]带把伞";
-  const translated = "[00:01.310]Rain today";
-  vi.stubGlobal("electron", {
-    ...window.electron,
-    videoLyrics: {
-      ...window.electron.videoLyrics,
-      match: async () => ({ id: "reopen", name: "fixture.mp4", url: "blob:reopen" }),
-    },
-  });
-  await act(async () => {
-    useVideoTask.setState({
-      last: { key: "BVfixture-11", text, translated, verses: extracted.verses, method: "local" },
+test.each([undefined, true])(
+  "复听并确认时保留已校准的逐字歌词、译文和改过的标记（改过 %s），改动时间后不复用原标签",
+  async edited => {
+    const text = "[00:01.310]<00:01.310>今天有雨<00:02.200>\n[00:02.900]带把伞";
+    const translated = "[00:01.310]Rain today";
+    vi.stubGlobal("electron", {
+      ...window.electron,
+      videoLyrics: {
+        ...window.electron.videoLyrics,
+        match: async () => ({ id: "reopen", name: "fixture.mp4", url: "blob:reopen" }),
+      },
     });
-  });
-  await render({ ...song, cid: "11" });
-  await click("校对上次提取");
-  const video = div.querySelector("video")!;
-  Object.defineProperties(video, { videoWidth: { value: 1280 }, duration: { value: 6 } });
-  await act(async () => {
-    video.dispatchEvent(new Event("loadedmetadata"));
-  });
-  await click("导出 LRC");
-  expect(mocks.export).toHaveBeenCalledWith("本地测试.lrc", text);
-  await click("采用歌词");
-  expect(mocks.adopt).toHaveBeenLastCalledWith(text, translated);
-  await click("+50 ms");
-  await click("采用歌词");
-  expect(mocks.adopt).toHaveBeenLastCalledWith("[00:01.360]今天有雨\n[00:02.900]带把伞");
-  expect(mocks.extract).not.toHaveBeenCalled();
-});
+    await act(async () => {
+      useVideoTask.setState({
+        last: { key: "BVfixture-11", text, translated, verses: extracted.verses, method: "local", edited },
+      });
+    });
+    await render({ ...song, cid: "11" });
+    await click("校对上次提取");
+    const video = div.querySelector("video")!;
+    Object.defineProperties(video, { videoWidth: { value: 1280 }, duration: { value: 6 } });
+    await act(async () => {
+      video.dispatchEvent(new Event("loadedmetadata"));
+    });
+    await click("导出 LRC");
+    expect(mocks.export).toHaveBeenCalledWith("本地测试.lrc", text);
+    await click("采用歌词");
+    expect(mocks.adopt).toHaveBeenLastCalledWith(text, translated, !!edited);
+    await click("+50 ms");
+    await click("采用歌词");
+    expect(mocks.adopt).toHaveBeenLastCalledWith("[00:01.360]今天有雨\n[00:02.900]带把伞", undefined, true);
+    expect(mocks.extract).not.toHaveBeenCalled();
+  },
+);
 
 test("导出不覆盖原歌词，用户采用才提交有时间戳的完整 LRC", async () => {
   await click("开始提取");
@@ -119,7 +122,8 @@ test("导出不覆盖原歌词，用户采用才提交有时间戳的完整 LRC"
   expect(mocks.export).toHaveBeenCalledWith("本地测试.lrc", expected);
   expect(mocks.adopt).not.toHaveBeenCalled();
   await click("采用歌词");
-  expect(mocks.adopt).toHaveBeenCalledWith(expected);
+  // 没有改过的结果不算用户修改，以后重新提取可以直接替换。
+  expect(mocks.adopt).toHaveBeenCalledWith(expected, undefined, false);
   expect(mocks.adopt).toHaveBeenCalledOnce();
 });
 test.each(["取消", "切换分 P"])("%s 中止任务，即使旧结果稍后到达也不展示或保存", async action => {
@@ -158,7 +162,7 @@ test("增强包只在主动导入后使用，校验失败可修复或退回系�
   expect(button("开始提取")).toBeEnabled();
   mocks.extract.mockRejectedValueOnce(new Error("中文增强包不完整或校验失败，请重新安装"));
   await click("开始提取");
-  expect(mocks.extract.mock.calls[0][6]).toEqual({ enhanced: true, simplify: true });
+  expect(mocks.extract.mock.calls[0][6]).toEqual({ enhanced: true, simplify: false });
   expect(button("离线导入")).toBeEnabled();
   expect(button("开始提取")).toBeDisabled();
   await click("系统 OCR");

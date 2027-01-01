@@ -1,5 +1,6 @@
 //! 视频歌词的源文件授权与单任务生命周期。主进程只代理预览、接收进度及文本。
 mod auto_region;
+mod captions;
 mod frames;
 mod lines;
 mod model;
@@ -7,7 +8,9 @@ mod ocr;
 pub mod online;
 pub mod pack;
 mod reader;
+mod reading;
 pub mod source;
+mod transcript;
 mod voice;
 mod worker;
 
@@ -95,8 +98,27 @@ fn limits() -> Result<OwnedHandle, String> {
             std::mem::size_of_val(&info) as u32,
         )
         .map_err(|_| error)?;
+        // 占用上限由系统执行，视频再复杂也不会挤占播放。旧系统或远程桌面策略不支持时，
+        // 仍有线程数限制，不影响提取。
+        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+        let mut rate = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+            ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+            ..Default::default()
+        };
+        rate.Anonymous.CpuRate = cpu_rate(cpus);
+        let _ = SetInformationJobObject(
+            HANDLE(owned.as_raw_handle()),
+            JobObjectCpuRateControlInformation,
+            std::ptr::from_ref(&rate).cast(),
+            std::mem::size_of_val(&rate) as u32,
+        );
         Ok(owned)
     }
+}
+
+// 提取最多占整机处理器的份额，单位万分之一。核心较少的电脑至少给一个核心，否则等待过久。
+fn cpu_rate(cpus: u32) -> u32 {
+    (10_000 / cpus.max(1)).max(700)
 }
 
 impl Drop for Active {
