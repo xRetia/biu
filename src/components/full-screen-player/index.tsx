@@ -65,7 +65,10 @@ const FullScreenPlayer = () => {
   );
   const playItem = list.find(item => item.id === playId);
   const isLocal = playItem?.source === "local";
-  const lyricsVisible = showLyrics && (!isLocal || !!window.electron?.videoLyrics?.match);
+  // 本地音频（音乐库）仍然走联网匹配；只有本地视频这类「同目录伴生视频」场景
+  // 才只在本机找词，避免把音轨文件名当成搜索词发出去。
+  const localAudio = isLocal && playItem?.type === "audio";
+  const lyricsVisible = showLyrics && (!isLocal || localAudio || !!window.electron?.videoLyrics?.match);
 
   const [windowWidth, setWindowWidth] = useState(typeof window !== "undefined" ? window.innerWidth : 1000);
   const [windowHeight, setWindowHeight] = useState(typeof window !== "undefined" ? window.innerHeight : 800);
@@ -421,7 +424,7 @@ const FullScreenPlayer = () => {
                     <Lyrics
                       color={lyricsColor}
                       centered={!showCover || isLocal}
-                      localOnly={isLocal}
+                      localOnly={!localAudio && isLocal}
                       showControls={isUiVisible}
                       onOpenComments={playItem.type === "mv" ? openComments : undefined}
                       onSearchOpenChange={setIsLyricsSearchOpen}

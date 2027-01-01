@@ -126,35 +126,15 @@ const LocalMusicPage = () => {
   };
 
   const playFile = async (song: LocalMusicItem) => {
-    usePlayList.getState().play({
-      id: song.id,
-      source: "local" as const,
-      type: "audio" as const,
-      title: song.title,
-      audioUrl: toFileUrl(song.path),
-    });
+    usePlayList.getState().play(toPlayItem(song));
   };
 
   const addToNext = (song: LocalMusicItem) => {
-    usePlayList.getState().addToNext({
-      id: song.id,
-      source: "local" as const,
-      type: "audio" as const,
-      title: song.title,
-      audioUrl: toFileUrl(song.path),
-    });
+    usePlayList.getState().addToNext(toPlayItem(song));
   };
 
   const addToPlayList = (song: LocalMusicItem) => {
-    usePlayList.getState().addList([
-      {
-        id: song.id,
-        source: "local" as const,
-        type: "audio" as const,
-        title: song.title,
-        audioUrl: toFileUrl(song.path),
-      },
-    ]);
+    usePlayList.getState().addList([toPlayItem(song)]);
 
     addToast({
       title: "已添加到播放列表",
