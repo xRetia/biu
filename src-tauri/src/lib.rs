@@ -39,7 +39,7 @@ pub fn run() {
             if let Err(error) = services::audio_proxy::start() {
                 crate::backend_log!("ERROR", "[audio-proxy] 启动失败: {error}");
             }
-            if let Ok(data_dir) = app.path().app_data_dir() {
+            if let Ok(data_dir) = services::paths::data_dir(app.handle()) {
                 let _ = std::fs::create_dir_all(&data_dir);
                 services::bili::init_cookie_store(data_dir.join("cookies.json"));
                 services::furigana::init(data_dir.join("furigana-dict"), app.handle().clone());

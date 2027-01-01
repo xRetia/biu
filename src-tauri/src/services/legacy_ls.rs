@@ -485,7 +485,7 @@ pub fn flush_pending(app: &AppHandle) {
         Ok(guard) => guard,
         Err(error) => error.into_inner(),
     };
-    let Ok(app_data) = app.path().app_data_dir() else {
+    let Ok(app_data) = crate::services::paths::data_dir(app) else {
         return;
     };
     let (mut state, state_path) = load_state(&app_data);
@@ -524,7 +524,7 @@ pub fn sync_entries(
         Err(error) => error.into_inner(),
     };
     let mut result = SyncResult::default();
-    let Ok(app_data) = app.path().app_data_dir() else {
+    let Ok(app_data) = crate::services::paths::data_dir(app) else {
         return result;
     };
     let electron_dir = match legacy_leveldb_dir() {
