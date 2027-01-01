@@ -4,6 +4,8 @@ import { Image as HeroImage } from "@heroui/react";
 import { RiEdit2Line } from "@remixicon/react";
 import { twMerge } from "tailwind-merge";
 
+import { formatUrlProtocol } from "@/common/utils/url";
+
 import CropModal from "./crop-modal";
 
 export interface ImageUploadProps {
@@ -143,7 +145,7 @@ const ImageUpload: React.FC<ImageUploadProps> = ({
         >
           {previewUrl ? (
             <HeroImage
-              src={previewUrl}
+              src={formatUrlProtocol(previewUrl)}
               width={width}
               height={height}
               className="h-full w-full rounded-md object-cover"

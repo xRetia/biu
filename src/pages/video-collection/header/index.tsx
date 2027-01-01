@@ -7,6 +7,7 @@ import clx from "classnames";
 
 import { CollectionType } from "@/common/constants/collection";
 import { isPrivateFav } from "@/common/utils/fav";
+import { formatUrlProtocol } from "@/common/utils/url";
 import Image from "@/components/image";
 import { getWebInterfaceCard } from "@/service/user-account";
 
@@ -98,7 +99,7 @@ const Header = memo(({ loading, type, attr, cover, title, desc, upMid, mediaCoun
           <User
             avatarProps={{
               size: "sm",
-              src: upInfo?.card?.face,
+              src: formatUrlProtocol(upInfo?.card?.face),
             }}
             name={
               <Link color="foreground" href={`/user/${upMid}`} className="hover:underline">

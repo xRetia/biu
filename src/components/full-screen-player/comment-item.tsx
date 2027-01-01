@@ -5,6 +5,7 @@ import { RiChat3Line, RiThumbUpLine } from "@remixicon/react";
 import clx from "classnames";
 
 import { formatRelativeTime } from "@/common/utils/time";
+import { formatUrlProtocol } from "@/common/utils/url";
 import Image from "@/components/image";
 import { getReplyReply, type ReplyContent, type ReplyItem } from "@/service/reply-main";
 import { useModalStore } from "@/store/modal";
@@ -62,7 +63,7 @@ const SubReplyItem = ({ data }: { data: ReplyItem }) => {
             seg.type === "emote" ? (
               <img
                 key={i}
-                src={seg.url}
+                src={formatUrlProtocol(seg.url)}
                 alt={seg.text}
                 loading="lazy"
                 className={clx("inline-block align-[-0.25em]", seg.size === 2 ? "size-10" : "size-5")}
@@ -165,7 +166,7 @@ const CommentItem = ({ data, className }: Props) => {
             seg.type === "emote" ? (
               <img
                 key={i}
-                src={seg.url}
+                src={formatUrlProtocol(seg.url)}
                 alt={seg.text}
                 loading="lazy"
                 className={clx("inline-block flex-none align-[-0.25em]", seg.size === 2 ? "size-12" : "size-6")}
@@ -182,7 +183,7 @@ const CommentItem = ({ data, className }: Props) => {
               // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- 点击查看大图为纯展示交互
               <img
                 key={pic.img_src}
-                src={`${pic.img_src}@240w_240h_1c.avif`}
+                src={formatUrlProtocol(`${pic.img_src}@240w_240h_1c.avif`)}
                 alt="评论图片"
                 loading="lazy"
                 className="size-24 flex-none cursor-zoom-in rounded-md object-cover transition-opacity hover:opacity-85"

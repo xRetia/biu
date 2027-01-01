@@ -6,6 +6,7 @@ import { RiAddLine, RiCheckLine, RiFlashlightFill } from "@remixicon/react";
 
 import { UserRelation } from "@/common/constants/relation";
 import { formatNumber } from "@/common/utils/number";
+import { formatUrlProtocol } from "@/common/utils/url";
 import AsyncButton from "@/components/async-button";
 import { postRelationModify, UserRelationAction } from "@/service/relation-modify";
 import { type RelationStatData } from "@/service/relation-stat";
@@ -72,7 +73,11 @@ const SpaceInfo = ({ spaceInfo, relationStats, relationWithMe, refreshRelation }
   if (relationWithMe === UserRelation.Blocked) {
     return (
       <div className="flex h-[480px] w-full flex-col items-center justify-center space-y-6">
-        <Avatar src={spaceInfo?.face} alt={spaceInfo?.name} className="h-[120px] w-[120px] shadow-lg" />
+        <Avatar
+          src={formatUrlProtocol(spaceInfo?.face)}
+          alt={spaceInfo?.name}
+          className="h-[120px] w-[120px] shadow-lg"
+        />
         <p className="text-lg">已拉黑</p>
       </div>
     );
@@ -82,11 +87,15 @@ const SpaceInfo = ({ spaceInfo, relationStats, relationWithMe, refreshRelation }
     <div
       className="flex h-[200px] items-end justify-between space-x-8 bg-cover bg-center px-8 py-4 text-white bg-blend-multiply"
       style={{
-        background: `linear-gradient(rgba(0,0,0,${overlayOpacity}), rgba(0,0,0,${overlayOpacity})), url(${spaceInfo?.top_photo_v2?.l_200h_img}) center/cover no-repeat`,
+        background: `linear-gradient(rgba(0,0,0,${overlayOpacity}), rgba(0,0,0,${overlayOpacity})), url(${formatUrlProtocol(spaceInfo?.top_photo_v2?.l_200h_img)}) center/cover no-repeat`,
       }}
     >
       <div className="flex min-w-0 grow items-end space-x-4">
-        <Avatar src={spaceInfo?.face} alt={spaceInfo?.name} className="h-[140px] w-[140px] flex-none shadow-lg" />
+        <Avatar
+          src={formatUrlProtocol(spaceInfo?.face)}
+          alt={spaceInfo?.name}
+          className="h-[140px] w-[140px] flex-none shadow-lg"
+        />
         <div className="flex min-w-0 flex-1 flex-col space-y-2">
           <div className="flex items-center space-x-2">
             <div className="flex items-center space-x-2">
@@ -102,7 +111,7 @@ const SpaceInfo = ({ spaceInfo, relationStats, relationWithMe, refreshRelation }
             {Boolean(spaceInfo?.vip?.status) && (
               <Image
                 height={24}
-                src={spaceInfo?.vip?.label?.img_label_uri_hans_static}
+                src={formatUrlProtocol(spaceInfo?.vip?.label?.img_label_uri_hans_static)}
                 alt={spaceInfo?.vip?.label?.text}
               />
             )}
