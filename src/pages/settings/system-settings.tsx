@@ -362,14 +362,16 @@ export const SystemSettingsTab = ({
             </>
           )}
         </div>
-        <div className="flex items-center gap-1">
-          <Button size="sm" variant="light" onPress={() => void window.electron.openExternal(PRIVACY_POLICY_URL)}>
+        <div className="flex items-center gap-2">
+          <Button variant="light" onPress={() => void window.electron.openExternal(PRIVACY_POLICY_URL)}>
             隐私政策
           </Button>
-          <Button size="sm" variant="light" onPress={() => void window.electron.openExternal(THIRD_PARTY_NOTICES_URL)}>
+          <Button variant="light" onPress={() => void window.electron.openExternal(THIRD_PARTY_NOTICES_URL)}>
             开源许可
           </Button>
-          <UpdateCheckButton />
+          <div className="ml-1">
+            <UpdateCheckButton />
+          </div>
         </div>
       </div>
       <ImportExport />
