@@ -21,6 +21,10 @@ declare global {
       token?: string;
       userid?: string;
     };
+    [StoreNameMap.UserToken]: {
+      tokenData?: { refresh_token?: string };
+      nextCheckRefreshTime?: number;
+    };
   };
 }
 

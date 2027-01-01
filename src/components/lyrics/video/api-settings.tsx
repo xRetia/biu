@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 
 import { addToast, Button, Input, Select, SelectItem, Switch } from "@heroui/react";
 
+import { SectionTitle, SettingRow } from "@/pages/settings/setting-row";
+
 function detail(error: unknown) {
   return typeof error === "string" ? error : error instanceof Error ? error.message : "操作失败，请重试";
 }
@@ -127,22 +129,19 @@ export default function VideoApiSettings() {
     });
 
   return (
-    <div className="flex max-w-[640px] flex-col gap-4 text-sm">
-      <div className="flex items-start justify-between gap-6">
-        <div>
-          <div className="font-medium">用看图模型识别视频字幕</div>
-          <p className="text-default-500 mt-1 text-xs leading-5">
-            提取视频歌词时，把裁好的每句字幕小图发给你选的服务商照图抄写。不发送视频、音频、歌名和账号信息。
-            时间和分行仍在本机完成，所以需要先装好中文增强包，第一次提取时会自动下载。调用失败会自动改用本机识别。费用由服务商向你收取。
-          </p>
-        </div>
+    <section className="flex w-full flex-col gap-4 text-sm">
+      <SectionTitle>视频歌词</SectionTitle>
+      <SettingRow
+        title="用看图模型识别视频字幕"
+        description="提取视频歌词时，把裁好的每句字幕小图发给你选的服务商照图抄写。不发送视频、音频、歌名和账号信息。时间和分行仍在本机完成，所以需要先装好中文增强包，第一次提取时会自动下载。调用失败会自动改用本机识别。费用由服务商向你收取。"
+      >
         <Switch
           aria-label="用看图模型识别视频字幕"
           isSelected={saved.enabled}
           isDisabled={!!busy || (!saved.enabled && !ready)}
           onValueChange={enabled => void (enabled ? submit(true) : turnOff())}
         />
-      </div>
+      </SettingRow>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Select
           label="服务商"
@@ -233,6 +232,6 @@ export default function VideoApiSettings() {
         )}
       </div>
       <p className="text-default-500 text-xs">测试连接只发送一张内置的数字图片，不会用到你的视频。</p>
-    </div>
+    </section>
   );
 }

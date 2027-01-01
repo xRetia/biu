@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
@@ -98,20 +99,39 @@ fn serialize_cookie_store(entries: &[CookieEntry]) -> Option<String> {
 }
 
 pub fn init_cookie_store(path: std::path::PathBuf) {
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        let now = unix_secs() as i64;
-        let list: Vec<CookieEntry> = parse_cookie_store(&text)
-            .into_iter()
-            .filter(|entry| !entry.is_expired(now))
-            .collect();
-        if let Ok(mut guard) = JAR.lock() {
-            *guard = list;
+    let mut needs_reencrypt = false;
+    if let Ok(data) = std::fs::read(&path) {
+        if !data.is_empty() && crate::services::secrets::open(&data).is_none() {
+            needs_reencrypt = true;
+        }
+        if let Some(text) = decode_cookie_store_bytes(&data) {
+            let now = unix_secs() as i64;
+            let list: Vec<CookieEntry> = parse_cookie_store(&text)
+                .into_iter()
+                .filter(|entry| !entry.is_expired(now))
+                .collect();
+            if let Ok(mut guard) = JAR.lock() {
+                *guard = list;
+            }
         }
     }
     if let Ok(mut guard) = COOKIE_STORE.lock() {
         *guard = Some(path);
     }
+    if needs_reencrypt {
+        save_cookie_store();
+    }
     migrate_legacy_cookies();
+}
+
+fn decode_cookie_store_bytes(data: &[u8]) -> Option<String> {
+    if let Ok(text) = std::str::from_utf8(data) {
+        if serde_json::from_str::<Value>(text).is_ok() {
+            return Some(text.to_string());
+        }
+    }
+    let plain = crate::services::secrets::open(data)?;
+    String::from_utf8(plain).ok()
 }
 
 /// 首次启动时从旧 Electron 的 Chromium Cookies 数据库导入 B 站登录 Cookie。
@@ -236,7 +256,14 @@ fn save_cookie_store() {
             .cloned()
             .collect();
         if let Some(text) = serialize_cookie_store(&list) {
-            let _ = std::fs::write(&path, text);
+            let data = match crate::services::secrets::seal(text.as_bytes()) {
+                Ok(sealed) => sealed,
+                Err(error) => {
+                    crate::backend_log!("WARN", "[cookie] 加密 Cookie 失败，回退明文保存: {error}");
+                    text.into_bytes()
+                }
+            };
+            let _ = crate::services::storage::write_atomic(&path, &data);
         }
     }
 }
@@ -1244,10 +1271,17 @@ fn request_host(url: &str) -> Option<String> {
     Some(parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase())
 }
 
-fn is_bilibili_url(url: &str) -> bool {
-    let Some(host) = request_host(url) else {
+pub(crate) fn is_bilibili_url(url: &str) -> bool {
+    let Ok(parsed) = tauri::Url::parse(url) else {
         return false;
     };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
     [
         "bilibili.com",
         "bilivideo.com",
@@ -1258,6 +1292,71 @@ fn is_bilibili_url(url: &str) -> bool {
     ]
     .iter()
     .any(|domain| host_matches_domain(&host, domain))
+}
+
+fn is_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            v4.is_unspecified()
+                || v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || octets[0] == 0
+                || (octets[0] == 100 && (octets[1] & 0xC0) == 64)
+        }
+        IpAddr::V6(v6) => {
+            v6.is_unspecified()
+                || v6.is_loopback()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6.is_multicast()
+                || v6
+                    .to_ipv4_mapped()
+                    .map(|v4| is_blocked_ip(IpAddr::V4(v4)))
+                    .unwrap_or(false)
+        }
+    }
+}
+
+/// 拒绝非 http(s) 与本地/内网地址，避免通用 http_request 被当作 SSRF 原语。
+fn validate_request_url(url: &str) -> Result<(), String> {
+    let parsed = tauri::Url::parse(url).map_err(|_| String::from("无效的请求地址"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(String::from("只允许 http/https 请求"));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| String::from("无效的请求地址"))?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if is_bilibili_url(url) {
+        return Ok(());
+    }
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        if is_blocked_ip(ip) {
+            return Err(String::from("拒绝访问本地或内网地址"));
+        }
+        return Ok(());
+    }
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| String::from("无效的请求端口"))?;
+    let resolved: Vec<IpAddr> = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|_| String::from("无法解析目标域名"))?
+        .map(|addr| addr.ip())
+        .collect();
+    if resolved.is_empty() {
+        return Err(String::from("无法解析目标域名"));
+    }
+    if resolved.iter().any(|ip| is_blocked_ip(*ip)) {
+        return Err(String::from("拒绝访问本地或内网地址"));
+    }
+    Ok(())
 }
 
 fn can_use_bilibili_cookies(url: &str, skip_cookies: bool) -> bool {
@@ -1351,6 +1450,11 @@ fn decode_response_body(bytes: &[u8]) -> String {
 }
 
 pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
+    validate_request_url(&request.url)?;
+    http_request_inner(request)
+}
+
+fn http_request_inner(request: HttpRequest) -> Result<HttpResponse, String> {
     let is_bilibili = is_bilibili_url(&request.url);
     let domain_allows_cookies = can_use_bilibili_cookies(&request.url, false);
     let allow_cookies = domain_allows_cookies && !request.skip_cookies;
@@ -1376,6 +1480,8 @@ pub fn http_request(request: HttpRequest) -> Result<HttpResponse, String> {
 
     let mut agent_builder = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        // 不自动跟随重定向，防止公网 URL 302 到内网地址绕过 SSRF 校验
+        .max_redirects(0)
         .tls_config(crate::services::proxy::tls_config())
         .timeout_global(Some(std::time::Duration::from_secs(30)));
     if let Some(proxy) = crate::services::proxy::current() {
@@ -1504,7 +1610,7 @@ mod tests {
             request_head
         });
 
-        let response = http_request(HttpRequest {
+        let response = http_request_inner(HttpRequest {
             method: String::from("GET"),
             url: format!("http://127.0.0.1:{}/api", port),
             headers: Vec::new(),
@@ -1692,5 +1798,32 @@ mod tests {
             expires: Some(now),
         };
         assert!(entry.is_expired(now));
+    }
+
+    #[test]
+    fn cookie_store_bytes_support_sealed_and_legacy_plaintext() {
+        let plain = r#"[["SESSDATA","abc"]]"#;
+        assert_eq!(decode_cookie_store_bytes(plain.as_bytes()).as_deref(), Some(plain));
+        let sealed = crate::services::secrets::seal(plain.as_bytes()).unwrap();
+        assert_eq!(decode_cookie_store_bytes(&sealed).as_deref(), Some(plain));
+        assert!(decode_cookie_store_bytes(b"not-json").is_none());
+    }
+
+    #[test]
+    fn request_url_rejects_local_and_private_targets() {
+        assert!(validate_request_url("https://api.bilibili.com/x/web-interface/nav").is_ok());
+        assert!(validate_request_url("https://aisubtitle.hdslb.com/bfs/ai_subtitle/1").is_ok());
+        assert!(validate_request_url("http://127.0.0.1:8799/health").is_err());
+        assert!(validate_request_url("http://localhost:8080/").is_err());
+        assert!(validate_request_url("http://10.0.0.1/").is_err());
+        assert!(validate_request_url("http://192.168.1.1/").is_err());
+        assert!(validate_request_url("http://172.16.0.1/").is_err());
+        assert!(validate_request_url("http://169.254.169.254/latest/meta-data/").is_err());
+        assert!(validate_request_url("http://[::1]/").is_err());
+        assert!(validate_request_url("http://[::ffff:127.0.0.1]/").is_err());
+        assert!(validate_request_url("file:///C:/Windows/win.ini").is_err());
+        assert!(validate_request_url("ftp://example.com/").is_err());
+        assert!(validate_request_url("http://100.64.0.1/").is_err());
+        assert!(validate_request_url("http://8.8.8.8/").is_ok());
     }
 }

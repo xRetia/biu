@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod audio_proxy;
+pub mod autostart;
 pub mod bili;
 pub mod cache;
 pub mod deep_link;
@@ -14,6 +15,7 @@ pub mod player;
 pub mod proxy;
 #[cfg(biu_ffmpeg_remux)]
 pub mod remux;
+pub mod secrets;
 pub mod storage;
 pub mod webview_proxy;
 pub mod system;

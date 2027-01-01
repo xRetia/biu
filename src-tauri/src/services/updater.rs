@@ -51,7 +51,14 @@ struct Release {
 
 static LATEST: Mutex<Option<Release>> = Mutex::new(None);
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
-static DOWNLOADED: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+#[derive(Clone)]
+struct DownloadedUpdate {
+    path: PathBuf,
+    sha256: String,
+}
+
+static DOWNLOADED: Mutex<Option<DownloadedUpdate>> = Mutex::new(None);
 
 fn current_version() -> semver::Version {
     semver::Version::parse(env!("CARGO_PKG_VERSION"))
@@ -224,12 +231,33 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// GitHub 未提供摘要或使用未知算法时不做校验；提供 `sha256:` 摘要时必须一致。
+/// GitHub Release API 提供的 `sha256:<hex>` 摘要，必须存在且格式合法。
+fn expected_sha256(digest: Option<&str>) -> Option<String> {
+    let expected = digest?.trim().strip_prefix("sha256:")?.trim();
+    let lower = expected.to_ascii_lowercase();
+    (lower.len() == 64 && lower.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(lower)
+}
+
 fn digest_matches(digest: Option<&str>, actual_hex: &str) -> bool {
-    match digest.and_then(|value| value.strip_prefix("sha256:")) {
-        Some(expected) => expected.eq_ignore_ascii_case(actual_hex),
-        None => true,
+    expected_sha256(digest)
+        .map(|expected| expected.eq_ignore_ascii_case(actual_hex))
+        .unwrap_or(false)
+}
+
+fn file_sha256(path: &std::path::Path) -> Result<String, String> {
+    let mut file = fs::File::open(path).map_err(|error| format!("打开更新包失败: {:?}", error))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; READ_CHUNK];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("读取更新包失败: {:?}", error))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
     }
+    Ok(hex_encode(&hasher.finalize()))
 }
 
 struct DownloadingGuard;
@@ -271,6 +299,11 @@ pub fn download_update(app: &AppHandle) -> Result<(), String> {
         .find(|asset| asset.name.ends_with(suffix))
         .cloned()
         .ok_or_else(|| format!("当前版本 {0} 未找到适用于本平台的安装包", release.tag))?;
+    let Some(expected_digest) = expected_sha256(asset.digest.as_deref()) else {
+        let message = String::from("更新包缺少有效的 SHA-256 摘要，已取消更新");
+        emit_message(app, json!({ "status": "error", "error": message }));
+        return Err(message);
+    };
 
     let base_dir = app
         .path()
@@ -279,7 +312,7 @@ pub fn download_update(app: &AppHandle) -> Result<(), String> {
     let dest_dir = base_dir.join("Biu-updates");
     fs::create_dir_all(&dest_dir)
         .map_err(|error| format!("创建更新目录失败: {:?}", error))?;
-    let dest = dest_dir.join(&asset.name);
+    let dest = dest_dir.join(crate::services::download::sanitize_filename(&asset.name));
 
     let mut response = crate::services::proxy::agent()
         .get(&asset.url)
@@ -398,7 +431,7 @@ pub fn download_update(app: &AppHandle) -> Result<(), String> {
         emit_message(app, json!({ "status": "error", "error": message }));
         return Err(message);
     }
-    if !digest_matches(asset.digest.as_deref(), &hex_encode(&hasher.finalize())) {
+    if !digest_matches(Some(&format!("sha256:{}", expected_digest)), &hex_encode(&hasher.finalize())) {
         let _ = fs::remove_file(&dest);
         let message = String::from("更新包校验失败：SHA-256 不匹配");
         emit_message(app, json!({ "status": "error", "error": message }));
@@ -425,7 +458,10 @@ pub fn download_update(app: &AppHandle) -> Result<(), String> {
     );
 
     if let Ok(mut guard) = DOWNLOADED.lock() {
-        *guard = Some(dest.clone());
+        *guard = Some(DownloadedUpdate {
+            path: dest.clone(),
+            sha256: expected_digest,
+        });
     }
     emit_message(
         app,
@@ -462,13 +498,19 @@ pub fn is_supported() -> bool {
 }
 
 pub fn quit_and_install(app: &AppHandle) -> Result<(), String> {
-    let path = DOWNLOADED
+    let downloaded = DOWNLOADED
         .lock()
         .ok()
         .and_then(|guard| guard.clone())
         .ok_or_else(|| String::from("尚未下载更新包"))?;
+    let path = downloaded.path;
     if !path.exists() {
         return Err(String::from("更新包不存在，请重新下载"));
+    }
+    let actual = file_sha256(&path)?;
+    if !actual.eq_ignore_ascii_case(&downloaded.sha256) {
+        let _ = fs::remove_file(&path);
+        return Err(String::from("更新包校验失败：文件已被修改，请重新下载"));
     }
 
     #[cfg(target_os = "windows")]
@@ -511,14 +553,21 @@ pub fn quit_and_install(app: &AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::digest_matches;
+    use super::{digest_matches, expected_sha256};
 
     #[test]
     fn digest_matching() {
-        let actual = "abcdef0123456789";
-        assert!(digest_matches(Some("sha256:abcdef0123456789"), actual));
-        assert!(digest_matches(Some("sha256:ABCDEF0123456789"), actual));
-        assert!(!digest_matches(Some("sha256:0000"), actual));
-        assert!(digest_matches(None, actual));
+        let actual = "a".repeat(64);
+        let other = "b".repeat(64);
+        assert!(digest_matches(Some(&format!("sha256:{actual}")), &actual));
+        assert!(digest_matches(Some(&format!("sha256:{}", actual.to_uppercase())), &actual));
+        assert!(!digest_matches(Some(&format!("sha256:{other}")), &actual));
+        assert!(!digest_matches(None, &actual));
+        assert!(!digest_matches(Some(&format!("sha512:{actual}")), &actual));
+        assert!(!digest_matches(Some("sha256:abcdef0123456789"), &actual));
+        assert_eq!(expected_sha256(Some(&format!("sha256:{actual}"))), Some(actual.clone()));
+        assert!(expected_sha256(Some("sha256:")).is_none());
+        assert!(expected_sha256(Some("sha256:xyz")).is_none());
+        assert!(expected_sha256(None).is_none());
     }
 }

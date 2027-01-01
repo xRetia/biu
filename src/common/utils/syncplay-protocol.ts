@@ -1,6 +1,27 @@
 const SYNCPLAY_CLIENT_VERSION = "1.7.5";
-const CLIENT_INSTANCE_ID =
-  globalThis.crypto?.randomUUID?.() ?? `biu-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+const INSTANCE_ID_STORAGE_KEY = "biu.syncplay.instanceId";
+
+function createInstanceId(): string {
+  return (
+    globalThis.crypto?.randomUUID?.() ?? `biu-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  );
+}
+
+/** 安装级实例 ID：重启后保持不变，服务端据此允许本人重连顶替旧连接。 */
+function loadInstanceId(): string {
+  try {
+    const storage = globalThis.localStorage;
+    const existing = storage?.getItem(INSTANCE_ID_STORAGE_KEY);
+    if (existing) return existing;
+    const created = createInstanceId();
+    storage?.setItem(INSTANCE_ID_STORAGE_KEY, created);
+    return created;
+  } catch {
+    return createInstanceId();
+  }
+}
+
+const CLIENT_INSTANCE_ID = loadInstanceId();
 
 export interface SyncplayFeatures {
   sharedPlaylists?: boolean;

@@ -8,6 +8,33 @@ import { SyncRoom } from "../src/room";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
+const MAX_LOCAL_ROOMS = 200;
+const MAX_LOCAL_CONNECTIONS = 500;
+const CONNECT_RATE_LIMIT = 30;
+const CONNECT_RATE_WINDOW_MS = 60_000;
+const ALLOWED_HOSTS = (process.env.BIUROOM_ALLOWED_HOSTS || "")
+  .split(",")
+  .map(item => item.trim().toLowerCase())
+  .filter(Boolean);
+const connectAttempts = new Map<string, { count: number; resetAt: number }>();
+let activeConnections = 0;
+
+function allowConnection(ip: string): boolean {
+  const now = Date.now();
+  const entry = connectAttempts.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    connectAttempts.set(ip, { count: 1, resetAt: now + CONNECT_RATE_WINDOW_MS });
+    if (connectAttempts.size > 10_000) {
+      for (const [key, value] of connectAttempts) {
+        if (value.resetAt <= now) connectAttempts.delete(key);
+      }
+    }
+    return true;
+  }
+  if (entry.count >= CONNECT_RATE_LIMIT) return false;
+  entry.count += 1;
+  return true;
+}
 
 function parseArgs() {
   const args = process.argv.slice(2);
@@ -311,6 +338,7 @@ class RoomCtx {
   private alarmTimer: ReturnType<typeof setTimeout> | null = null;
   private putChain: Promise<void> = Promise.resolve();
   private tmpSeq = 0;
+  lastActivity = Date.now();
   readyPromise: Promise<void> = Promise.resolve();
   room!: SyncRoom;
 
@@ -318,15 +346,22 @@ class RoomCtx {
     this.filePath = path.join(DATA_DIR, "rooms", `${sha256Hex(roomName)}.json`);
   }
 
+  get socketCount(): number {
+    return this.sockets.length;
+  }
+
   acceptWebSocket(ws: LocalWs): void {
     this.sockets.push(ws);
+    this.lastActivity = Date.now();
     let chain: Promise<unknown> = Promise.resolve();
     ws.addEventListener("message", (event: any) => {
+      this.lastActivity = Date.now();
       chain = chain
         .then(() => this.room.webSocketMessage(ws as any, event.data))
         .catch(error => console.error("[biuroom] message error", error));
     });
     ws.addEventListener("close", (event: any) => {
+      this.lastActivity = Date.now();
       this.sockets = this.sockets.filter(item => item !== ws);
       chain = chain
         .then(() => this.room.webSocketClose(ws as any, event?.code ?? 1000, event?.reason ?? ""))
@@ -413,15 +448,27 @@ interface RoomEntry {
 
 const rooms = new Map<string, RoomEntry>();
 
-function getRoom(roomName: string): RoomEntry {
+function getRoom(roomName: string): RoomEntry | null {
   let entry = rooms.get(roomName);
-  if (!entry) {
-    const ctx = new RoomCtx(roomName);
-    const room = new SyncRoom(ctx as any, {} as any);
-    ctx.room = room;
-    entry = { ctx, room };
-    rooms.set(roomName, entry);
+  if (entry) return entry;
+  if (rooms.size >= MAX_LOCAL_ROOMS) {
+    let oldestKey: string | null = null;
+    let oldestTime = Infinity;
+    for (const [key, item] of rooms) {
+      if (item.ctx.socketCount > 0) continue;
+      if (item.ctx.lastActivity < oldestTime) {
+        oldestTime = item.ctx.lastActivity;
+        oldestKey = key;
+      }
+    }
+    if (!oldestKey) return null;
+    rooms.delete(oldestKey);
   }
+  const ctx = new RoomCtx(roomName);
+  const room = new SyncRoom(ctx as any, {} as any);
+  ctx.room = room;
+  entry = { ctx, room };
+  rooms.set(roomName, entry);
   return entry;
 }
 
@@ -474,6 +521,11 @@ async function handleClient(raw: RawConn, head: Buffer | undefined, publicOrigin
   }
 
   const entry = getRoom(roomName);
+  if (!entry) {
+    console.log("[biuroom] drop: room limit reached");
+    raw.close(1013, "server busy");
+    return;
+  }
   await entry.ctx.readyPromise;
   const response = (await entry.room.fetch(
     new Request(
@@ -521,13 +573,24 @@ const server = http.createServer((req, res) => {
   res.end("biu-room-sync websocket endpoint\n");
 });
 
+function isTrustedHost(rawHost: string): boolean {
+  const host = rawHost.trim().toLowerCase();
+  if (!/^[A-Za-z0-9._:[\]-]{1,190}$/.test(host)) return false;
+  const name = host.startsWith("[") ? host.slice(1, host.indexOf("]")) : host.split(":")[0];
+  if (!name) return false;
+  if (name === "localhost" || name === "127.0.0.1" || name === "::1") return true;
+  if (net.isIP(name) !== 0) return true;
+  return ALLOWED_HOSTS.includes(host) || ALLOWED_HOSTS.includes(name);
+}
+
 function publicOriginFromRequest(req: http.IncomingMessage): string {
   const configured = (process.env.PUBLIC_ORIGIN || process.env.BIUROOM_PUBLIC_ORIGIN || "").trim().replace(/\/+$/, "");
   if (/^wss?:\/\/[A-Za-z0-9._:[\]-]{1,190}$/i.test(configured)) return configured;
   const rawHost = String(req.headers.host || "").trim();
-  const host = /^[A-Za-z0-9._:[\]-]{1,190}$/.test(rawHost) ? rawHost : `127.0.0.1:${PORT}`;
+  // 只信任回环/内网 IP 字面量或 BIUROOM_ALLOWED_HOSTS 白名单里的域名，防止 Host 头把分享链接投毒到外部域名
+  const host = isTrustedHost(rawHost) ? rawHost : `127.0.0.1:${PORT}`;
   const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
-  const secure = forwardedProto === "https" || forwardedProto === "wss";
+  const secure = ALLOWED_HOSTS.length > 0 && (forwardedProto === "https" || forwardedProto === "wss");
   return `${secure ? "wss" : "ws"}://${host}`;
 }
 
@@ -537,6 +600,15 @@ server.on("upgrade", (req, socket, head) => {
     socket.destroy();
     return;
   }
+  const remoteIp = String(req.socket.remoteAddress || "unknown");
+  if (!allowConnection(remoteIp) || activeConnections >= MAX_LOCAL_CONNECTIONS) {
+    socket.end("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    return;
+  }
+  activeConnections += 1;
+  socket.once("close", () => {
+    activeConnections = Math.max(0, activeConnections - 1);
+  });
   const accept = crypto.createHash("sha1").update(key + WS_GUID).digest("base64");
   socket.write(
     ["HTTP/1.1 101 Switching Protocols", "Upgrade: websocket", "Connection: Upgrade", `Sec-WebSocket-Accept: ${accept}`, "", ""].join("\r\n")

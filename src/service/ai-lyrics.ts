@@ -27,6 +27,26 @@ export interface Body {
   music?: number;
 }
 
+const ALLOWED_LYRIC_HOSTS = ["hdslb.com", "bilibili.com", "bilivideo.com", "bilivideo.cn", "biliapi.net"];
+
 export function getLyric(url: string) {
-  return axiosInstance.get<GetLyricsByBiliAIResponse>(formatUrlProtocol(url)!);
+  const normalized = formatUrlProtocol(url);
+  if (!normalized) {
+    return Promise.reject(new Error("无效的歌词地址"));
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return Promise.reject(new Error("无效的歌词地址"));
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return Promise.reject(new Error("不支持的歌词地址"));
+  }
+  const host = parsed.hostname.toLowerCase();
+  const allowed = ALLOWED_LYRIC_HOSTS.some(domain => host === domain || host.endsWith(`.${domain}`));
+  if (!allowed) {
+    return Promise.reject(new Error("不支持的歌词来源"));
+  }
+  return axiosInstance.get<GetLyricsByBiliAIResponse>(parsed.toString());
 }

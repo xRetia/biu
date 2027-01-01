@@ -266,7 +266,13 @@ pub fn show_menu_at(app: &AppHandle, x: f64, y: f64) {
         if let Err(error) = builder.build() {
             crate::backend_log!("WARN", "[tray] create menu window failed: {:?}", error);
             MENU_CREATING.store(false, std::sync::atomic::Ordering::SeqCst);
+            return;
         }
+        // 页面加载失败时 on_page_load 不会触发，兜底释放创建标志，避免托盘菜单永久无法打开
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            MENU_CREATING.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
     });
 }
 
@@ -289,6 +295,7 @@ pub fn on_menu_window_event(window: &tauri::Window, event: &tauri::WindowEvent) 
         }
         tauri::WindowEvent::Destroyed => {
             MENU_FOCUSED.store(false, std::sync::atomic::Ordering::SeqCst);
+            MENU_CREATING.store(false, std::sync::atomic::Ordering::SeqCst);
         }
         _ => {}
     }

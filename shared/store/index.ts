@@ -7,4 +7,5 @@ export enum StoreNameMap {
   BBPAccount = "bbp-account",
   DesktopLyrics = "desktop-lyrics",
   KugouAccount = "kugou-account",
+  UserToken = "user-token",
 }

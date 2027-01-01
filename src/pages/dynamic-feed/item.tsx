@@ -137,7 +137,7 @@ const DynamicItem: React.FC<DynamicItemProps> = ({ item, className }) => {
         </div>
       </CardHeader>
 
-      <CardBody className="group text-small text-default-700 px-0 py-1 whitespace-pre-wrap">
+      <CardBody className="group text-small text-default-700 px-0 py-1 whitespace-pre-wrap select-text">
         {Boolean(textContent) && <p className="mb-2 leading-relaxed">{textContent}</p>}
         <div
           className="group border-default-200 dark:border-default-100 bg-default-50 hover:bg-default-100 relative mt-2 cursor-pointer overflow-hidden rounded-xl border"

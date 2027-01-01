@@ -89,6 +89,9 @@ impl AudioEngine {
 }
 
 pub fn fetch_audio_bytes(url: &str) -> Result<Vec<u8>, String> {
+    if !crate::services::bili::is_bilibili_url(url) {
+        return Err(String::from("不支持的音频地址"));
+    }
     let result = crate::services::proxy::agent().get(url)
         .header("User-Agent", crate::services::bili::USER_AGENT)
         .header("Referer", "https://www.bilibili.com/")

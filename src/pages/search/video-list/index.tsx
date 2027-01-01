@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 
 import { addToast, Spinner } from "@heroui/react";
 
+import { stripHtml } from "@/common/utils/str";
 import { formatUrlProtocol } from "@/common/utils/url";
 import Empty from "@/components/empty";
 import { getWebInterfaceWbiSearchType, type SearchVideoItem } from "@/service/web-interface-search-type";
@@ -123,12 +124,7 @@ export default function SearchVideo({ keyword, getScrollElement }: SearchVideoPr
         useModalStore.getState().onOpenFavSelectModal({
           rid: item.aid,
           type: 2,
-          title: (
-            <div>
-              收藏
-              <span dangerouslySetInnerHTML={{ __html: item.title }} />
-            </div>
-          ),
+          title: `收藏 ${stripHtml(item.title)}`,
         });
         break;
       case "download-audio":

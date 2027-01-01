@@ -10,10 +10,10 @@ import ScrollContainer from "@/components/scroll-container";
 import { useAppUpdateStore } from "@/store/app-update";
 import { useSettings } from "@/store/settings";
 
+import { AppearanceSettingsTab } from "./appearance-settings";
 import { DesktopLyricsSettingsTab } from "./desktop-lyrics-settings";
 import MenuSettings from "./menu-settings";
 import { PlaybackSettingsTab } from "./playback-settings";
-import ProxySettings from "./proxy-settings";
 import ShortcutSettingsPage from "./shortcut-settings";
 import { SystemSettingsTab } from "./system-settings";
 
@@ -32,10 +32,11 @@ const useSystemSettingsForm = () => {
     displayMode,
     ffmpegPath,
     themeMode,
-    pageTransition,
     uiCompatMode,
     showSearchHistory,
     proxySettings,
+    showLyricsTranslation,
+    showLyricsFurigana,
     reportPlayHistory,
     sideMenuCollapsedCenter,
     marqueeEnabled,
@@ -62,10 +63,11 @@ const useSystemSettingsForm = () => {
       displayMode: s.displayMode,
       ffmpegPath: s.ffmpegPath,
       themeMode: s.themeMode,
-      pageTransition: s.pageTransition,
       uiCompatMode: s.uiCompatMode,
       showSearchHistory: s.showSearchHistory,
       proxySettings: s.proxySettings,
+      showLyricsTranslation: s.showLyricsTranslation,
+      showLyricsFurigana: s.showLyricsFurigana,
       reportPlayHistory: s.reportPlayHistory,
       sideMenuCollapsedCenter: s.sideMenuCollapsedCenter,
       marqueeEnabled: s.marqueeEnabled,
@@ -102,7 +104,6 @@ const useSystemSettingsForm = () => {
       displayMode,
       ffmpegPath,
       themeMode,
-      pageTransition,
       uiCompatMode,
       showSearchHistory,
       proxySettings: proxySettings ?? {
@@ -112,6 +113,8 @@ const useSystemSettingsForm = () => {
         username: "",
         password: "",
       },
+      showLyricsTranslation,
+      showLyricsFurigana,
       reportPlayHistory,
       sideMenuCollapsedCenter,
       marqueeEnabled,
@@ -138,10 +141,11 @@ const useSystemSettingsForm = () => {
       displayMode,
       ffmpegPath,
       themeMode,
-      pageTransition,
       uiCompatMode,
       showSearchHistory,
       proxySettings,
+      showLyricsTranslation,
+      showLyricsFurigana,
       reportPlayHistory,
       sideMenuCollapsedCenter,
       marqueeEnabled,
@@ -161,7 +165,7 @@ const useSystemSettingsForm = () => {
     defaultValues: formDefaults,
   });
 
-  // 外部改动（如桌面歌词工具条改锁定/译文开关）后把最新 store 值回填进表单；
+  // 外部改动（如桌面歌词工具条改锁定/译文开关、歌词页工具栏改翻译/注音）后把最新 store 值回填进表单；
   // 只回填与表单当前值不同的字段，不覆盖用户正在表单内操作的其他项。
   useEffect(() => {
     for (const key of Object.keys(formDefaults) as Array<keyof typeof formDefaults>) {
@@ -210,29 +214,36 @@ const SettingsPage = () => {
           <h1>设置</h1>
           <Tabs
             aria-label="设置选项"
+            className="w-full"
             classNames={{
               panel: "px-1 py-0",
               cursor: "rounded-medium",
               tabList: "bg-default-200/80 dark:bg-default-100/10",
             }}
           >
-            <Tab key="system" title="常规设置">
-              <SystemSettingsTab {...system} />
+            <Tab key="appearance" title="外观">
+              <AppearanceSettingsTab control={system.control} />
             </Tab>
-            <Tab key="playback" title="播放设置">
+            <Tab key="playback" title="播放">
               <PlaybackSettingsTab audioQuality={system.audioQuality} control={system.control} />
+            </Tab>
+            <Tab key="general" title="常规">
+              <SystemSettingsTab
+                appVersion={system.appVersion}
+                control={system.control}
+                isUpdateAvailable={system.isUpdateAvailable}
+                latestVersion={system.latestVersion}
+                setValue={system.setValue}
+              />
             </Tab>
             <Tab key="desktopLyrics" title="桌面歌词">
               <DesktopLyricsSettingsTab control={system.control} />
             </Tab>
-            <Tab key="menu" title="菜单设置">
+            <Tab key="menu" title="菜单">
               <MenuSettings control={system.control} />
             </Tab>
-            <Tab key="shortcut" title="快捷键设置">
+            <Tab key="shortcut" title="快捷键">
               <ShortcutSettingsPage />
-            </Tab>
-            <Tab key="proxy" title="代理设置">
-              <ProxySettings control={system.control} />
             </Tab>
             {window.electron?.videoLyrics?.api ? (
               <Tab key="videoLyrics" title="视频歌词">

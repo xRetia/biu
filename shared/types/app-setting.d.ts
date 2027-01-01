@@ -1,6 +1,5 @@
 type AudioQuality = "auto" | "lossless" | "high" | "medium" | "low";
 type ThemeMode = "system" | "light" | "dark";
-type PageTransition = "none" | "fade" | "slide" | "scale" | "slideUp";
 
 type ProxyType = "none" | "http" | "socks4" | "socks5";
 
@@ -20,13 +19,13 @@ interface AppSettings {
   borderRadius: number;
   downloadPath?: string;
   closeWindowOption: "hide" | "exit";
+  /** 开机自启动（Rust 侧经 tauri-plugin-autostart 写系统启动项，变更时同步） */
   autoStart: boolean;
   audioQuality: AudioQuality;
   hiddenMenuKeys: string[];
   displayMode: "card" | "list" | "compact";
   ffmpegPath?: string;
   themeMode: ThemeMode;
-  pageTransition: PageTransition;
   /** UI 兼容模式：停用 Tooltip 等组件动画，避免部分显卡/WebView2 环境下闪烁 */
   uiCompatMode: boolean;
   showSearchHistory: boolean;
@@ -44,7 +43,7 @@ interface AppSettings {
   showLyricsTranslation: boolean;
   /** 歌词假名注音开关 */
   showLyricsFurigana: boolean;
-  /** 是否允许使用酷狗 KRC 逐字歌词（客户端未公开接口 + 逆向格式，默认关闭） */
+  /** 是否允许使用酷狗 KRC 逐字歌词（客户端未公开接口 + 逆向格式，默认开启，不提供界面开关） */
   kugouKrcLyrics: boolean;
   /** 播放栏折叠状态 */
   playbarCollapsed: boolean;

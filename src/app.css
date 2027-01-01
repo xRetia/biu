@@ -19,6 +19,21 @@
   h3 {
     font-size: var(--text-lg);
   }
+
+  /* 全局禁止鼠标拖选文本：点击、拖拽控件（滑条、列表、歌词等）时不再误选出现蓝色选区；
+     输入控件与正文类内容（评论、聊天、歌词预览等）通过下方规则和 .select-text 放开 */
+  body {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"],
+  [contenteditable="plaintext-only"] {
+    -webkit-user-select: text;
+    user-select: text;
+  }
 }
 
 @utility window-drag {

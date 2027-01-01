@@ -20,6 +20,10 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .on_page_load(|webview, _payload| {
             #[cfg(windows)]
             if webview.label() == "main"
@@ -63,6 +67,7 @@ pub fn run() {
             services::deep_link::register_protocol();
             services::deep_link::handle_startup_args(app.handle());
             services::tray::setup(app.handle());
+            services::autostart::sync_on_startup(app.handle());
             #[cfg(windows)]
             services::win_mixer::start(app.handle());
             services::shortcuts::register_all(app.handle());
@@ -152,6 +157,7 @@ pub fn run() {
             commands::system::is_dev,
             commands::system::get_fonts,
             commands::system::set_proxy_settings,
+            commands::system::set_auto_start,
             commands::system::add_furigana,
             commands::system::prepare_furigana,
             commands::system::furigana_status,
