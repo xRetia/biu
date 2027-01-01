@@ -331,7 +331,10 @@ fn select(frames: &[Vec<Row>], fallback: Option<Region>, column: Option<f64>) ->
     });
     // 已覆盖下方歌词的默认选框保留原采样比例及二值化阈值。
     let region = usable.unwrap_or_else(|| {
-        let height = (bottom - top + best.height.max(6.0 * shape)).clamp(16.0 * shape, 100.0);
+        // 特别窄长的画面里，下限也不能超过整个画面。
+        let height = (bottom - top + best.height.max(6.0 * shape))
+            .max(16.0 * shape)
+            .min(100.0);
         let y = ((top + bottom - height) / 2.0).clamp(0.0, 100.0 - height);
         Region {
             x: 2.0,
@@ -613,6 +616,9 @@ mod tests {
         );
         let row = found.rows[0].unwrap();
         assert!((x + row.mid * width / 100.0 - 41.0 / 6.4).abs() < 0.5);
+        // 特别窄长的画面里，选框最多占满整个画面。
+        let region = select(&frames, None, Some(7.0)).unwrap().region;
+        assert!(region.y == 0.0 && region.height == 100.0);
         // 每个画面都是同一列字，是竖写的歌名。
         let title: Vec<_> = (0..4).map(|_| frames[0].clone()).collect();
         assert!(select_vertical(&title, &[], 360.0 / 640.0).is_none());

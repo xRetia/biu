@@ -339,9 +339,10 @@ export async function extractCurrentLyrics(item: PlayData): Promise<Applied | un
       // 以保存这一刻的缓存为准，提取期间可能刚刚搜到了歌词。
       // 只平移时间不会动到用户改过的字，其余情况都不能直接替换。
       const had = parseLrcToLines(old?.lyrics).length;
-      if (had && !aligned) {
-        if (useVideoTask.getState().editing === key) kept = "editing";
-        else if (old?.edited) kept = "edited";
+      // B 站字幕不在缓存里，正在改的也可能是它。
+      if (!aligned && useVideoTask.getState().editing === key) kept = "editing";
+      else if (had && !aligned) {
+        if (old?.edited) kept = "edited";
         else if (unsure) kept = "unsure";
         else if (had >= 12 && verses.length * 2 < had) kept = "fewer";
       }

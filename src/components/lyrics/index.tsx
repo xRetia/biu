@@ -812,14 +812,15 @@ const Lyrics = ({
   );
 
   // 切歌后新歌词还没到时，这里仍是上一首的内容，因此连同所属歌曲一起给出。
+  // 提取途中的草稿只有前几句，不能拿去修改后存成整首。
   const shownLyrics = useCallback(() => {
     const attempt = lyricsAttemptRef.current;
     return {
       key: attempt?.completed ? attempt.key : undefined,
-      lyrics: serializeLrcToText(lyrics),
-      tLyrics: translatedLyrics.length ? serializeLrcToText(translatedLyrics) : undefined,
+      lyrics: serializeLrcToText(savedLyrics),
+      tLyrics: savedTranslation.length ? serializeLrcToText(savedTranslation) : undefined,
     };
-  }, [lyrics, translatedLyrics]);
+  }, [savedLyrics, savedTranslation]);
 
   const handleLyricsAdopted = useCallback(
     (text?: string, translation?: string) => {

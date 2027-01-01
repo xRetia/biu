@@ -110,7 +110,7 @@ export default function EditTab({ shown, offset: shownOffset, onSaved }: Props) 
 
   if (loading) return <p className="text-default-500 py-10 text-center text-sm">读取歌词…</p>;
   if (!draft)
-    return <p className="text-default-500 py-10 text-center text-sm">这首歌还没有歌词，先搜索或提取一份再来修改。</p>;
+    return <p className="text-default-500 py-10 text-center text-sm">这首歌还没有歌词，先找到一份再来修改。</p>;
 
   const update = (rows: EditableRow[]) => {
     const next = { ...draft, rows };

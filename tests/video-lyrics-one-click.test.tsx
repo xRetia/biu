@@ -687,6 +687,16 @@ test("正在修改、还没保存的歌词既不被提取替换，也不被撤�
   expect(Object.keys(useVideoTask.getState().held ?? {})).toEqual([key, "BVother-9"]);
 });
 
+test("正在修改的 B 站字幕没有缓存，提取结果同样不替换", async () => {
+  delete saved[key];
+  useVideoTask.setState({ editing: key });
+  extract.mockResolvedValueOnce(longSong(() => 0.99));
+  expect(await extractCurrentLyrics(longItem)).toBeUndefined();
+  expect(saved[key]?.lyrics).toBeUndefined();
+  expect(useVideoTask.getState().held?.[key]?.verses).toHaveLength(40);
+  expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: "你正在修改这首歌词，没有替换" }));
+});
+
 test.each([
   [-1000, 0],
   [50, 50],
