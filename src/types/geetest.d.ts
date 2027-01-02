@@ -76,8 +76,36 @@ interface GeetestCaptcha {
 type InitGeetestCallback = (captchaObj: GeetestCaptcha) => void;
 
 declare global {
+  interface Geetest4Validate {
+    lot_number: string;
+    captcha_output: string;
+    pass_token: string;
+    gen_time: string;
+  }
+
+  interface Geetest4InitOptions {
+    captchaId: string;
+    product?: "float" | "popup" | "bind";
+    language?: string;
+    protocol?: "http://" | "https://";
+    /** 验证窗口创建之前的错误，例如脚本加载失败 */
+    onError?: () => void;
+  }
+
+  interface Geetest4Captcha {
+    onReady(cb: () => void): void;
+    onSuccess(cb: () => void): void;
+    onError(cb: () => void): void;
+    onClose(cb: () => void): void;
+    /** 仅 product 为 bind 时可用，onReady 之前调用无效 */
+    showCaptcha(): void;
+    getValidate(): Geetest4Validate | false;
+    destroy(): void;
+  }
+
   interface Window {
     initGeetest(config: GeetestInitOptions, callback: InitGeetestCallback): void;
+    initGeetest4(config: Geetest4InitOptions, callback: (captcha: Geetest4Captcha) => void): void;
   }
 }
 
