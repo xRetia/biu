@@ -3,16 +3,16 @@ import { useCallback, useState } from "react";
 import { Spinner, Table, TableBody, TableCell, TableColumn, TableHeader, TableRow, addToast } from "@heroui/react";
 
 import { formatDuration } from "@/common/utils/time";
-import {
-  hasWordTiming,
-  isKugouKrcEnabled,
-  parseLrcToLines,
-  resolveKugouLyricsResponse,
-} from "@/components/lyrics/get-lyrics";
+import { resolveKugouLyricsResponse } from "@/components/lyrics/get-lyrics";
+import { useSettings } from "@/store/settings";
 
 import type { AdoptLyricsHandler } from "./netease-tab";
 
+import LyricResultTitle from "./lyric-result-title";
 import LyricsPreviewModal from "./lyrics-preview-modal";
+import { useResultLyrics } from "./use-result-lyrics";
+
+const getSongKey = (song: KugouSong) => song.FileHash;
 
 interface KugouTabProps {
   songs: KugouSong[];
@@ -27,6 +27,22 @@ const KugouTab = ({ songs, loading, onAdoptLyrics }: KugouTabProps) => {
   const [tlyrics, setTlyrics] = useState<string>("");
   const [wordTimed, setWordTimed] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const allowKrc = useSettings(s => s.kugouKrcLyrics);
+  const fetchLyrics = useCallback(
+    async (song: KugouSong) => {
+      if (!song.FileHash) return null;
+      return resolveKugouLyricsResponse(
+        await window.electron.getKugouLyrics({
+          duration: song.Duration,
+          hash: song.FileHash,
+          keyword: song.SongName?.trim() || song.FileName?.trim() || "",
+          ...(allowKrc ? { allowKrc: true } : {}),
+        }),
+      );
+    },
+    [allowKrc],
+  );
+  const { loadLyrics, wordTiming } = useResultLyrics(songs, getSongKey, fetchLyrics);
 
   const renderDuration = (duration?: number) => {
     if (!duration) return "--";
@@ -35,47 +51,41 @@ const KugouTab = ({ songs, loading, onAdoptLyrics }: KugouTabProps) => {
 
   const getSongName = (song: KugouSong) => song.SongName?.trim() || song.FileName?.trim() || "--";
 
-  const handleSelect = useCallback(async (song: KugouSong) => {
-    if (!song.FileHash) {
-      addToast({ title: "缺少歌曲 ID，无法预览", color: "warning" });
-      return;
-    }
-
-    const keyword = song.SongName?.trim() || song.FileName?.trim() || "";
-    setLyrics("");
-    setTlyrics("");
-    setWordTimed(false);
-    setLyricsTitle("");
-    setIsPreviewOpen(true);
-    setPreviewLoading(true);
-
-    try {
-      const res = await window.electron.getKugouLyrics({
-        duration: song.Duration,
-        hash: song.FileHash,
-        keyword,
-        ...(isKugouKrcEnabled() ? { allowKrc: true } : {}),
-      });
-      const resolved = resolveKugouLyricsResponse(res);
-      const text = resolved?.lyrics.trim() || "";
-
-      if (!text) {
-        addToast({ title: "未找到歌词内容", color: "warning" });
-        setIsPreviewOpen(false);
+  const handleSelect = useCallback(
+    async (song: KugouSong) => {
+      if (!song.FileHash) {
+        addToast({ title: "缺少歌曲 ID，无法预览", color: "warning" });
         return;
       }
 
-      setLyricsTitle(`${getSongName(song)}-${song.SingerName || "未知歌手"}`);
-      setLyrics(text);
-      setTlyrics(resolved?.tLyrics.trim() || "");
-      setWordTimed(hasWordTiming(parseLrcToLines(text)));
-    } catch {
-      addToast({ title: "获取歌词失败", color: "danger" });
-      setIsPreviewOpen(false);
-    } finally {
-      setPreviewLoading(false);
-    }
-  }, []);
+      setLyrics("");
+      setTlyrics("");
+      setWordTimed(false);
+      setLyricsTitle("");
+      setIsPreviewOpen(true);
+      setPreviewLoading(true);
+
+      try {
+        const result = await loadLyrics(song);
+        if (!result) {
+          addToast({ title: "未找到歌词内容", color: "warning" });
+          setIsPreviewOpen(false);
+          return;
+        }
+
+        setLyricsTitle(`${getSongName(song)}-${song.SingerName || "未知歌手"}`);
+        setLyrics(result.lyrics);
+        setTlyrics(result.tLyrics);
+        setWordTimed(result.wordTimed);
+      } catch {
+        addToast({ title: "获取歌词失败", color: "danger" });
+        setIsPreviewOpen(false);
+      } finally {
+        setPreviewLoading(false);
+      }
+    },
+    [loadLyrics],
+  );
 
   const handleAdopt = useCallback(
     async (lyricsText: string) => {
@@ -102,19 +112,24 @@ const KugouTab = ({ songs, loading, onAdoptLyrics }: KugouTabProps) => {
             <TableColumn width={200}>歌手</TableColumn>
             <TableColumn width={90}>时长</TableColumn>
           </TableHeader>
-          <TableBody emptyContent="暂无数据" items={songs}>
-            {song => (
+          <TableBody emptyContent="暂无数据">
+            {songs.map(song => (
               <TableRow
                 key={song.FileHash ?? song.FileName}
                 onClick={() => handleSelect(song)}
                 className="cursor-pointer"
               >
-                <TableCell>{getSongName(song)}</TableCell>
+                <TableCell>
+                  <LyricResultTitle
+                    name={getSongName(song)}
+                    wordTimed={song.FileHash ? wordTiming?.get(song.FileHash) : undefined}
+                  />
+                </TableCell>
                 <TableCell>{song.AlbumName || "--"}</TableCell>
                 <TableCell>{song.SingerName || "--"}</TableCell>
                 <TableCell>{renderDuration(song.Duration)}</TableCell>
               </TableRow>
-            )}
+            ))}
           </TableBody>
         </Table>
       )}
