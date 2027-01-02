@@ -812,6 +812,11 @@ export const usePlayList = create<State & Action>()(
                 void reportHeartbeat(playItem, currentTime, audio.duration, 0);
               }
 
+              // 播放进入最后一小段时预取下一首地址；每首歌只触发一次
+              if (Number.isFinite(audio.duration) && audio.duration - currentTime <= PREFETCH_REMAINING_SEC) {
+                schedulePrefetchNextAudio();
+              }
+
               // timeupdate 触发说明 currentTime 在变化，更新 stall 追踪时间戳
               touchStallTracking();
             };
@@ -826,7 +831,6 @@ export const usePlayList = create<State & Action>()(
               touchStallTracking();
               // 真正出声了，说明这首能播，连续失败计数清零
               consecutivePlayFailures = 0;
-              schedulePrefetchNextAudio();
             };
 
             audio.onseeked = () => {
@@ -1642,18 +1646,18 @@ function cacheSource(item: PlayData, source: AudioSource, videoUrl?: string) {
   });
 }
 
-/** 自动连播预取：起播稳定后提前取下一首的音频地址写回队列，切歌只剩建流。 */
-const PREFETCH_DELAY_MS = 8000;
-let prefetchTimer: number | null = null;
+/** 自动连播预取：播放进入最后一小段时提前取下一首的音频地址写回队列，切歌只剩建流。 */
+const PREFETCH_REMAINING_SEC = 12;
 let prefetchRunId = 0;
+let prefetchScheduledForId = "";
 
 function schedulePrefetchNextAudio() {
-  if (prefetchTimer !== null) window.clearTimeout(prefetchTimer);
+  const item = usePlayList.getState().getPlayItem?.();
+  // 每首歌只预取一次；预取失败也不重试，真正切歌时走完整链路
+  if (!item || item.id === prefetchScheduledForId) return;
+  prefetchScheduledForId = item.id;
   const runId = ++prefetchRunId;
-  prefetchTimer = window.setTimeout(() => {
-    prefetchTimer = null;
-    void prefetchNextAudio(runId);
-  }, PREFETCH_DELAY_MS);
+  void prefetchNextAudio(runId);
 }
 
 /** 只覆盖确定性候选（显式 nextId 与顺序/循环模式）；随机模式下一首要到推进时才确定，不预取。 */
