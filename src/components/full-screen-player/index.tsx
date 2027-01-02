@@ -284,9 +284,11 @@ const FullScreenPlayer = () => {
             <Empty />
           ) : (
             <DrawerBody
+              inert={!isUiVisible || undefined}
               className="group/player relative flex flex-row gap-0 overflow-hidden bg-transparent p-0"
               onMouseEnter={handleMouseEnter}
               onMouseLeave={handleMouseLeave}
+              onFocusCapture={() => setIsUiVisible(true)}
               onMouseMove={() => {
                 if (!isUiVisible) {
                   setIsUiVisible(true);

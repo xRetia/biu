@@ -58,8 +58,31 @@ const ContextMenu = ({ children, items, className, contentClassName, disabled, o
     setIsOpen(true);
   }, []);
 
+  // 键盘等价路径：焦点所在条目上按 Menu 键（或 Shift+F10）唤起右键菜单
+  const handleMenuKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (disabled) {
+        return;
+      }
+      if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) {
+        return;
+      }
+      const container = event.currentTarget;
+      const anchor = (event.target as HTMLElement | null) ?? container;
+      event.preventDefault();
+      const containerRect = container.getBoundingClientRect();
+      const anchorRect = anchor.getBoundingClientRect();
+      setPosition({
+        x: anchorRect.left - containerRect.left + anchorRect.width / 2,
+        y: anchorRect.bottom - containerRect.top,
+      });
+      setIsOpen(true);
+    },
+    [disabled],
+  );
+
   return (
-    <div onContextMenu={handleContextMenu} className={twMerge("relative", className)}>
+    <div onContextMenu={handleContextMenu} onKeyDown={handleMenuKeyDown} className={twMerge("relative", className)}>
       {children}
       {position && (
         <Popover

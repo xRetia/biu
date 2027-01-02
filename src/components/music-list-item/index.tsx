@@ -95,6 +95,12 @@ const MusicListItem = ({
         variant={isPlay ? "flat" : "light"}
         color={isPlay ? "primary" : "default"}
         onDoubleClick={onPress}
+        onKeyDown={event => {
+          // 键盘等价路径：HeroUI as="div" 只在传入 onPress 时才提供 Enter 激活，这里保持双击语义的同时补上回车
+          if (event.key === "Enter") {
+            onPress?.();
+          }
+        }}
         className={clx(
           "group flex w-full items-center justify-between rounded-md",
           isCompact ? "h-9 min-h-9 min-w-0 px-0 text-sm" : "h-auto min-h-auto min-w-auto space-y-2 p-2",
@@ -119,7 +125,8 @@ const MusicListItem = ({
                   width="100%"
                   height="100%"
                   className="m-0"
-                  params="672w_378h_1c.avif"
+                  loading="lazy"
+                  params="192w_108h_1c.avif"
                 />
                 {!isPlay && typeof onPress === "function" && (
                   <div className="absolute inset-0 z-20 flex items-center justify-center rounded-md bg-[rgba(0,0,0,0.35)] opacity-0 group-hover:opacity-100">

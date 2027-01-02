@@ -38,6 +38,8 @@ fn cors_headers(origin: Option<&str>) -> String {
 struct Inner {
     token_to_source: HashMap<String, String>,
     source_to_token: HashMap<String, String>,
+    /// token 最近使用序号（单调递增），淘汰时优先清最久未用的，避免踢掉正在播放的流。
+    last_used: HashMap<String, u64>,
 }
 
 struct AudioProxy {
@@ -64,6 +66,7 @@ pub fn start() -> Result<(), String> {
         inner: Mutex::new(Inner {
             token_to_source: HashMap::new(),
             source_to_token: HashMap::new(),
+            last_used: HashMap::new(),
         }),
         counter: AtomicU64::new(0),
     };
@@ -92,24 +95,11 @@ pub fn stream_url(source: &str) -> Result<String, String> {
             .inner
             .lock()
             .map_err(|_| String::from("音频代理状态异常"))?;
-        if guard.source_to_token.len() >= MAX_REGISTERED_SOURCES {
-            let token_to_source: HashMap<String, String> = guard
-                .source_to_token
-                .iter()
-                .skip(MAX_REGISTERED_SOURCES / 2)
-                .map(|(source, token)| (token.clone(), source.clone()))
-                .collect();
-            let source_to_token: HashMap<String, String> = guard
-                .source_to_token
-                .iter()
-                .skip(MAX_REGISTERED_SOURCES / 2)
-                .map(|(source, token)| (source.clone(), token.clone()))
-                .collect();
-            guard.token_to_source = token_to_source;
-            guard.source_to_token = source_to_token;
-        }
-        if let Some(token) = guard.source_to_token.get(&normalized) {
-            token.clone()
+        evict_half_least_recently_used(&mut guard);
+        let stamp = proxy.counter.fetch_add(1, Ordering::Relaxed);
+        if let Some(token) = guard.source_to_token.get(&normalized).cloned() {
+            guard.last_used.insert(token.clone(), stamp);
+            token
         } else {
             let sequence = proxy.counter.fetch_add(1, Ordering::SeqCst);
             let token = make_token(sequence, &normalized);
@@ -117,6 +107,7 @@ pub fn stream_url(source: &str) -> Result<String, String> {
                 .source_to_token
                 .insert(normalized.clone(), token.clone());
             guard.token_to_source.insert(token.clone(), normalized);
+            guard.last_used.insert(token.clone(), stamp);
             token
         }
     };
@@ -131,7 +122,32 @@ pub fn video_preview_url(id: &str) -> Result<String, String> {
 
 impl AudioProxy {
     fn lookup(&self, token: &str) -> Option<String> {
-        self.inner.lock().ok()?.token_to_source.get(token).cloned()
+        let mut guard = self.inner.lock().ok()?;
+        let source = guard.token_to_source.get(token).cloned()?;
+        // 每次 Range 请求都刷新使用时间，正在播放的流不会被容量淘汰踢掉
+        let stamp = self.counter.fetch_add(1, Ordering::Relaxed);
+        guard.last_used.insert(token.to_string(), stamp);
+        Some(source)
+    }
+}
+
+/// 登记数达到上限时按 last_used 从旧到新淘汰一半；`last_used` 由 `stream_url`/`lookup` 刷新。
+fn evict_half_least_recently_used(inner: &mut Inner) {
+    if inner.source_to_token.len() < MAX_REGISTERED_SOURCES {
+        return;
+    }
+    let mut by_age: Vec<(String, u64)> = inner
+        .last_used
+        .iter()
+        .map(|(token, stamp)| (token.clone(), *stamp))
+        .collect();
+    by_age.sort_by_key(|(_, stamp)| *stamp);
+    let evict_count = by_age.len() / 2;
+    for (token, _) in by_age.into_iter().take(evict_count) {
+        if let Some(source) = inner.token_to_source.remove(&token) {
+            inner.source_to_token.remove(&source);
+        }
+        inner.last_used.remove(&token);
     }
 }
 
@@ -537,7 +553,46 @@ fn mime_for_ext(ext: Option<&str>) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{allowed_origin, cors_headers};
+    use super::{allowed_origin, cors_headers, evict_half_least_recently_used, Inner, MAX_REGISTERED_SOURCES};
+    use std::collections::HashMap;
+
+    #[test]
+    fn eviction_keeps_most_recently_used_tokens() {
+        let mut inner = Inner {
+            token_to_source: HashMap::new(),
+            source_to_token: HashMap::new(),
+            last_used: HashMap::new(),
+        };
+        for index in 0..MAX_REGISTERED_SOURCES {
+            let token = format!("token-{index}");
+            let source = format!("source-{index}");
+            inner.token_to_source.insert(token.clone(), source.clone());
+            inner.source_to_token.insert(source, token.clone());
+            inner.last_used.insert(token.clone(), index as u64);
+        }
+        // 最旧的 10 个 token 最近被使用过（如正在播放），不应被淘汰
+        for index in 0..10 {
+            inner.last_used.insert(
+                format!("token-{index}"),
+                MAX_REGISTERED_SOURCES as u64 + index as u64,
+            );
+        }
+
+        evict_half_least_recently_used(&mut inner);
+
+        assert_eq!(inner.source_to_token.len(), MAX_REGISTERED_SOURCES / 2);
+        assert!(inner.source_to_token.contains_key("source-0"));
+        assert!(inner
+            .source_to_token
+            .contains_key(&format!("source-{}", MAX_REGISTERED_SOURCES - 1)));
+        assert!(!inner
+            .source_to_token
+            .contains_key(&format!("source-{}", MAX_REGISTERED_SOURCES / 2)));
+        assert_eq!(inner.last_used.len(), inner.source_to_token.len());
+        for (source, token) in &inner.source_to_token {
+            assert_eq!(inner.token_to_source.get(token).map(String::as_str), Some(source.as_str()));
+        }
+    }
 
     #[test]
     fn cors_only_reflects_tauri_origins() {

@@ -204,6 +204,8 @@
 ## 📦 第三方组件与许可
 - [biuroom](./biuroom)：一起听服务端组件，采用 GNU Affero General Public License v3.0（AGPL-3.0），详见 [`biuroom/LICENSE`](./biuroom/LICENSE)。
 - [FFmpeg](https://ffmpeg.org/)：LGPL 2.1+（未启用 GPL 组件），以静态库形式链接进应用；构建方式与许可证见 [`src-tauri/resources/ffmpeg-libs/README.md`](./src-tauri/resources/ffmpeg-libs/README.md)。
+- [Tauri](https://tauri.app/)（Apache-2.0 / MIT）、[React](https://react.dev/)（MIT）、[HeroUI](https://www.heroui.com/)（MIT）、[framer-motion](https://motion.dev/)（MIT）、[Remix Icon](https://remixicon.com/)（Apache-2.0）、[moment](https://momentjs.com/)（MIT）等前端与桌面框架依赖，均为宽松许可。
+- [symphonia](https://github.com/pdeljanov/Symphonia)（MPL-2.0）、[rodio](https://github.com/RustAudio/rodio)（MIT/Apache-2.0）、[rusqlite](https://github.com/rusqlite/rusqlite)（MIT）、[lindera](https://github.com/lindera/lindera)（MIT，词典为 NAIST IPADIC 宽松许可）等 Rust 依赖，均为宽松许可。
 - [SocialSisterYi/bilibili-API-collect](https://github.com/SocialSisterYi/bilibili-API-collect)：接口资料采用 CC-BY-NC 4.0 许可，仅用于学习与研究。
 - 本项目自身代码采用 [PolyForm Noncommercial License 1.0.0](./LICENSE)。
 

@@ -17,8 +17,11 @@ ffmpeg-libs/<TARGET>/
 ## Windows（x86_64-pc-windows-msvc）
 
 ```powershell
-git clone --depth 1 https://github.com/FFmpeg/FFmpeg.git
+# 版本固定：随包分发的预编译二进制为 git-2025-12-23-26a7fc2，LGPL 义务要求
+# 分发的库能对应到精确源码，克隆后必须 checkout 到该提交再编译。
+git clone https://github.com/FFmpeg/FFmpeg.git
 cd FFmpeg
+git checkout 26a7fc2
 .\configure --toolchain=msvc --disable-x86asm --disable-debug --disable-doc --disable-ffplay --disable-ffprobe --disable-avdevice --disable-swscale --disable-network --disable-everything --enable-protocol=file --enable-demuxer="mov,matroska,flac,mp3,aac,mpegts" --enable-muxer="mp4,ipod,matroska,flac,mp3" --enable-parser="aac,h264,hevc,mp3,flac,vorbis,opus" --enable-bsf="aac_adtstoasc,h264_metadata,hevc_metadata" --enable-small --disable-shared --enable-static
 mingw32-make -j
 # 产物：libavformat/avformat.lib、libavcodec/avcodec.lib、libavutil/avutil.lib、libswresample/swresample.lib

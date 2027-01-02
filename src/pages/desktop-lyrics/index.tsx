@@ -298,6 +298,8 @@ const DesktopLyrics = () => {
    */
   const clockRef = useRef({ baseMs: 0, anchor: 0, playing: false, rate: 1, durationMs: 0 });
   const lyricsRef = useRef<LyricLine[]>([]);
+  const fillNodesRef = useRef<HTMLElement[]>([]);
+  const trackNodesRef = useRef<HTMLElement[]>([]);
   const offsetRef = useRef(0);
   const activeIndexRef = useRef(-1);
   const frameIntervalRef = useRef(1000 / 90);
@@ -310,15 +312,23 @@ const DesktopLyrics = () => {
     return (clock.durationMs > 0 ? Math.min(mediaMs, clock.durationMs) : mediaMs) + offsetRef.current;
   };
 
+  // 换行/重渲染后刷新缓存的节点列表，rAF 帧内不再做全文档 querySelectorAll
+  useLayoutEffect(() => {
+    fillNodesRef.current = Array.from(document.querySelectorAll<HTMLElement>(".desktop-lyrics-text--fill"));
+    trackNodesRef.current = Array.from(
+      document.querySelectorAll<HTMLElement>(".desktop-lyrics-row--current .desktop-lyrics-track"),
+    );
+  });
+
   const writeProgress = (frac: number) => {
     const value = frac.toFixed(4);
-    document
-      .querySelectorAll<HTMLElement>(".desktop-lyrics-text--fill")
-      .forEach(el => el.style.setProperty("--lyric-active-frac", value));
+    for (const el of fillNodesRef.current) {
+      el.style.setProperty("--lyric-active-frac", value);
+    }
     // 上色和滚动写同一个数：两者同源于这个时钟，短行/长行都不会出现「已唱走完了字还没滚到」
-    document
-      .querySelectorAll<HTMLElement>(".desktop-lyrics-row--current .desktop-lyrics-track")
-      .forEach(el => el.style.setProperty("--lyric-scroll-frac", value));
+    for (const el of trackNodesRef.current) {
+      el.style.setProperty("--lyric-scroll-frac", value);
+    }
   };
 
   /** 定位当前行 + 写上色分界；只有换行才惊动 React，逐帧推进只动一个自定义属性 */
