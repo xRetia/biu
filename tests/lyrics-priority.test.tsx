@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import Lyrics from "@/components/lyrics";
-import { getLyricsAuto, upgradeCachedLyricsToWords } from "@/components/lyrics/get-lyrics";
+import { getLyricsAuto, upgradeCachedLyricsToWordsWithStatus } from "@/components/lyrics/get-lyrics";
 import { useVideoTask } from "@/components/lyrics/video/one-click";
 import { usePlayProgress } from "@/store/play-progress";
 
@@ -39,7 +39,11 @@ vi.mock("@/common/utils/desktop-lyrics", () => ({}));
 vi.mock("@/common/utils/mini-player", () => ({}));
 vi.mock("@/components/lyrics/get-lyrics", async original => {
   const api = await original<typeof import("@/components/lyrics/get-lyrics")>();
-  return { ...api, getLyricsAuto: vi.fn(), upgradeCachedLyricsToWords: vi.fn(api.upgradeCachedLyricsToWords) };
+  return {
+    ...api,
+    getLyricsAuto: vi.fn(),
+    upgradeCachedLyricsToWordsWithStatus: vi.fn(api.upgradeCachedLyricsToWordsWithStatus),
+  };
 });
 vi.mock("@/components/lyrics-search-modal/netease-tab", () => ({
   default: ({ onAdoptLyrics }: { onAdoptLyrics: (text: string) => Promise<boolean> }) => {
@@ -216,20 +220,25 @@ test("切换分 P 后迟到的采用操作不能写入原曲或新曲", async ()
 });
 
 test("视频歌词已采用，迟到的逐字升级不能覆盖主窗与缓存", async () => {
-  const pending = Promise.withResolvers<Awaited<ReturnType<typeof upgradeCachedLyricsToWords>>>();
-  vi.mocked(upgradeCachedLyricsToWords).mockReturnValueOnce(pending.promise);
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof upgradeCachedLyricsToWordsWithStatus>>>();
+  vi.mocked(upgradeCachedLyricsToWordsWithStatus).mockReturnValueOnce(pending.promise);
   vi.stubGlobal("electron", { ...window.electron, videoLyrics: {} });
   const original = mocks.track;
   try {
     mocks.track = { ...original, ...{ source: "online", bvid: "BV_test", cid: "7" } };
     saved["BV_test-7"] = { lyrics: "[00:01.000]first match", externalSource: "netease" };
     await act(async () => root.render(<Lyrics />));
-    expect(upgradeCachedLyricsToWords).toHaveBeenCalledOnce();
+    expect(upgradeCachedLyricsToWordsWithStatus).toHaveBeenCalledOnce();
     await openVideoTab();
     await act(async () => {
       expect(await mocks.chooseVideo("[00:01.000]video edit")).toBe(true);
     });
-    await act(async () => pending.resolve({ lyrics: [{ time: 1000, text: "late upgrade" }], tLyrics: [] }));
+    await act(async () =>
+      pending.resolve({
+        conclusive: true,
+        result: { lyrics: [{ time: 1000, text: "late upgrade" }], tLyrics: [] },
+      }),
+    );
     expect(host.textContent).toContain("video edit");
     expect(host.textContent).not.toContain("late upgrade");
     expect(saved["BV_test-7"]).toMatchObject({ lyrics: "[00:01.000]video edit", externalSource: "user" });

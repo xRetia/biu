@@ -16,14 +16,22 @@ use crate::services::storage::write_atomic;
 
 const DIRECTORY: &str = "lyrics-cache";
 const WHOLE_FILE: &str = "lyrics-cache.json";
+/// 放在 store 目录而不是 `lyrics-cache/` 里，避免被 `list_auto_entries` 当成缓存条目。
+const MIGRATED_MARKER: &str = "lyrics-cache.migrated";
 const USER_DIR: &str = "user";
 /// 自动缓存条目上限；超过后把最久未写入的条目淘汰掉。
 const MAX_ENTRIES: usize = 500;
 const EVICT_DOWN_TO: usize = 400;
 
 static MIGRATION_LOCK: Mutex<()> = Mutex::new(());
+/// 锁顺序固定为 `MIGRATION_LOCK` -> `WRITE_LOCK`，持有写锁时不得再获取迁移锁。
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
 /// 迁移完成后置位，避免每次读写都重复加锁并尝试读取旧整库文件。
 static MIGRATED: AtomicBool = AtomicBool::new(false);
+
+fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    WRITE_LOCK.lock().unwrap_or_else(|error| error.into_inner())
+}
 
 fn store_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = paths::data_dir(app)?.join("store");
@@ -64,6 +72,30 @@ fn auto_dir(base: &Path) -> PathBuf {
 
 fn user_dir(base: &Path) -> PathBuf {
     auto_dir(base).join(USER_DIR)
+}
+
+fn marker_file(base: &Path) -> PathBuf {
+    base.join(MIGRATED_MARKER)
+}
+
+fn write_marker(base: &Path) -> Result<(), String> {
+    write_atomic(&marker_file(base), b"1")
+}
+
+fn dir_has_files(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false)
+    })
+}
+
+fn has_existing_entries(base: &Path) -> bool {
+    dir_has_files(&auto_dir(base)) || dir_has_files(&user_dir(base))
 }
 
 fn list_auto_entries(dir: &Path) -> Result<Vec<(SystemTime, PathBuf)>, String> {
@@ -113,6 +145,11 @@ fn evict_auto_below(dir: &Path, keep: Option<&Path>, trigger: usize, down_to: us
 }
 
 fn write_entry(base: &Path, key: &str, value: &Value, evict: bool) -> Result<(), String> {
+    let _guard = write_lock();
+    write_entry_locked(base, key, value, evict)
+}
+
+fn write_entry_locked(base: &Path, key: &str, value: &Value, evict: bool) -> Result<(), String> {
     if !value.is_object() {
         return Err(String::from("歌词缓存条目必须是对象"));
     }
@@ -164,10 +201,11 @@ fn migrate_all(base: &Path, whole: &Value) -> Result<(), String> {
     let Some(entries) = whole.as_object() else {
         return Ok(());
     };
+    let _guard = write_lock();
     for (key, value) in entries {
         if value.is_object() {
             // 迁移阶段跳过逐条淘汰，避免每条写入都触发一次全目录扫描（旧库越大迁移越慢）。
-            write_entry(base, key, value, false)?;
+            write_entry_locked(base, key, value, false)?;
         }
     }
     // 迁移完成后统一收口一次容量：超过 2 倍上限才截到 2 倍上限。
@@ -182,27 +220,49 @@ fn migrate_all(base: &Path, whole: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// 首次访问时把旧版整库歌词缓存拆成分片文件；无旧数据时不做事。
-fn ensure_migrated(app: &AppHandle, base: &Path) -> Result<(), String> {
-    if MIGRATED.load(Ordering::Relaxed) {
+fn migrate_once(base: &Path, load_legacy: impl FnOnce() -> Option<Value>) -> Result<(), String> {
+    if marker_file(base).is_file() {
+        return Ok(());
+    }
+    // 分片目录已有数据但没有完成标记（例如旧版每次启动重导后的状态）：视为已完成并补写标记，
+    // 避免旧整库快照覆盖已有分片（含手动采用条目、译文等新数据）。
+    if has_existing_entries(base) {
+        return write_marker(base);
+    }
+    let Some(whole) = load_legacy() else {
+        return write_marker(base);
+    };
+    migrate_all(base, &whole)?;
+    write_marker(base)
+}
+
+fn ensure_migrated_at(
+    base: &Path,
+    migrated: &AtomicBool,
+    load_legacy: impl FnOnce() -> Option<Value>,
+) -> Result<(), String> {
+    if migrated.load(Ordering::Relaxed) {
         return Ok(());
     }
     let _guard = MIGRATION_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    if MIGRATED.load(Ordering::Relaxed) {
+    if migrated.load(Ordering::Relaxed) {
         return Ok(());
     }
-    let whole = crate::services::storage::get(app, "lyrics-cache")
-        .ok()
-        .flatten();
-    let result = match whole {
-        Some(value) => migrate_all(base, &value),
-        None => Ok(()),
-    };
+    let result = migrate_once(base, load_legacy);
     // 仅在迁移成功后置位；失败时下次访问仍会重试。
     if result.is_ok() {
-        MIGRATED.store(true, Ordering::Relaxed);
+        migrated.store(true, Ordering::Relaxed);
     }
     result
+}
+
+/// 首次访问时把旧版整库歌词缓存拆成分片文件；完成后写入持久化标记，保证跨进程只迁移一次。
+fn ensure_migrated(app: &AppHandle, base: &Path) -> Result<(), String> {
+    ensure_migrated_at(base, &MIGRATED, || {
+        crate::services::storage::get(app, "lyrics-cache")
+            .ok()
+            .flatten()
+    })
 }
 
 pub fn get(app: &AppHandle, key: &str) -> Result<Option<Value>, String> {
@@ -318,6 +378,137 @@ mod tests {
         let remaining = list_auto_entries(&auto_dir(&base)).unwrap().len();
         assert!(remaining <= MAX_ENTRIES * 2);
         assert!(!base.join(WHOLE_FILE).exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn migration_runs_once_and_never_reimports_stale_whole_file() {
+        let base = temp_base("migrate-once");
+        let whole = json!({
+            "auto-key": { "lyrics": "old", "externalSource": "bilibili" },
+            "user-key": { "lyrics": "old-user", "externalSource": "user" },
+        });
+        fs::write(base.join(WHOLE_FILE), serde_json::to_vec(&whole).unwrap()).unwrap();
+
+        let migrated = AtomicBool::new(false);
+        ensure_migrated_at(&base, &migrated, || Some(whole.clone())).unwrap();
+        assert!(marker_file(&base).is_file());
+        assert!(!base.join(WHOLE_FILE).exists());
+
+        // 用户后续修改分片数据（例如手动选词、译文等）
+        let updated = json!({
+            "lyrics": "new",
+            "externalSource": "user",
+            "translation": "译文",
+            "offset": 1.5,
+        });
+        set_at(&base, "auto-key", &updated).unwrap();
+        // 模拟旧版逻辑每次启动回退读取旧 Electron 整库并写回自有整库文件
+        fs::write(base.join(WHOLE_FILE), serde_json::to_vec(&whole).unwrap()).unwrap();
+
+        // 模拟重启：进程内状态重置，但持久化标记仍在，不应再读取旧整库
+        let restarted = AtomicBool::new(false);
+        ensure_migrated_at(&base, &restarted, || -> Option<Value> {
+            panic!("已有完成标记时不应再读取旧整库")
+        })
+        .unwrap();
+        assert_eq!(get_at(&base, "auto-key").unwrap(), Some(updated));
+        assert!(entry_file(&user_dir(&base), "auto-key").is_file());
+        assert!(!entry_file(&auto_dir(&base), "auto-key").exists());
+        assert_eq!(
+            get_at(&base, "user-key").unwrap().unwrap()["lyrics"],
+            json!("old-user")
+        );
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn existing_shards_without_marker_are_not_overwritten() {
+        let base = temp_base("migrate-existing-shards");
+        let current = json!({ "lyrics": "new", "externalSource": "user" });
+        set_at(&base, "auto-key", &current).unwrap();
+        assert!(!marker_file(&base).exists());
+
+        // 受影响用户：分片目录已有数据但没有标记，旧整库仍可读
+        let stale = json!({ "auto-key": { "lyrics": "old" } });
+        let migrated = AtomicBool::new(false);
+        ensure_migrated_at(&base, &migrated, || Some(stale)).unwrap();
+        assert!(marker_file(&base).is_file());
+        assert_eq!(get_at(&base, "auto-key").unwrap(), Some(current));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn migration_without_legacy_data_marks_done() {
+        let base = temp_base("migrate-empty");
+        let migrated = AtomicBool::new(false);
+        ensure_migrated_at(&base, &migrated, || None).unwrap();
+        assert!(marker_file(&base).is_file());
+        assert!(migrated.load(Ordering::Relaxed));
+
+        let restarted = AtomicBool::new(false);
+        ensure_migrated_at(&base, &restarted, || -> Option<Value> {
+            panic!("不应重复迁移")
+        })
+        .unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn concurrent_writes_are_serialized_and_keep_valid_json() {
+        let base = temp_base("concurrent");
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let base = &base;
+                scope.spawn(move || {
+                    for round in 0..20 {
+                        let lyrics = format!("shared-{thread}-{round}");
+                        let shared = if (thread + round) % 2 == 0 {
+                            json!({ "lyrics": lyrics, "externalSource": "user" })
+                        } else {
+                            json!({ "lyrics": lyrics })
+                        };
+                        set_at(base, "shared-key", &shared).unwrap();
+                        set_at(
+                            base,
+                            &format!("key-{thread}-{round}"),
+                            &json!({ "lyrics": format!("own-{thread}-{round}") }),
+                        )
+                        .unwrap();
+                    }
+                });
+            }
+        });
+
+        let auto_shared = entry_file(&auto_dir(&base), "shared-key");
+        let user_shared = entry_file(&user_dir(&base), "shared-key");
+        assert_ne!(auto_shared.is_file(), user_shared.is_file());
+        let shared_file = if auto_shared.is_file() {
+            auto_shared
+        } else {
+            user_shared
+        };
+        let shared: Value = serde_json::from_slice(&fs::read(shared_file).unwrap()).unwrap();
+        assert!(shared["lyrics"].as_str().unwrap().starts_with("shared-"));
+
+        for thread in 0..8 {
+            for round in 0..20 {
+                let key = format!("key-{thread}-{round}");
+                assert!(get_at(&base, &key).unwrap().is_some(), "missing {key}");
+            }
+        }
+        for (_, file) in list_auto_entries(&auto_dir(&base)).unwrap() {
+            let data = fs::read(&file).unwrap();
+            assert!(serde_json::from_slice::<Value>(&data).is_ok());
+        }
+        for dir in [auto_dir(&base), user_dir(&base)] {
+            let leftovers: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+                .collect();
+            assert!(leftovers.is_empty());
+        }
         fs::remove_dir_all(&base).unwrap();
     }
 }
