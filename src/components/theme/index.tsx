@@ -78,8 +78,8 @@ const Theme = ({ children }: Props) => {
     if (_primaryColor) {
       const primaryHsl = hexToHsl(_primaryColor);
       rootStyle.setProperty("--heroui-primary", primaryHsl);
-      // 前景色取与主色对比度更高的极值，避免中绿主色配白字在暗色下对比度过低
-      rootStyle.setProperty("--heroui-primary-foreground", hexToHsl(readableColor(_primaryColor)));
+      // 强调色按钮统一白字（issue #65）：此前用 readableColor 自动取黑字，与主题配置的 primary.foreground 冲突
+      rootStyle.setProperty("--heroui-primary-foreground", hexToHsl("#ffffff"));
       rootStyle.setProperty("--heroui-focus", primaryHsl);
     }
     if (_backgroundColor) {
