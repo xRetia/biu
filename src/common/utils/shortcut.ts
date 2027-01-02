@@ -18,6 +18,10 @@ export const mapKeyToElectronAccelerator = (e: KeyboardEvent | React.KeyboardEve
   if (key === "ArrowDown") k = "Down";
   if (key === "ArrowLeft") k = "Left";
   if (key === "ArrowRight") k = "Right";
+  // Tauri global-hotkey 解析器没有 "Plus" 键名，且末尾 `+` 会被当成空片段；
+  // 主键盘加号对应物理键 Equal（Shift+=），小键盘加号是 NumpadAdd。
+  if (e.code === "NumpadAdd") k = "NumpadAdd";
+  else if (key === "+" || key === "=") k = "Equal";
 
   return [...modifiers, k].join("+");
 };
@@ -76,6 +80,10 @@ export const formatElectronAcceleratorForDisplay = (
           return "→";
         case "Space":
           return platform === "macos" ? "␣" : "Space";
+        case "Equal":
+          return "=";
+        case "NumpadAdd":
+          return "+";
         default:
           return p;
       }

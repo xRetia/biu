@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::services::storage;
 
@@ -18,6 +18,7 @@ const DEFAULT_GLOBAL_SHORTCUTS: [(&str, &str, &str); 6] = [
 ];
 
 pub fn register(app: &AppHandle, id: &str, accelerator: &str) -> bool {
+    let accelerator = accelerator.trim();
     if !is_valid_accelerator(accelerator) {
         crate::backend_log!("WARN", "[shortcut] register {} rejected invalid accelerator", id);
         return false;
@@ -69,42 +70,12 @@ pub fn unregister(app: &AppHandle, id: &str) {
     }
 }
 
+/// 使用 tauri-plugin-global-shortcut（内部为 global-hotkey）的实际解析器做校验：
+/// 支持单键（如 `F5`、`Space`）与 `CommandOrControl+Alt+Left` 形式的组合，
+/// 不支持未知键名、空片段（如末尾 `+`）或修饰键在后的写法。
+/// 主键盘加号应写成 `Equal`（配合 Shift），小键盘加号写成 `NumpadAdd`；
+/// 解析器没有 `Plus` 键名，`CommandOrControl+Shift++` 也会因空 token 被拒。
 fn is_valid_accelerator(accelerator: &str) -> bool {
-    const MODIFIERS: [&str; 11] = [
-        "commandorcontrol",
-        "cmdorctrl",
-        "command",
-        "cmd",
-        "control",
-        "ctrl",
-        "alt",
-        "option",
-        "shift",
-        "super",
-        "meta",
-    ];
-    const NAMED_KEYS: [&str; 20] = [
-        "space",
-        "tab",
-        "enter",
-        "return",
-        "escape",
-        "backspace",
-        "delete",
-        "insert",
-        "home",
-        "end",
-        "pageup",
-        "pagedown",
-        "up",
-        "down",
-        "left",
-        "right",
-        "plus",
-        "minus",
-        "comma",
-        "period",
-    ];
     if accelerator.is_empty()
         || accelerator.len() > 64
         || accelerator.chars().any(char::is_control)
@@ -115,29 +86,7 @@ fn is_valid_accelerator(accelerator: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let mut modifiers = 0usize;
-    let mut key: Option<&str> = None;
-    for part in trimmed.split('+').map(str::trim) {
-        if part.is_empty() {
-            return false;
-        }
-        let lower = part.to_ascii_lowercase();
-        if MODIFIERS.contains(&lower.as_str()) {
-            modifiers += 1;
-            continue;
-        }
-        if key.is_some() {
-            return false;
-        }
-        let valid_key = (part.chars().count() == 1 && part.chars().all(|ch| ch.is_ascii_graphic()))
-            || (part.len() <= 12 && part.chars().all(|ch| ch.is_ascii_alphanumeric()))
-            || NAMED_KEYS.contains(&lower.as_str());
-        if !valid_key {
-            return false;
-        }
-        key = Some(part);
-    }
-    modifiers >= 1 && key.is_some()
+    trimmed.parse::<Shortcut>().is_ok()
 }
 
 fn release_all(app: &AppHandle) {
@@ -234,16 +183,44 @@ mod tests {
     use super::is_valid_accelerator;
 
     #[test]
-    fn accelerator_validation() {
+    fn accelerator_validation_accepts_modifier_combinations() {
         assert!(is_valid_accelerator("CommandOrControl+Alt+P"));
         assert!(is_valid_accelerator("CommandOrControl+Alt+Left"));
         assert!(is_valid_accelerator("CommandOrControl+Shift+;"));
         assert!(is_valid_accelerator("Alt+F5"));
+        assert!(is_valid_accelerator("CommandOrControl+Space"));
+        assert!(is_valid_accelerator("Alt + A"));
+    }
+
+    #[test]
+    fn accelerator_validation_accepts_single_keys() {
+        assert!(is_valid_accelerator("F5"));
+        assert!(is_valid_accelerator("F1"));
+        assert!(is_valid_accelerator("F24"));
+        assert!(is_valid_accelerator("Space"));
+        assert!(is_valid_accelerator("P"));
+        assert!(is_valid_accelerator("MediaPlayPause"));
+        assert!(is_valid_accelerator(" F5 "));
+    }
+
+    #[test]
+    fn accelerator_validation_accepts_plus_key_forms() {
+        assert!(is_valid_accelerator("CommandOrControl+Shift+Equal"));
+        assert!(is_valid_accelerator("CommandOrControl+Shift+="));
+        assert!(is_valid_accelerator("Shift+Equal"));
+        assert!(is_valid_accelerator("Shift+NumpadAdd"));
+    }
+
+    #[test]
+    fn accelerator_validation_rejects_invalid_input() {
         assert!(!is_valid_accelerator(""));
-        assert!(!is_valid_accelerator("P"));
+        assert!(!is_valid_accelerator("   "));
         assert!(!is_valid_accelerator("CommandOrControl"));
         assert!(!is_valid_accelerator("CommandOrControl+Alt+P+Q"));
         assert!(!is_valid_accelerator("CommandOrControl++P"));
+        assert!(!is_valid_accelerator("CommandOrControl+Shift++"));
+        assert!(!is_valid_accelerator("CommandOrControl+Shift+Plus"));
+        assert!(!is_valid_accelerator("P+Alt"));
         assert!(!is_valid_accelerator("CommandOrControl+Alt+恶意"));
         assert!(!is_valid_accelerator("CommandOrControl+Alt+P\n"));
         assert!(!is_valid_accelerator(&format!("Alt+{}", "A".repeat(80))));

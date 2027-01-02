@@ -741,14 +741,31 @@ fn configured_ffmpeg(app: &AppHandle) -> Option<PathBuf> {
     candidates.into_iter().find(|candidate| candidate.is_file())
 }
 
-/// 用户自定义的 ffmpeg 路径只接受名为 ffmpeg / ffmpeg.exe 的可执行文件，避免任意程序被当作 ffmpeg 启动。
+/// 用户自定义的 ffmpeg 路径接受以 ffmpeg 开头的可执行文件名（如 ffmpeg、ffmpeg.exe、
+/// ffmpeg-7.0.exe、ffmpeg-master-latest-win64-gpl.exe，大小写不敏感），
+/// 避免任意无关程序被当作 ffmpeg 启动。
+#[cfg(any(not(biu_ffmpeg_remux), test))]
+fn is_ffmpeg_binary_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("ffmpeg") else {
+        return false;
+    };
+    rest.is_empty()
+        || rest.starts_with('.')
+        || rest.starts_with('-')
+        || rest.starts_with('_')
+        || rest
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_digit())
+}
+
 #[cfg(not(biu_ffmpeg_remux))]
 fn is_ffmpeg_binary(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
         return false;
     };
-    let lower = name.to_ascii_lowercase();
-    path.is_file() && (lower == "ffmpeg" || lower == "ffmpeg.exe")
+    path.is_file() && is_ffmpeg_binary_name(name)
 }
 
 #[cfg(not(biu_ffmpeg_remux))]
@@ -1954,5 +1971,45 @@ mod tests {
         assert_eq!(sanitize_filename("../../etc/passwd"), ".._.._etc_passwd");
         assert_eq!(sanitize_filename("..."), "biu-download");
         assert_eq!(sanitize_filename("bad\x00name"), "bad_name");
+    }
+
+    #[test]
+    fn custom_ffmpeg_path_accepts_versioned_binary_names() {
+        for name in [
+            "ffmpeg",
+            "ffmpeg.exe",
+            "FFMPEG.EXE",
+            "ffmpeg-7.0.exe",
+            "ffmpeg-master-latest-win64-gpl.exe",
+            "ffmpeg_7.exe",
+            "ffmpeg7.exe",
+        ] {
+            assert!(is_ffmpeg_binary_name(name), "{name}");
+        }
+        for name in [
+            "",
+            "ffplay.exe",
+            "ffprobe.exe",
+            "ffmpegg.exe",
+            "notffmpeg.exe",
+            "ffmpeg helper.exe",
+            "other.exe",
+        ] {
+            assert!(!is_ffmpeg_binary_name(name), "{name}");
+        }
+    }
+
+    #[cfg(not(biu_ffmpeg_remux))]
+    #[test]
+    fn custom_ffmpeg_path_must_point_to_a_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "biu-ffmpeg-binary-test-{}",
+            std::process::id()
+        ));
+        let nested = dir.join("ffmpeg-7.0.exe");
+        let _ = fs::create_dir_all(&nested);
+        assert!(!is_ffmpeg_binary(&nested));
+        assert!(!is_ffmpeg_binary(&dir));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

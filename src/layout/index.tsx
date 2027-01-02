@@ -107,31 +107,44 @@ const Layout = () => {
           </div>
         </div>
       </div>
-      <React.Suspense fallback={null}>
-        <LazyMount when={favSelectOpen}>
+      {/* 每个懒加载组件独立 Suspense 边界，某个弹窗加载 chunk 时不会把其它弹窗一起切走 */}
+      <ConfirmModal />
+      <LazyMount when={favSelectOpen}>
+        <React.Suspense fallback={null}>
           <FavoritesSelectModal />
-        </LazyMount>
-        <ConfirmModal />
-        <LazyMount when={videoPageDownloadOpen}>
+        </React.Suspense>
+      </LazyMount>
+      <LazyMount when={videoPageDownloadOpen}>
+        <React.Suspense fallback={null}>
           <VideoPagesDownloadSelectModal />
-        </LazyMount>
-        <LazyMount when={releaseNoteOpen}>
+        </React.Suspense>
+      </LazyMount>
+      <LazyMount when={releaseNoteOpen}>
+        <React.Suspense fallback={null}>
           <ReleaseNoteModal />
-        </LazyMount>
-        <LazyMount when={imagePreviewOpen}>
+        </React.Suspense>
+      </LazyMount>
+      <LazyMount when={imagePreviewOpen}>
+        <React.Suspense fallback={null}>
           <ImagePreview />
-        </LazyMount>
-        <LazyMount when={playListDrawerOpen}>
+        </React.Suspense>
+      </LazyMount>
+      <LazyMount when={playListDrawerOpen}>
+        <React.Suspense fallback={null}>
           <PlayListDrawer />
-        </LazyMount>
-        <LazyMount when={fullScreenOpen}>
+        </React.Suspense>
+      </LazyMount>
+      <LazyMount when={fullScreenOpen}>
+        <React.Suspense fallback={null}>
           <FullScreenPlayer />
-        </LazyMount>
-        <ListLyricsPreview />
-        <LazyMount when={syncplayModalOpen}>
+        </React.Suspense>
+      </LazyMount>
+      <ListLyricsPreview />
+      <LazyMount when={syncplayModalOpen}>
+        <React.Suspense fallback={null}>
           <SyncplayModal isOpen={syncplayModalOpen} onOpenChange={setSyncplayModalOpen} />
-        </LazyMount>
-      </React.Suspense>
+        </React.Suspense>
+      </LazyMount>
     </ErrorBoundary>
   );
 };

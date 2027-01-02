@@ -19,7 +19,7 @@ import type { WebDynamicItem } from "@/service/web-dynamic";
 
 import { glassMenuClassName } from "@/common/constants/glass";
 import { formatNumber } from "@/common/utils/number";
-import { openBiliVideoLink } from "@/common/utils/url";
+import { formatUrlProtocol, openBiliVideoLink } from "@/common/utils/url";
 import IconButton from "@/components/icon-button";
 import Image from "@/components/image";
 import { postDynamicFeedThumb } from "@/service/web-dynamic-feed-thumb";
@@ -89,7 +89,7 @@ const DynamicItem = ({ item }: DynamicItemProps) => {
         <User
           isFocusable
           avatarProps={{
-            src: author.face,
+            src: formatUrlProtocol(author.face),
           }}
           description={
             <div className="text-tiny text-default-500 flex items-center gap-1">
