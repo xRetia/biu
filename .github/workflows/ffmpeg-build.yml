@@ -35,10 +35,11 @@ jobs:
             os: ubuntu-22.04
             artifact: ffmpeg-linux-arm64
           - target: macos-x64
-            os: macos-13
+            os: macos-26-intel
             artifact: ffmpeg-mac-x64
+          # 本仓库可用的 macOS runner 为 intel（与 release.yml 一致），arm64 用 clang 交叉编译
           - target: macos-arm64
-            os: macos-14
+            os: macos-26-intel
             artifact: ffmpeg-mac-arm64
     steps:
       - name: 安装 Linux 构建工具
@@ -75,6 +76,9 @@ jobs:
           if [ "$TARGET" = "linux-arm64" ]; then
             EXTRA=(--enable-cross-compile --target-os=linux --arch=aarch64 --cross-prefix=aarch64-linux-gnu-)
           fi
+          if [ "$TARGET" = "macos-arm64" ]; then
+            EXTRA=(--enable-cross-compile --target-os=darwin --arch=arm64 --cc="clang -arch arm64" --cxx="clang++ -arch arm64" --extra-cflags="-arch arm64" --extra-ldflags="-arch arm64")
+          fi
           ./configure "${EXTRA[@]}" "${COMMON[@]}"
           NPROC=$(sysctl -n hw.ncpu 2>/dev/null || nproc)
           make -j"$NPROC" ffmpeg
@@ -107,9 +111,9 @@ jobs:
           set "PATH=C:\msys64\usr\bin;C:\Program Files\Git\bin;%PATH%"
           git clone --depth 1 --branch %FFMPEG_REF% https://github.com/FFmpeg/FFmpeg.git "%RUNNER_TEMP%\FFmpeg"
           cd /d "%RUNNER_TEMP%\FFmpeg"
-          bash -c "./configure --toolchain=msvc --disable-x86asm --disable-debug --disable-doc --disable-ffplay --disable-ffprobe --disable-avdevice --disable-swscale --disable-network --disable-everything --enable-protocol=file --enable-demuxer=mov,matroska,flac,mp3,aac,mpegts --enable-muxer=mp4,ipod,matroska,flac,mp3 --enable-parser=aac,h264,hevc,mp3,flac,vorbis,opus --enable-bsf=aac_adtstoasc,h264_metadata,hevc_metadata --enable-small --disable-shared --enable-static && make -j8 ffmpeg"
+          bash -c "./configure --toolchain=msvc --disable-x86asm --disable-debug --disable-doc --disable-ffplay --disable-ffprobe --disable-avdevice --disable-swscale --disable-network --disable-everything --enable-protocol=file --enable-demuxer=mov,matroska,flac,mp3,aac,mpegts --enable-muxer=mp4,ipod,matroska,flac,mp3 --enable-parser=aac,h264,hevc,mp3,flac,vorbis,opus --enable-bsf=aac_adtstoasc,h264_metadata,hevc_metadata --enable-small --disable-shared --enable-static && make -j8 ffmpeg.exe"
           mkdir "%GITHUB_WORKSPACE%\out"
-          copy /Y ffmpeg "%GITHUB_WORKSPACE%\out\%ARTIFACT%"
+          copy /Y ffmpeg.exe "%GITHUB_WORKSPACE%\out\%ARTIFACT%"
           dir "%GITHUB_WORKSPACE%\out\%ARTIFACT%"
           "%GITHUB_WORKSPACE%\out\%ARTIFACT%" -version
           certutil -hashfile "%GITHUB_WORKSPACE%\out\%ARTIFACT%" SHA256
