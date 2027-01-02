@@ -149,6 +149,12 @@ pub fn current() -> Option<Proxy> {
     PROXY.read().ok().and_then(|guard| guard.clone())
 }
 
+/// 是否配置了可用的代理：仅当 `build_proxy` 成功并已应用到共享 Agent 时为 true。
+/// 代理类型为空/`none`、主机或端口无效时与未配置等价。
+pub fn is_configured() -> bool {
+    current().is_some()
+}
+
 pub fn agent() -> Agent {
     let lock = AGENT.get_or_init(|| RwLock::new(build_agent(None)));
     lock.read()

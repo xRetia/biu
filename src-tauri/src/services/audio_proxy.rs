@@ -39,6 +39,8 @@ fn cors_headers(origin: Option<&str>) -> String {
 struct SeekCacheState {
     file: PathBuf,
     cached_size: u64,
+    /// 资源总字节数（来自上游 Content-Range/Content-Length，另存同名 `.total` 文件跨运行复用）。
+    total_size: Option<u64>,
 }
 
 struct Inner {
@@ -88,9 +90,9 @@ pub fn start(cache_dir: Option<PathBuf>) -> Result<(), String> {
         }),
         counter: AtomicU64::new(0),
     };
-    PROXY
-        .set(proxy)
-        .map_err(|_| String::from("音频代理已启动"))?;
+    if PROXY.set(proxy).is_err() {
+        return Ok(());
+    }
     std::thread::Builder::new()
         .name(String::from("biu-audio-proxy"))
         .spawn(move || {
@@ -128,7 +130,15 @@ pub fn stream_url(source: &str) -> Result<String, String> {
                 let file = dir.join(format!("seek-{}.bin", source_digest(&normalized)));
                 // 复用上次运行留下的同名缓存文件（仍是合法连续前缀），没有则从 0 开始
                 let cached_size = std::fs::metadata(&file).map(|meta| meta.len()).unwrap_or(0);
-                guard.seek_cache.insert(token.clone(), SeekCacheState { file, cached_size });
+                let total_size = read_cached_total_size(&file, cached_size);
+                guard.seek_cache.insert(
+                    token.clone(),
+                    SeekCacheState {
+                        file,
+                        cached_size,
+                        total_size,
+                    },
+                );
             }
             guard.token_to_source.insert(token.clone(), normalized);
             guard.last_used.insert(token.clone(), stamp);
@@ -155,6 +165,12 @@ impl AudioProxy {
     }
 }
 
+/// 删除 seek 缓存文件及其 `.total` sidecar。
+fn remove_seek_cache_files(file: &Path) {
+    let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_file(total_size_file(file));
+}
+
 /// 登记数达到上限时按 last_used 从旧到新淘汰一半；`last_used` 由 `stream_url`/`lookup` 刷新。
 fn evict_half_least_recently_used(inner: &mut Inner) {
     if inner.source_to_token.len() < MAX_REGISTERED_SOURCES {
@@ -167,13 +183,23 @@ fn evict_half_least_recently_used(inner: &mut Inner) {
         .collect();
     by_age.sort_by_key(|(_, stamp)| *stamp);
     let evict_count = by_age.len() / 2;
+    let mut evicted_files: Vec<PathBuf> = Vec::new();
     for (token, _) in by_age.into_iter().take(evict_count) {
         if let Some(source) = inner.token_to_source.remove(&token) {
             inner.source_to_token.remove(&source);
         }
         inner.last_used.remove(&token);
-        inner.seek_cache.remove(&token);
         inner.cache_writing.remove(&token);
+        if let Some(state) = inner.seek_cache.remove(&token) {
+            evicted_files.push(state.file);
+        }
+    }
+    for file in evicted_files {
+        // 当前 source 与 token 一一映射，但仍确认没有剩余 token 引用同一缓存文件
+        let still_referenced = inner.seek_cache.values().any(|state| state.file == file);
+        if !still_referenced {
+            remove_seek_cache_files(&file);
+        }
     }
 }
 
@@ -224,22 +250,172 @@ fn cached_slice_bounds(start: u64, requested_end: Option<u64>, cached_size: u64)
     (end >= start).then_some((start, end))
 }
 
-/// 取 token 的 seek 缓存快照（文件路径与已连续缓存的字节数）。
-fn seek_cache_snapshot(token: &str) -> Option<(PathBuf, u64)> {
-    let guard = PROXY.get()?.inner.lock().ok()?;
-    let state = guard.seek_cache.get(token)?;
-    Some((state.file.clone(), state.cached_size))
+/// 从 `Content-Range: bytes start-end/total` 解析资源总长度；`total` 为 `*` 或格式不符返回 None。
+fn content_range_total(value: &str) -> Option<u64> {
+    let (unit, spec) = value.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (_, total) = spec.split_once('/')?;
+    let total = total.trim();
+    if total == "*" {
+        return None;
+    }
+    total.parse().ok()
 }
 
-/// 标记 token 开始写透缓存；返回 false 表示已有并发写入，本次不写。
-fn begin_cache_write(token: &str) -> bool {
+/// 解析 `Content-Range: bytes start-end/total` 的起始偏移；格式不符返回 None。
+fn content_range_start(value: &str) -> Option<u64> {
+    let (unit, spec) = value.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (range, _) = spec.split_once('/')?;
+    let (start, _) = range.trim().split_once('-')?;
+    start.trim().parse().ok()
+}
+
+/// 上游响应是否为从 `offset` 开始的原始字节流，只有这样才能安全写透缓存。
+/// 206 需要 Content-Range 起始等于 offset；200 全量响应只允许从 0 写起。
+fn response_starts_at(status: u16, content_range_start: Option<u64>, offset: u64) -> bool {
+    match status {
+        206 => content_range_start == Some(offset),
+        200 => offset == 0,
+        _ => false,
+    }
+}
+
+/// 命中已缓存前缀时给出本地切片区间与真实总长度。总长度未知（旧缓存没有记录）时不给切片，
+/// 否则 `Content-Range: bytes X-Y/*` 会被 Chromium 媒体栈当成资源到此结束，播到切片末尾就停住。
+fn cached_slice_range(
+    start: u64,
+    requested_end: Option<u64>,
+    cached_size: u64,
+    total: Option<u64>,
+) -> Option<(u64, u64, u64)> {
+    let total = total?;
+    let (begin, end) = cached_slice_bounds(start, requested_end, cached_size.min(total))?;
+    Some((begin, end, total))
+}
+
+fn total_size_file(cache_file: &Path) -> PathBuf {
+    cache_file.with_extension("total")
+}
+
+/// 读取跨运行保存的资源总长度；没有缓存内容、记录缺失或小于已缓存前缀时视为未知。
+fn read_cached_total_size(cache_file: &Path, cached_size: u64) -> Option<u64> {
+    if cached_size == 0 {
+        return None;
+    }
+    let text = std::fs::read_to_string(total_size_file(cache_file)).ok()?;
+    text.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|total| *total >= cached_size)
+}
+
+fn write_cached_total_size(cache_file: &Path, total: u64) {
+    if let Some(parent) = cache_file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(total_size_file(cache_file), total.to_string());
+}
+
+/// 以磁盘实际状态校正内存中的连续前缀长度：缓存文件被清理时归零，文件长度变化时以实际为准。
+fn sync_cache_state_with_disk(state: &mut SeekCacheState) {
+    let actual_size = std::fs::metadata(&state.file)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    if state.cached_size != actual_size {
+        state.cached_size = actual_size;
+    }
+    if let Some(total) = state.total_size {
+        if total < actual_size {
+            state.total_size = None;
+        }
+    }
+}
+
+/// 取 token 的 seek 缓存快照（文件路径、已连续缓存的字节数与资源总长度）。
+fn seek_cache_snapshot(token: &str) -> Option<(PathBuf, u64, Option<u64>)> {
+    let mut guard = PROXY.get()?.inner.lock().ok()?;
+    let state = guard.seek_cache.get_mut(token)?;
+    sync_cache_state_with_disk(state);
+    Some((state.file.clone(), state.cached_size, state.total_size))
+}
+
+/// 播放音频缓存被清理后调用：丢弃内存中的 seek 前缀状态，后续请求按磁盘实际状态重新同步。
+pub fn invalidate_seek_cache() {
     let Some(proxy) = PROXY.get() else {
-        return false;
+        return;
     };
     let Ok(mut guard) = proxy.inner.lock() else {
-        return false;
+        return;
     };
-    guard.cache_writing.insert(token.to_owned())
+    for state in guard.seek_cache.values_mut() {
+        state.cached_size = 0;
+        state.total_size = None;
+    }
+}
+
+/// 记录上游告知的资源总长度并写盘，后续命中前缀时可返回带真实总长度的 Content-Range。
+fn remember_total_size(token: &str, total: u64) {
+    let Some(proxy) = PROXY.get() else {
+        return;
+    };
+    let Ok(mut guard) = proxy.inner.lock() else {
+        return;
+    };
+    if let Some(state) = guard.seek_cache.get_mut(token) {
+        if state.total_size == Some(total) {
+            return;
+        }
+        state.total_size = Some(total);
+        write_cached_total_size(&state.file, total);
+    }
+}
+
+/// 校正磁盘状态后，若请求起点正好等于当前连续前缀末尾，则占位开始写透缓存并返回缓存文件路径。
+fn begin_cache_extension(token: &str, start: u64) -> Option<PathBuf> {
+    let proxy = PROXY.get()?;
+    let mut guard = proxy.inner.lock().ok()?;
+    let file = {
+        let state = guard.seek_cache.get_mut(token)?;
+        sync_cache_state_with_disk(state);
+        if state.cached_size != start {
+            return None;
+        }
+        state.file.clone()
+    };
+    if !guard.cache_writing.insert(token.to_owned()) {
+        return None;
+    }
+    Some(file)
+}
+
+/// 打开写透缓存的句柄并定位到 `start`。`start > 0` 时不创建新文件，且要求现有文件长度正好等于
+/// `start`，避免缓存文件被清理后凭空建出 `[0, start)` 全零前缀。父目录缺失时自动重建。
+fn open_cache_file_for_append(file: &Path, start: u64) -> std::io::Result<File> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut handle = if start == 0 {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(file)?
+    } else {
+        std::fs::OpenOptions::new().write(true).open(file)?
+    };
+    if handle.metadata()?.len() != start {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            String::from("缓存文件长度与起始偏移不一致"),
+        ));
+    }
+    handle.seek(SeekFrom::Start(start))?;
+    Ok(handle)
 }
 
 fn make_token(sequence: u64, source: &str) -> String {
@@ -546,19 +722,24 @@ fn serve_remote(
 ) {
     let range_start = requested_range_start(range);
     let cache_state = seek_cache_snapshot(token);
-    // 请求落在已缓存的连续前缀内：直接本地切片返回（Content-Range 总长未知用 *），
+    // 请求落在已缓存的连续前缀内：直接本地切片返回，响应必须带真实总长度。
+    // 总长度写成 `*` 时浏览器会把切片当成资源到此结束，播到切片末尾就不再请求后续数据。
     // 仅响应显式 Range 请求，避免对普通 GET 返回 206。
     if !head_only && range.is_some() {
-        if let (Some(start), Some((file, cached_size))) = (range_start, cache_state.clone()) {
-            if let Some((begin, end)) = cached_slice_bounds(start, requested_range_end(range), cached_size) {
+        if let (Some(start), Some((file, cached_size, total))) = (range_start, cache_state) {
+            if let Some((begin, end, total)) =
+                cached_slice_range(start, requested_range_end(range), cached_size, total)
+            {
                 if let Ok(mut cached) = File::open(&file) {
                     let mime = mime_for_url(source);
                     let length = end - begin + 1;
                     let header = format!(
-                        "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nContent-Length: {length}\r\nContent-Range: bytes {begin}-{end}/*\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\n{}Connection: close\r\n\r\n",
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nContent-Length: {length}\r\nContent-Range: bytes {begin}-{end}/{total}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\n{}Connection: close\r\n\r\n",
                         cors_headers(origin)
                     );
-                    if stream.write_all(header.as_bytes()).is_ok() && cached.seek(SeekFrom::Start(begin)).is_ok() {
+                    if stream.write_all(header.as_bytes()).is_ok()
+                        && cached.seek(SeekFrom::Start(begin)).is_ok()
+                    {
                         let _ = std::io::copy(&mut cached.take(length), stream);
                     }
                     let _ = stream.flush();
@@ -600,6 +781,9 @@ fn serve_remote(
         status.canonical_reason().unwrap_or("OK")
     );
     let mut has_content_type = false;
+    let mut total_size: Option<u64> = None;
+    let mut content_length: Option<u64> = None;
+    let mut response_range_start: Option<u64> = None;
     for (name, value) in response.headers() {
         let name_lower = name.as_str().to_ascii_lowercase();
         if !matches!(
@@ -613,8 +797,24 @@ fn serve_remote(
         };
         if name_lower == "content-type" {
             has_content_type = true;
+        } else if name_lower == "content-range" {
+            total_size = content_range_total(value_text);
+            response_range_start = content_range_start(value_text);
+        } else if name_lower == "content-length" {
+            content_length = value_text.trim().parse::<u64>().ok();
         }
         header_block.push_str(&format!("{}: {}\r\n", name.as_str(), value_text));
+    }
+    // 200 响应没有 Content-Range，Content-Length 就是资源总长度
+    let total_size = total_size.or_else(|| {
+        if status.as_u16() == 200 {
+            content_length.filter(|length| *length > 0)
+        } else {
+            None
+        }
+    });
+    if let Some(total) = total_size {
+        remember_total_size(token, total);
     }
     if !has_content_type {
         header_block.push_str(&format!("Content-Type: {}\r\n", mime_for_url(source)));
@@ -629,47 +829,46 @@ fn serve_remote(
         return;
     }
     let body = response.into_body();
-    // 连续延伸：请求起点正好等于已缓存前缀末尾时，边转发边写透缓存文件
-    if let (Some(start), Some((file, cached_size))) = (range_start, cache_state) {
-        if start == cached_size && begin_cache_write(token) {
-            let mut cache_file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&file)
-                .ok()
-                .and_then(|mut handle| handle.seek(SeekFrom::Start(start)).ok().map(|_| handle));
-            let mut reader = body.into_with_config().limit(MAX_UPSTREAM_BYTES).reader();
-            let mut buffer = [0u8; 64 * 1024];
-            let mut written_to_cache: u64 = 0;
-            loop {
-                let read = match reader.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(count) => count,
-                    Err(_) => break,
-                };
-                // 先落缓存再发给客户端：客户端中途断开时缓存里仍是合法连续前缀
-                if let Some(handle) = cache_file.as_mut() {
-                    if handle.write_all(&buffer[..read]).is_ok() {
-                        written_to_cache += read as u64;
-                    } else {
-                        cache_file = None;
+    // 连续延伸：上游确实返回从 start 开始的内容，且 start 正好等于校正后的缓存前缀末尾时，
+    // 边转发边写透缓存文件。上游忽略 Range 返回 200 全量时只允许 start == 0 写透。
+    if let Some(start) = range_start {
+        let can_write =
+            response_starts_at(status.as_u16(), response_range_start, start);
+        if can_write {
+            if let Some(file) = begin_cache_extension(token, start) {
+                let mut cache_file = open_cache_file_for_append(&file, start).ok();
+                let mut reader = body.into_with_config().limit(MAX_UPSTREAM_BYTES).reader();
+                let mut buffer = [0u8; 64 * 1024];
+                let mut written_to_cache: u64 = 0;
+                loop {
+                    let read = match reader.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(count) => count,
+                        Err(_) => break,
+                    };
+                    // 先落缓存再发给客户端：客户端中途断开时缓存里仍是合法连续前缀
+                    if let Some(handle) = cache_file.as_mut() {
+                        if handle.write_all(&buffer[..read]).is_ok() {
+                            written_to_cache += read as u64;
+                        } else {
+                            cache_file = None;
+                        }
+                    }
+                    if stream.write_all(&buffer[..read]).is_err() {
+                        break;
                     }
                 }
-                if stream.write_all(&buffer[..read]).is_err() {
-                    break;
-                }
-            }
-            let _ = stream.flush();
-            if let Some(proxy) = PROXY.get() {
-                if let Ok(mut guard) = proxy.inner.lock() {
-                    guard.cache_writing.remove(token);
-                    if let Some(state) = guard.seek_cache.get_mut(token) {
-                        state.cached_size = start + written_to_cache;
+                let _ = stream.flush();
+                if let Some(proxy) = PROXY.get() {
+                    if let Ok(mut guard) = proxy.inner.lock() {
+                        guard.cache_writing.remove(token);
+                        if let Some(state) = guard.seek_cache.get_mut(token) {
+                            state.cached_size = start + written_to_cache;
+                        }
                     }
                 }
+                return;
             }
-            return;
         }
     }
     let mut reader = body.into_with_config().limit(MAX_UPSTREAM_BYTES).reader();
@@ -713,10 +912,14 @@ fn mime_for_ext(ext: Option<&str>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        allowed_origin, cached_slice_bounds, cors_headers, evict_half_least_recently_used,
-        requested_range_end, requested_range_start, Inner, MAX_REGISTERED_SOURCES,
+        allowed_origin, cached_slice_bounds, cached_slice_range, content_range_start,
+        content_range_total, cors_headers, evict_half_least_recently_used,
+        open_cache_file_for_append, read_cached_total_size, requested_range_end,
+        requested_range_start, response_starts_at, sync_cache_state_with_disk,
+        write_cached_total_size, Inner, MAX_REGISTERED_SOURCES,
     };
     use std::collections::{HashMap, HashSet};
+    use std::io::{Read, Write};
 
     #[test]
     fn eviction_keeps_most_recently_used_tokens() {
@@ -780,6 +983,667 @@ mod tests {
         assert_eq!(cached_slice_bounds(1000, None, 1000), None);
         assert_eq!(cached_slice_bounds(1500, None, 1000), None);
         assert_eq!(cached_slice_bounds(0, None, 0), None);
+    }
+
+    #[test]
+    fn content_range_total_parses_only_known_length() {
+        assert_eq!(content_range_total("bytes 0-199/1000"), Some(1000));
+        assert_eq!(content_range_total("BYTES 0-199/1000"), Some(1000));
+        // 总长度写成 * 时视为未知，不能拿来返回切片
+        assert_eq!(content_range_total("bytes 0-199/*"), None);
+        assert_eq!(content_range_total("bytes 0-199/"), None);
+        assert_eq!(content_range_total("items 0-199/1000"), None);
+        assert_eq!(content_range_total("bytes 0-199"), None);
+    }
+
+    #[test]
+    fn cached_slice_requires_known_total_length() {
+        // 带真实总长度才返回切片
+        assert_eq!(
+            cached_slice_range(0, None, 1000, Some(5000)),
+            Some((0, 999, 5000))
+        );
+        assert_eq!(
+            cached_slice_range(900, Some(2000), 1000, Some(5000)),
+            Some((900, 999, 5000))
+        );
+        // 总长度未知（旧缓存没有 .total 记录）时不给切片，交给上游并补记总长度
+        assert_eq!(cached_slice_range(0, None, 1000, None), None);
+        // 缓存文件比总长度还长时按总长度截断
+        assert_eq!(
+            cached_slice_range(0, None, 5000, Some(3000)),
+            Some((0, 2999, 3000))
+        );
+        assert_eq!(cached_slice_range(3000, None, 5000, Some(3000)), None);
+    }
+
+    #[test]
+    fn cached_total_sidecar_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("biu-audio-proxy-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("seek-test.bin");
+        let _ = std::fs::write(&file, b"1234");
+        assert_eq!(read_cached_total_size(&file, 4), None);
+        write_cached_total_size(&file, 100);
+        assert_eq!(read_cached_total_size(&file, 4), Some(100));
+        // 记录的总长度小于已缓存前缀时视为无效
+        write_cached_total_size(&file, 3);
+        assert_eq!(read_cached_total_size(&file, 4), None);
+        // 没有缓存内容时不读取总长度
+        assert_eq!(read_cached_total_size(&file, 0), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn request_proxy(port: u16, request: &str) -> Vec<u8> {
+        use std::io::{Read, Write};
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        client.write_all(request.as_bytes()).unwrap();
+        let mut raw = Vec::new();
+        let _ = client.read_to_end(&mut raw);
+        raw
+    }
+
+    fn split_response(raw: &[u8]) -> (String, Vec<u8>) {
+        let split = raw
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("response should contain header separator");
+        (
+            String::from_utf8_lossy(&raw[..split]).into_owned(),
+            raw[split + 4..].to_vec(),
+        )
+    }
+
+    fn unique_temp_path(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "biu-audio-proxy-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    fn spawn_upstream(raw_headers: String, body: Vec<u8>) -> u16 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).unwrap_or(0);
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let _ = stream.write_all(raw_headers.as_bytes());
+            let _ = stream.write_all(&body);
+        });
+        port
+    }
+
+    fn ensure_proxy() -> &'static super::AudioProxy {
+        let _ = super::start(None);
+        super::PROXY.get().unwrap()
+    }
+
+    fn next_test_token(proxy: &super::AudioProxy) -> String {
+        format!(
+            "test-token-{}",
+            proxy
+                .counter
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )
+    }
+
+    fn register_test_token(token: &str, source: String, state: super::SeekCacheState) {
+        let proxy = super::PROXY.get().unwrap();
+        let mut guard = proxy.inner.lock().unwrap();
+        guard.token_to_source.insert(token.to_owned(), source);
+        guard.seek_cache.insert(token.to_owned(), state);
+    }
+
+    fn remove_test_token(token: &str) {
+        let Some(proxy) = super::PROXY.get() else {
+            return;
+        };
+        if let Ok(mut guard) = proxy.inner.lock() {
+            if let Some(source) = guard.token_to_source.remove(token) {
+                let same_token = guard.source_to_token.get(&source).map(String::as_str) == Some(token);
+                if same_token {
+                    guard.source_to_token.remove(&source);
+                }
+            }
+            guard.last_used.remove(token);
+            guard.seek_cache.remove(token);
+            guard.cache_writing.remove(token);
+        }
+    }
+
+    #[test]
+    fn sync_cache_state_with_disk_uses_actual_file_length() {
+        use super::SeekCacheState;
+
+        let dir = unique_temp_path("sync");
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("seek-sync.bin");
+
+        // 文件被清理：cached_size 归零，已知总长度保留
+        let mut state = SeekCacheState {
+            file: file.clone(),
+            cached_size: 1000,
+            total_size: Some(5000),
+        };
+        sync_cache_state_with_disk(&mut state);
+        assert_eq!(state.cached_size, 0);
+        assert_eq!(state.total_size, Some(5000));
+
+        // 实际文件比内存记录短时以磁盘为准
+        std::fs::write(&file, vec![b'A'; 300]).unwrap();
+        state.cached_size = 1000;
+        sync_cache_state_with_disk(&mut state);
+        assert_eq!(state.cached_size, 300);
+        assert_eq!(state.total_size, Some(5000));
+
+        // 实际文件比内存记录长时同样以磁盘为准
+        std::fs::write(&file, vec![b'A'; 800]).unwrap();
+        sync_cache_state_with_disk(&mut state);
+        assert_eq!(state.cached_size, 800);
+
+        // 记录的总长度小于实际缓存长度时视为无效
+        state.total_size = Some(700);
+        sync_cache_state_with_disk(&mut state);
+        assert_eq!(state.total_size, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_through_requires_response_starting_at_requested_offset() {
+        assert!(response_starts_at(206, Some(1000), 1000));
+        assert!(!response_starts_at(206, Some(0), 1000));
+        assert!(!response_starts_at(206, None, 1000));
+        // 200 全量只在请求从 0 开始时才可写透
+        assert!(response_starts_at(200, None, 0));
+        assert!(!response_starts_at(200, Some(0), 1000));
+        assert!(!response_starts_at(416, None, 0));
+        assert!(!response_starts_at(500, None, 0));
+
+        assert_eq!(content_range_start("bytes 200-999/5000"), Some(200));
+        assert_eq!(content_range_start("BYTES 0-9/10"), Some(0));
+        assert_eq!(content_range_start("bytes */1000"), None);
+        assert_eq!(content_range_start("items 0-9/10"), None);
+        assert_eq!(content_range_start("bytes 0-9"), None);
+    }
+
+    #[test]
+    fn open_cache_file_recreates_directory_and_refuses_stale_offset() {
+        let root = unique_temp_path("open");
+        let file = root.join("audio").join("seek-open.bin");
+        // 目录被清理后从 0 写透会自动重建目录
+        let mut handle = open_cache_file_for_append(&file, 0).unwrap();
+        handle.write_all(b"abc").unwrap();
+        drop(handle);
+        assert_eq!(std::fs::read(&file).unwrap(), b"abc");
+
+        let removed_dir = root.join("removed");
+        let removed_file = removed_dir.join("seek-missing.bin");
+        std::fs::create_dir_all(&removed_dir).unwrap();
+        std::fs::write(&removed_file, b"12345").unwrap();
+        std::fs::remove_dir_all(&removed_dir).unwrap();
+        // 非零起点不能凭空创建文件，否则会写出 [0,start) 全零前缀
+        assert!(open_cache_file_for_append(&removed_file, 5).is_err());
+
+        // 磁盘长度与起始偏移不一致时拒绝写透（现有文件长度 3）
+        assert!(open_cache_file_for_append(&file, 5).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn eviction_removes_cache_files_and_sidecar() {
+        use super::SeekCacheState;
+
+        let dir = unique_temp_path("evict");
+        let _ = std::fs::create_dir_all(&dir);
+        let old_file = dir.join("old.bin");
+        let shared_file = dir.join("shared.bin");
+        let keep_file = dir.join("keep.bin");
+        for path in [&old_file, &shared_file, &keep_file] {
+            std::fs::write(path, vec![b'A'; 16]).unwrap();
+            write_cached_total_size(path, 100);
+        }
+
+        let mut inner = Inner {
+            token_to_source: HashMap::new(),
+            source_to_token: HashMap::new(),
+            last_used: HashMap::new(),
+            seek_cache: HashMap::new(),
+            cache_writing: HashSet::new(),
+        };
+        for index in 0..MAX_REGISTERED_SOURCES {
+            let token = format!("token-{index}");
+            let source = format!("source-{index}");
+            inner.token_to_source.insert(token.clone(), source.clone());
+            inner.source_to_token.insert(source, token.clone());
+            inner.last_used.insert(token, index as u64);
+        }
+        let keep_token = format!("token-{}", MAX_REGISTERED_SOURCES - 1);
+        let keep_only_token = format!("token-{}", MAX_REGISTERED_SOURCES - 2);
+        inner.seek_cache.insert(
+            String::from("token-0"),
+            SeekCacheState {
+                file: old_file.clone(),
+                cached_size: 16,
+                total_size: Some(100),
+            },
+        );
+        inner.seek_cache.insert(
+            String::from("token-1"),
+            SeekCacheState {
+                file: shared_file.clone(),
+                cached_size: 16,
+                total_size: Some(100),
+            },
+        );
+        inner.seek_cache.insert(
+            keep_token.clone(),
+            SeekCacheState {
+                file: shared_file.clone(),
+                cached_size: 16,
+                total_size: Some(100),
+            },
+        );
+        inner.seek_cache.insert(
+            keep_only_token.clone(),
+            SeekCacheState {
+                file: keep_file.clone(),
+                cached_size: 16,
+                total_size: Some(100),
+            },
+        );
+
+        evict_half_least_recently_used(&mut inner);
+
+        assert!(!inner.seek_cache.contains_key("token-0"));
+        assert!(!inner.seek_cache.contains_key("token-1"));
+        assert!(inner.seek_cache.contains_key(&keep_token));
+        assert!(inner.seek_cache.contains_key(&keep_only_token));
+        assert_eq!(inner.source_to_token.len(), MAX_REGISTERED_SOURCES / 2);
+        // 被淘汰 token 的缓存文件与 sidecar 一并删除
+        assert!(!old_file.exists());
+        assert!(!old_file.with_extension("total").exists());
+        // 仍被其它 token 引用的文件保留
+        assert!(shared_file.is_file());
+        assert!(shared_file.with_extension("total").is_file());
+        // 未淘汰 token 的文件保留
+        assert!(keep_file.is_file());
+        assert!(keep_file.with_extension("total").is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_missing_cache_file_does_not_write_from_stale_offset() {
+        use super::SeekCacheState;
+
+        let proxy = ensure_proxy();
+        let dir = unique_temp_path("missing");
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("seek-stale.bin");
+        let token = next_test_token(proxy);
+        let body = vec![b'R'; 1000];
+        let upstream_port = spawn_upstream(
+            format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mp4\r\nContent-Range: bytes 1000-1999/2000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            ),
+            body.clone(),
+        );
+        register_test_token(
+            &token,
+            format!("http://127.0.0.1:{upstream_port}/stale.m4s"),
+            SeekCacheState {
+                file: file.clone(),
+                cached_size: 1000,
+                total_size: Some(2000),
+            },
+        );
+
+        let raw = request_proxy(
+            proxy.port,
+            &format!("GET /stream/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=1000-\r\n\r\n"),
+        );
+        let (headers, response_body) = split_response(&raw);
+        assert!(
+            headers.starts_with("HTTP/1.1 206 Partial Content"),
+            "{headers}"
+        );
+        assert_eq!(response_body, body);
+        // 缓存文件已被清理且内存仍记着旧前缀：不能按旧 cached_size 在偏移 1000 凭空写入
+        assert!(!file.exists());
+        {
+            let guard = proxy.inner.lock().unwrap();
+            let state = guard.seek_cache.get(&token).unwrap();
+            assert_eq!(state.cached_size, 0);
+            assert_eq!(state.total_size, Some(2000));
+        }
+
+        remove_test_token(&token);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleared_cache_directory_is_rebuilt_and_written_through() {
+        use super::SeekCacheState;
+
+        let proxy = ensure_proxy();
+        let root = unique_temp_path("rebuild");
+        let file = root.join("audio").join("seek-rebuild.bin");
+        let body = vec![b'B'; 4096];
+        let upstream_port = spawn_upstream(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            ),
+            body.clone(),
+        );
+        let token = next_test_token(proxy);
+        register_test_token(
+            &token,
+            format!("http://127.0.0.1:{upstream_port}/rebuild.m4s"),
+            SeekCacheState {
+                file: file.clone(),
+                cached_size: 0,
+                total_size: None,
+            },
+        );
+
+        let raw = request_proxy(
+            proxy.port,
+            &format!("GET /stream/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-\r\n\r\n"),
+        );
+        let (headers, response_body) = split_response(&raw);
+        assert!(headers.starts_with("HTTP/1.1 200 OK"), "{headers}");
+        assert_eq!(response_body, body);
+        // 目录与缓存文件自动重建并写透
+        assert_eq!(std::fs::read(&file).unwrap(), body);
+        assert_eq!(
+            std::fs::read_to_string(file.with_extension("total")).unwrap(),
+            body.len().to_string()
+        );
+        {
+            let guard = proxy.inner.lock().unwrap();
+            let state = guard.seek_cache.get(&token).unwrap();
+            assert_eq!(state.cached_size, body.len() as u64);
+            assert_eq!(state.total_size, Some(body.len() as u64));
+        }
+
+        // 第二次请求命中刚写透的前缀，直接本地切片
+        let raw = request_proxy(
+            proxy.port,
+            &format!("GET /stream/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-\r\n\r\n"),
+        );
+        let (headers, response_body) = split_response(&raw);
+        assert!(
+            headers.starts_with("HTTP/1.1 206 Partial Content"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains(&format!("Content-Range: bytes 0-{}/{}", body.len() - 1, body.len())),
+            "{headers}"
+        );
+        assert_eq!(response_body, body);
+
+        remove_test_token(&token);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn write_through_disabled_when_upstream_range_does_not_match() {
+        use super::SeekCacheState;
+
+        let proxy = ensure_proxy();
+        let root = unique_temp_path("mismatch");
+        let _ = std::fs::create_dir_all(&root);
+
+        // 200 全量响应 + 非零 start：只透传不写缓存
+        let full_body = vec![b'C'; 1000];
+        let upstream_port = spawn_upstream(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                full_body.len()
+            ),
+            full_body.clone(),
+        );
+        let token = next_test_token(proxy);
+        let file = root.join("seek-full.bin");
+        register_test_token(
+            &token,
+            format!("http://127.0.0.1:{upstream_port}/full.m4s"),
+            SeekCacheState {
+                file: file.clone(),
+                cached_size: 0,
+                total_size: None,
+            },
+        );
+        let raw = request_proxy(
+            proxy.port,
+            &format!("GET /stream/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=500-\r\n\r\n"),
+        );
+        let (headers, response_body) = split_response(&raw);
+        assert!(headers.starts_with("HTTP/1.1 200 OK"), "{headers}");
+        assert_eq!(response_body, full_body);
+        assert!(!file.exists());
+        assert_eq!(
+            proxy.inner.lock().unwrap().seek_cache.get(&token).unwrap().cached_size,
+            0
+        );
+        remove_test_token(&token);
+
+        // 206 但 Content-Range 起始与请求 start 不一致：只透传不写缓存
+        let partial_body = vec![b'D'; 100];
+        let upstream_port = spawn_upstream(
+            format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mp4\r\nContent-Range: bytes 100-199/1000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                partial_body.len()
+            ),
+            partial_body.clone(),
+        );
+        let token = next_test_token(proxy);
+        let file = root.join("seek-partial.bin");
+        register_test_token(
+            &token,
+            format!("http://127.0.0.1:{upstream_port}/partial.m4s"),
+            SeekCacheState {
+                file: file.clone(),
+                cached_size: 0,
+                total_size: None,
+            },
+        );
+        let raw = request_proxy(
+            proxy.port,
+            &format!("GET /stream/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-\r\n\r\n"),
+        );
+        let (headers, response_body) = split_response(&raw);
+        assert!(
+            headers.starts_with("HTTP/1.1 206 Partial Content"),
+            "{headers}"
+        );
+        assert_eq!(response_body, partial_body);
+        assert!(!file.exists());
+        {
+            let guard = proxy.inner.lock().unwrap();
+            let state = guard.seek_cache.get(&token).unwrap();
+            assert_eq!(state.cached_size, 0);
+            assert_eq!(state.total_size, Some(1000));
+        }
+        remove_test_token(&token);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cached_slice_response_carries_real_total_length() {
+        use super::{SeekCacheState, PROXY};
+        use std::io::{Read, Write};
+
+        super::start(None).unwrap();
+        let proxy = PROXY.get().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "biu-audio-proxy-slice-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+
+        // 已知总长度：命中前缀的 Range 请求直接本地切片，Content-Range 带真实总长
+        let token = format!(
+            "slice-token-{}",
+            proxy
+                .counter
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let file = dir.join("seek-known.bin");
+        let cached: Vec<u8> = vec![b'X'; 1000];
+        std::fs::write(&file, &cached).unwrap();
+        {
+            let mut guard = proxy.inner.lock().unwrap();
+            guard
+                .token_to_source
+                .insert(token.clone(), String::from("http://127.0.0.1:9/never.m4s"));
+            guard.seek_cache.insert(
+                token.clone(),
+                SeekCacheState {
+                    file: file.clone(),
+                    cached_size: 1000,
+                    total_size: Some(5000),
+                },
+            );
+        }
+        let raw = request_proxy(
+            proxy.port,
+            &format!(
+                "GET /stream/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=200-\r\n\r\n"
+            ),
+        );
+        let (headers, body) = split_response(&raw);
+        assert!(
+            headers.starts_with("HTTP/1.1 206 Partial Content"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("Content-Range: bytes 200-999/5000"),
+            "{headers}"
+        );
+        assert!(headers.contains("Content-Length: 800"), "{headers}");
+        assert_eq!(body, vec![b'X'; 800]);
+
+        // 总长度未知（旧缓存没有 .total 记录）：先透传上游并记住总长度，再切本地切片
+        let upstream = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let upstream_port = upstream.local_addr().unwrap().port();
+        let upstream_body = vec![b'Y'; 1000];
+        let server_body = upstream_body.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = upstream.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).unwrap_or(0);
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                server_body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.write_all(&server_body);
+        });
+
+        let token2 = format!(
+            "slice-token-{}",
+            proxy
+                .counter
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let file2 = dir.join("seek-unknown.bin");
+        let cached2: Vec<u8> = vec![b'Z'; 1000];
+        std::fs::write(&file2, &cached2).unwrap();
+        {
+            let mut guard = proxy.inner.lock().unwrap();
+            guard.token_to_source.insert(
+                token2.clone(),
+                format!("http://127.0.0.1:{upstream_port}/fake.m4s"),
+            );
+            guard.seek_cache.insert(
+                token2.clone(),
+                SeekCacheState {
+                    file: file2.clone(),
+                    cached_size: 1000,
+                    total_size: None,
+                },
+            );
+        }
+        let raw = request_proxy(
+            proxy.port,
+            &format!("GET /stream/{token2} HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-\r\n\r\n"),
+        );
+        let (headers, body) = split_response(&raw);
+        assert!(headers.starts_with("HTTP/1.1 200 OK"), "{headers}");
+        assert_eq!(body, upstream_body);
+        server.join().unwrap();
+        assert_eq!(
+            proxy
+                .inner
+                .lock()
+                .unwrap()
+                .seek_cache
+                .get(&token2)
+                .unwrap()
+                .total_size,
+            Some(1000)
+        );
+        assert_eq!(
+            std::fs::read_to_string(file2.with_extension("total")).unwrap(),
+            "1000"
+        );
+
+        let raw = request_proxy(
+            proxy.port,
+            &format!("GET /stream/{token2} HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-\r\n\r\n"),
+        );
+        let (headers, body) = split_response(&raw);
+        assert!(
+            headers.starts_with("HTTP/1.1 206 Partial Content"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("Content-Range: bytes 0-999/1000"),
+            "{headers}"
+        );
+        assert_eq!(body, cached2);
+
+        {
+            let mut guard = proxy.inner.lock().unwrap();
+            for token in [&token, &token2] {
+                guard.token_to_source.remove(token);
+                guard.seek_cache.remove(token);
+                guard.last_used.remove(token);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

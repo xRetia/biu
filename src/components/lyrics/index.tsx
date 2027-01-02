@@ -35,7 +35,7 @@ import {
   parseLrcToLines,
   serializeLrcToText,
   setKugouKrcEnabled,
-  upgradeCachedLyricsToWords,
+  upgradeCachedLyricsToWordsWithStatus,
   wordUpgradeSourceKey,
 } from "./get-lyrics";
 import { isJapaneseLyrics } from "./kana";
@@ -329,12 +329,18 @@ const Lyrics = ({
       wordUpgradeRef.current.add(cacheKey);
       void (async () => {
         try {
-          const upgraded = await upgradeCachedLyricsToWords(lines, tLines, {
+          const outcome = await upgradeCachedLyricsToWordsWithStatus(lines, tLines, {
             artist: item.ownerName,
             duration: item.duration,
             title: item.pageTitle || item.title,
           });
           if (canceled) return;
+          // 超时/网络失败无法确认是否有逐字版本：不写 wordsChecked，下次加载继续重试
+          if (!outcome.result && !outcome.conclusive) {
+            wordUpgradeRef.current.delete(cacheKey);
+            return;
+          }
+          const upgraded = outcome.result;
           const { applied } = await saveWordUpgrade(
             cacheKey,
             cached,

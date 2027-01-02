@@ -448,6 +448,7 @@ pub fn clear(app: &AppHandle, items: &[String]) -> Result<StorageClearResult, St
             continue;
         }
         match id {
+            ITEM_AUDIO => crate::services::audio_proxy::invalidate_seek_cache(),
             ITEM_FURIGANA => {
                 // 词典文件在 Windows 上被已加载的分词器占用，先释放内存中的词典再删除文件。
                 crate::services::furigana::release();

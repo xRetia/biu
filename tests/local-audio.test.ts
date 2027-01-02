@@ -73,6 +73,16 @@ describe("resolveLocalLyrics", () => {
     expect(electronMock.readLocalLyric).not.toHaveBeenCalled();
   });
 
+  test("逐字升级网络失败时不写 wordsChecked，下次加载仍可重试", async () => {
+    electronMock.getLyricsCacheEntry.mockResolvedValue({ lyrics: LRC, tLyrics: "" });
+    electronMock.searchNeteaseSongs.mockRejectedValue(new Error("network down"));
+
+    const result = await resolveLocalLyrics(query);
+
+    expect(result?.lyrics.map(line => line.text)).toEqual(["第一行", "第二行"]);
+    expect(electronMock.setLyricsCacheEntry).not.toHaveBeenCalled();
+  });
+
   test("同目录 lrc 命中后回写缓存", async () => {
     electronMock.readLocalLyric.mockResolvedValue(LRC);
 

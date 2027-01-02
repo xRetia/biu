@@ -1146,6 +1146,14 @@ fn is_blocked_ip(ip: IpAddr) -> bool {
 
 /// 拒绝非 http(s) 与本地/内网地址，避免通用 http_request 被当作 SSRF 原语。
 fn validate_request_url(url: &str) -> Result<(), String> {
+    validate_request_url_with_proxy(url, crate::services::proxy::is_configured())
+}
+
+/// `use_proxy` 为 true 时跳过本地 DNS 解析：配置了代理后请求实际由代理侧解析目标域名，
+/// 本地 DNS 失败/被污染（如 raw.githubusercontent.com、cdn.jsdelivr.net）或解析到内网地址
+/// 并不能说明代理侧结果，继续用本地结果拒绝会误杀本可经代理成功的请求。
+/// scheme 校验与字面量 IP 的内网判定仍保留，避免直接指向本地/内网的地址。
+fn validate_request_url_with_proxy(url: &str, use_proxy: bool) -> Result<(), String> {
     let parsed = tauri::Url::parse(url).map_err(|_| String::from("无效的请求地址"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(String::from("只允许 http/https 请求"));
@@ -1162,6 +1170,9 @@ fn validate_request_url(url: &str) -> Result<(), String> {
         if is_blocked_ip(ip) {
             return Err(String::from("拒绝访问本地或内网地址"));
         }
+        return Ok(());
+    }
+    if use_proxy {
         return Ok(());
     }
     let port = parsed
@@ -1640,5 +1651,35 @@ mod tests {
         assert!(validate_request_url("ftp://example.com/").is_err());
         assert!(validate_request_url("http://100.64.0.1/").is_err());
         assert!(validate_request_url("http://8.8.8.8/").is_ok());
+    }
+
+    #[test]
+    fn request_url_skips_local_dns_when_proxy_is_configured() {
+        // 代理解析域名，本地解析失败或污染不应误杀。
+        assert!(validate_request_url_with_proxy(
+            "https://raw.githubusercontent.com/user/repo/main/file",
+            true
+        )
+        .is_ok());
+        assert!(validate_request_url_with_proxy("https://cdn.jsdelivr.net/npm/pkg", true).is_ok());
+        // scheme 与字面量内网 IP 的限制在代理场景仍生效。
+        assert!(validate_request_url_with_proxy("file:///C:/Windows/win.ini", true).is_err());
+        assert!(validate_request_url_with_proxy("ftp://example.com/", true).is_err());
+        assert!(validate_request_url_with_proxy("http://127.0.0.1:8799/health", true).is_err());
+        assert!(validate_request_url_with_proxy("http://10.0.0.1/", true).is_err());
+        assert!(validate_request_url_with_proxy("http://169.254.169.254/", true).is_err());
+        assert!(validate_request_url_with_proxy("http://[::1]/", true).is_err());
+        assert!(validate_request_url_with_proxy("http://100.64.0.1/", true).is_err());
+        assert!(validate_request_url_with_proxy(
+            "https://api.bilibili.com/x/web-interface/nav",
+            true
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn request_url_without_proxy_still_resolves_domains() {
+        assert!(validate_request_url_with_proxy("http://localhost:8080/", false).is_err());
+        assert!(validate_request_url_with_proxy("http://8.8.8.8/", false).is_ok());
     }
 }

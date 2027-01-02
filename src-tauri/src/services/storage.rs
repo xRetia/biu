@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
@@ -26,13 +27,13 @@ const ENCRYPTED_STORES: [&str; 5] = [
 ];
 
 static STORE_WRITE_LOCK: Mutex<()> = Mutex::new(());
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn write_lock() -> std::sync::MutexGuard<'static, ()> {
     STORE_WRITE_LOCK.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-/// 先写同目录临时文件再原子替换，避免崩溃/断电留下半截 JSON。
-pub(crate) fn write_atomic(file: &Path, data: &[u8]) -> Result<(), String> {
+fn tmp_file_for(file: &Path) -> Result<PathBuf, String> {
     let parent = file
         .parent()
         .ok_or_else(|| String::from("无效的存储路径"))?;
@@ -40,7 +41,13 @@ pub(crate) fn write_atomic(file: &Path, data: &[u8]) -> Result<(), String> {
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("store");
-    let tmp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    Ok(parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), seq)))
+}
+
+/// 先写同目录临时文件再原子替换，避免崩溃/断电留下半截 JSON。
+pub(crate) fn write_atomic(file: &Path, data: &[u8]) -> Result<(), String> {
+    let tmp = tmp_file_for(file)?;
     if let Err(error) = fs::write(&tmp, data) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("写入存储失败: {:?}", error));
@@ -633,6 +640,51 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "{\"a\":1}");
         write_atomic(&file, b"{\"a\":2}").unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "{\"a\":2}");
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_tmp_names_are_unique() {
+        let dir = std::env::temp_dir().join(format!("biu-store-tmp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("app-settings.json");
+        let first = tmp_file_for(&file).unwrap();
+        let second = tmp_file_for(&file).unwrap();
+        assert_ne!(first, second);
+        let pid = std::process::id().to_string();
+        assert!(first.file_name().unwrap().to_string_lossy().contains(&pid));
+        assert!(second.file_name().unwrap().to_string_lossy().contains(&pid));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_atomic_writes_keep_file_valid() {
+        let dir = std::env::temp_dir().join(format!("biu-store-concurrent-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("app-settings.json");
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let file = &file;
+                scope.spawn(move || {
+                    for round in 0..50 {
+                        let payload = format!("{{\"thread\":{thread},\"round\":{round}}}");
+                        write_atomic(file, payload.as_bytes()).unwrap();
+                    }
+                });
+            }
+        });
+        let data = fs::read(&file).unwrap();
+        let value: Value = serde_json::from_slice(&data).unwrap();
+        assert!(value.get("thread").is_some());
+        assert!(value.get("round").is_some());
         let leftovers: Vec<_> = fs::read_dir(&dir)
             .unwrap()
             .filter_map(|entry| entry.ok())

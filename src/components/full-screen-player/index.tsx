@@ -284,7 +284,6 @@ const FullScreenPlayer = () => {
             <Empty />
           ) : (
             <DrawerBody
-              inert={!isUiVisible || undefined}
               className="group/player relative flex flex-row gap-0 overflow-hidden bg-transparent p-0"
               onMouseEnter={handleMouseEnter}
               onMouseLeave={handleMouseLeave}
@@ -296,6 +295,8 @@ const FullScreenPlayer = () => {
                 scheduleHideUi(3000);
               }}
             >
+              {/* 不要给 DrawerBody 加 inert：inert 节点不参与鼠标命中检测，
+                  隐藏后 onMouseMove/onMouseEnter 收不到，isUiVisible 永远回不到 true */}
               {!showBlurredBackground && (
                 <div aria-hidden className="absolute inset-0 -z-10" style={{ backgroundColor: backgroundColor }} />
               )}

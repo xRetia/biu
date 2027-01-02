@@ -10,7 +10,7 @@ import {
   hasWordTiming,
   parseLrcToLines,
   serializeLrcToText,
-  upgradeCachedLyricsToWords,
+  upgradeCachedLyricsToWordsWithStatus,
   wordUpgradeSourceKey,
 } from "./get-lyrics";
 
@@ -99,11 +99,16 @@ export async function resolveLocalLyrics(
         !(cached.wordsChecked && cached.wordsCheckedWith === wordUpgradeSourceKey())
       ) {
         try {
-          const upgraded = await upgradeCachedLyricsToWords(lyrics, tLyrics, {
+          const outcome = await upgradeCachedLyricsToWordsWithStatus(lyrics, tLyrics, {
             artist: query.artist,
             duration: query.duration,
             title: query.title,
           });
+          // 超时/网络失败无法确认是否有逐字版本：不写 wordsChecked，下次加载继续重试
+          if (!outcome.result && !outcome.conclusive) {
+            return { lyrics, tLyrics };
+          }
+          const upgraded = outcome.result;
           const { entry, applied } = await saveWordUpgrade(
             key,
             cached,
