@@ -609,7 +609,14 @@ fn parse_ffmpeg_time(text: &str) -> Option<f64> {
 /// 当前平台对应的精简版 ffmpeg，编译时嵌入可执行文件，转换时临时释放，用完立即删除。
 #[allow(unreachable_code)]
 fn embedded_ffmpeg_bytes() -> Option<&'static [u8]> {
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        return Some(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/resources/ffmpeg/ffmpeg-win-arm64.exe"
+        )));
+    }
+    #[cfg(all(target_os = "windows", not(target_arch = "aarch64")))]
     {
         return Some(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
