@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 
 import { Image as HeroImage, type ImageProps } from "@heroui/react";
 import { RiFileImageLine } from "@remixicon/react";
@@ -13,9 +13,18 @@ interface Props extends ImageProps {
   emptyPlaceholder?: React.ReactNode;
 }
 
-const Image = ({ params, width, height, src, fallbackSrc, className, emptyPlaceholder, ...rest }: Props) => {
+const Image = ({ params, width, height, src, fallbackSrc, className, emptyPlaceholder, style, ...rest }: Props) => {
   const [failedCount, setFailedCount] = useState(0);
   const formatSrc = formatUrlProtocol(src);
+
+  // HeroUI Image 只把 height 写进 img 的行内样式，width 仅作为 width 属性下发（<img width="100%"> 是非法值会被浏览器忽略），
+  // 不转样式的话百分比宽度会退化成自然宽度——封面比容器窄时（如方形封面放进固定 140px 高的卡片）就贴在左上角。
+  const mergedStyle = useMemo(() => {
+    const percentStyle: CSSProperties = {};
+    if (typeof width === "string" && width.includes("%")) percentStyle.width = width;
+    if (typeof height === "string" && height.includes("%")) percentStyle.height = height;
+    return { ...percentStyle, ...style };
+  }, [width, height, style]);
 
   // HeroUI useImage 的 effect 依赖含 onError，内联箭头函数会让每次父组件重渲染
   // 都重新 new Image() 请求同一个地址；对 404 封面就是高频重试循环
@@ -44,7 +53,7 @@ const Image = ({ params, width, height, src, fallbackSrc, className, emptyPlaceh
     return (
       <div
         className={twMerge("border-content2 flex h-full items-center justify-center rounded-md border", className)}
-        style={{ width, height }}
+        style={{ width, height, ...style }}
       >
         {emptyPlaceholder || <RiFileImageLine size="40%" className="text-default-500" />}
       </div>
@@ -58,6 +67,7 @@ const Image = ({ params, width, height, src, fallbackSrc, className, emptyPlaceh
       src={currentSrc}
       onError={handleError}
       className={twMerge("object-cover", className)}
+      style={mergedStyle}
       {...rest}
     />
   );
