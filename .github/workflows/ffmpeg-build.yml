@@ -69,7 +69,7 @@ jobs:
             --enable-demuxer=mov,matroska,flac,mp3,aac,mpegts
             --enable-muxer=mp4,ipod,matroska,flac,mp3
             --enable-parser=aac,h264,hevc,mp3,flac,vorbis,opus
-            --enable-bsf=aac_adtstoasc,h264_metadata,hevc_metadata
+            --enable-bsf=aac_adtstoasc
             --enable-small --disable-shared --enable-static
           )
           EXTRA=()
@@ -79,7 +79,8 @@ jobs:
           if [ "$TARGET" = "macos-arm64" ]; then
             EXTRA=(--enable-cross-compile --target-os=darwin --arch=arm64 --cc="clang -arch arm64" --cxx="clang++ -arch arm64" --extra-cflags="-arch arm64" --extra-ldflags="-arch arm64")
           fi
-          ./configure "${EXTRA[@]}" "${COMMON[@]}"
+          # bash 3.2（macOS 自带）在 set -u 下展开空数组会报 unbound variable，用 ${EXTRA[@]+...} 兼容
+          ./configure ${EXTRA[@]+"${EXTRA[@]}"} "${COMMON[@]}"
           NPROC=$(sysctl -n hw.ncpu 2>/dev/null || nproc)
           make -j"$NPROC" ffmpeg
           mkdir -p "$GITHUB_WORKSPACE/out"
@@ -87,9 +88,11 @@ jobs:
           chmod +x "$GITHUB_WORKSPACE/out/$ARTIFACT"
           ls -la "$GITHUB_WORKSPACE/out/$ARTIFACT"
           sha256sum "$GITHUB_WORKSPACE/out/$ARTIFACT" 2>/dev/null || shasum -a 256 "$GITHUB_WORKSPACE/out/$ARTIFACT"
-          # 同架构构建可直接跑版本校验；linux-arm64 交叉产物只做 ELF 头校验
+          # 交叉产物不能在本机执行：linux-arm64 看 ELF 头，macos-arm64 看 Mach-O 架构
           if [ "$TARGET" = "linux-arm64" ]; then
             od -A d -t x1 -N 20 "$GITHUB_WORKSPACE/out/$ARTIFACT"
+          elif [ "$TARGET" = "macos-arm64" ]; then
+            file "$GITHUB_WORKSPACE/out/$ARTIFACT"
           else
             "$GITHUB_WORKSPACE/out/$ARTIFACT" -version | head -3
           fi
@@ -111,7 +114,7 @@ jobs:
           set "PATH=C:\msys64\usr\bin;C:\Program Files\Git\bin;%PATH%"
           git clone --depth 1 --branch %FFMPEG_REF% https://github.com/FFmpeg/FFmpeg.git "%RUNNER_TEMP%\FFmpeg"
           cd /d "%RUNNER_TEMP%\FFmpeg"
-          bash -c "./configure --toolchain=msvc --disable-x86asm --disable-debug --disable-doc --disable-ffplay --disable-ffprobe --disable-avdevice --disable-swscale --disable-network --disable-everything --enable-protocol=file --enable-demuxer=mov,matroska,flac,mp3,aac,mpegts --enable-muxer=mp4,ipod,matroska,flac,mp3 --enable-parser=aac,h264,hevc,mp3,flac,vorbis,opus --enable-bsf=aac_adtstoasc,h264_metadata,hevc_metadata --enable-small --disable-shared --enable-static && make -j8 ffmpeg.exe"
+          bash -c "./configure --toolchain=msvc --disable-x86asm --disable-debug --disable-doc --disable-ffplay --disable-ffprobe --disable-avdevice --disable-swscale --disable-network --disable-everything --enable-protocol=file --enable-demuxer=mov,matroska,flac,mp3,aac,mpegts --enable-muxer=mp4,ipod,matroska,flac,mp3 --enable-parser=aac,h264,hevc,mp3,flac,vorbis,opus --enable-bsf=aac_adtstoasc --enable-small --disable-shared --enable-static && make -j8 ffmpeg.exe"
           mkdir "%GITHUB_WORKSPACE%\out"
           copy /Y ffmpeg.exe "%GITHUB_WORKSPACE%\out\%ARTIFACT%"
           dir "%GITHUB_WORKSPACE%\out\%ARTIFACT%"
