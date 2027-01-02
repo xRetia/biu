@@ -749,3 +749,68 @@ pub fn base64_encode(input: &[u8]) -> String {
     }
     output
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{base64_encode, format_authority, is_loopback_host, parse_authority, RequestHead};
+
+    #[test]
+    fn request_head_parses_request_line_and_headers() {
+        let head = "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Connection: Keep-Alive\r\n\r\n";
+        let parsed = RequestHead::parse(head).unwrap();
+        assert_eq!(parsed.method, "CONNECT");
+        assert_eq!(parsed.target, "example.com:443");
+        assert_eq!(parsed.version, "HTTP/1.1");
+        // 请求头按大小写不敏感匹配
+        assert_eq!(parsed.header("host"), Some("example.com:443"));
+        assert_eq!(parsed.header("PROXY-CONNECTION"), Some("Keep-Alive"));
+        assert_eq!(parsed.header("missing"), None);
+        // 缺少请求行或请求目标时拒绝
+        assert!(RequestHead::parse("").is_err());
+        assert!(RequestHead::parse("GET").is_err());
+    }
+
+    #[test]
+    fn authority_parsing_handles_ipv6_and_rejects_bad_input() {
+        assert_eq!(
+            parse_authority("example.com:443").unwrap(),
+            (String::from("example.com"), 443)
+        );
+        assert_eq!(parse_authority("[::1]:8080").unwrap(), (String::from("::1"), 8080));
+        assert_eq!(parse_authority("[::1]").unwrap(), (String::from("::1"), 443));
+        // 缺少端口 / 缺少主机 / 端口非法 / 括号不闭合
+        assert!(parse_authority("example.com").is_err());
+        assert!(parse_authority(":443").is_err());
+        assert!(parse_authority("host:notaport").is_err());
+        assert!(parse_authority("[::1").is_err());
+    }
+
+    #[test]
+    fn format_authority_brackets_ipv6_hosts() {
+        assert_eq!(format_authority("example.com", 443), "example.com:443");
+        assert_eq!(format_authority("::1", 8080), "[::1]:8080");
+        assert_eq!(format_authority("[::1]", 8080), "[::1]:8080");
+    }
+
+    #[test]
+    fn loopback_detection_covers_hostnames_and_addresses() {
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("LOCALHOST"));
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("127.1.2.3"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(is_loopback_host("::1"));
+        assert!(!is_loopback_host("example.com"));
+        assert!(!is_loopback_host("10.0.0.1"));
+        assert!(!is_loopback_host("::2"));
+    }
+
+    #[test]
+    fn base64_encodes_proxy_credentials_with_padding() {
+        assert_eq!(base64_encode(b"user:pass"), "dXNlcjpwYXNz");
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"a"), "YQ==");
+        assert_eq!(base64_encode(b"ab"), "YWI=");
+        assert_eq!(base64_encode(b"abc"), "YWJj");
+    }
+}

@@ -31,6 +31,15 @@ mingw32-make -j
 ## Linux / macOS
 
 配置项与 Windows 相同，去掉 `--toolchain=msvc --disable-x86asm`，用系统 `make -j`。
+
+## Linux arm64 嵌入二进制（resources/ffmpeg/ffmpeg-linux-arm64）
+
+在 Windows 上用 zig（0.17.1）+ FFmpeg n8.1 交叉编译，配置项与上面一致，另加 `--enable-cross-compile --target-os=linux --arch=aarch64`：
+
+- 用 `zig cc -target aarch64-linux-gnu` 的包装脚本作为 `--cc/--cxx`，`zig ar/ranlib` 作 `--ar/--ranlib`，`zig cc`（原生目标）作 `--host-cc`；`--nm` 可用 w64devkit 的 `nm.exe`（zig 0.17 已移除 nm/strip 子命令）
+- **不要加 `--disable-asm`**：FFmpeg configure 在禁用汇编时会把 `ARCH` 重置为通用 `c` 并关掉全部架构标志（产物变成非 aarch64 通用构建）
+- zig 自带 glibc 头缺少 `sys/sysctl.h`，而 `check_func sysctl` 只试符号会误判为有；configure 成功后把 `config.h` 的 `HAVE_SYSCTL` 改为 0 再 `make -j ffmpeg`
+- 产物可用性与校验：ELF aarch64（e_machine=0xb7），config 内嵌串含 `--arch=aarch64`、无 `--enable-gpl`（LGPL 2.1+）；SHA-256 `cbc7962d92e7ac4dd32b47309479cc319def87af723e9d3b070bf6e0afac66da`（未 strip，3.3MB）
 产物为 `lib/*.lib`（macOS）或 `lib/*.a`（Linux），头文件同上，按对应 `TARGET`（如
 `x86_64-unknown-linux-gnu`、`aarch64-apple-darwin`）放入对应目录。
 
