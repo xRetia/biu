@@ -132,6 +132,10 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .browser_accelerator_keys(false)
         .zoom_hotkeys_enabled(false)
         .additional_browser_args(&args);
+    // macOS：decorations(false) 不提供 Closable，叠加前端在 mac 上隐藏自绘窗口按钮，
+    // 用户将没有关闭/最小化主窗口的途径；Overlay 保留系统红绿灯并让内容延伸到标题栏区域。
+    #[cfg(target_os = "macos")]
+    let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay);
     let window = with_webview_proxy(builder).build()?;
     if use_dwm_chrome {
         #[cfg(target_os = "windows")]

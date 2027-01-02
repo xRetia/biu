@@ -1,9 +1,10 @@
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use fontdb::{Database, Style};
 use serde::Serialize;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FontInfo {
     name: String,
@@ -35,7 +36,14 @@ fn style_label(code: u8) -> &'static str {
     }
 }
 
+/// 系统字体在应用运行期间极少变化，进程内缓存一次全量扫描结果（数百毫秒~秒级）。
+static FONT_LIST_CACHE: OnceLock<Vec<FontInfo>> = OnceLock::new();
+
 pub fn get_fonts() -> Vec<FontInfo> {
+    FONT_LIST_CACHE.get_or_init(build_font_list).clone()
+}
+
+fn build_font_list() -> Vec<FontInfo> {
     let mut database = Database::new();
     database.load_system_fonts();
 

@@ -146,7 +146,7 @@
         <ul>
           <li><strong>应用设置</strong>：主题、播放偏好、快捷键、桌面歌词、下载目录等配置。</li>
           <li><strong>播放与搜索记录</strong>：播放历史、播放进度、搜索历史与歌词缓存。</li>
-          <li><strong>登录凭证与 Cookie</strong>：登录 B 站后保存的 <code>SESSDATA</code>、<code>bili_jct</code>、<code>DedeUserID</code> 等 Cookie，以及 <code>buvid</code> 等匿名设备 Cookie，用于维持登录状态和请求接口。Cookie 以明文 JSON 保存在本机应用数据目录。</li>
+          <li><strong>登录凭证与 Cookie</strong>：登录 B 站后保存的 <code>SESSDATA</code>、<code>bili_jct</code>、<code>DedeUserID</code> 等 Cookie，以及 <code>buvid</code> 等匿名设备 Cookie，用于维持登录状态和请求接口。Cookie 加密后保存在本机应用数据目录（Windows 经系统 DPAPI 保护，其他平台为应用内置加密）。</li>
           <li><strong>外部歌单导入任务</strong>：导入的外部歌单信息（歌单名称、曲目、来源平台与歌曲标识）、匹配结果与歌词绑定。</li>
           <li><strong>酷狗登录凭证</strong>：如果你选择登录酷狗以导入完整歌单，PlaylistOut 返回的 token 与 userid 会加密保存在本机应用数据目录；可在外部歌单导入弹窗中退出登录清除。</li>
           <li><strong>运行日志</strong>：<code>biu.log</code> 记录运行状态与接口错误，保存在本机应用日志目录，便于排查问题；日志为明文。</li>
@@ -162,8 +162,11 @@
           <li><strong>哔哩哔哩</strong>：登录、搜索、播放地址、字幕、收藏、评论、历史记录等接口，请求会携带本机保存的登录 Cookie 与匿名设备标识。开启「上报播放历史」（默认开启，可在设置中关闭）时，会向 B 站上报播放的视频与进度，用于同步 B 站观看记录。</li>
           <li><strong>网易云音乐、QQ 音乐、酷狗音乐</strong>：搜索与获取歌词时，会发送歌曲标识、歌名 / 歌手等搜索关键词。</li>
           <li><strong>PlaylistOut（<code>playlistout-api.lengxiqwq.com</code>）</strong>：导入外部歌单（网易云、QQ 音乐、酷狗、酷我、汽水、咪咕、Spotify、Apple Music、YouTube Music）时，会将歌单链接、分享短链或分享文本发送至 PlaylistOut Public API 解析歌单曲目信息；请求附带匿名的客户端类型、版本与平台标识，不包含账号凭据。登录酷狗时会将 token 与 userid 仅作为请求头发送给 PlaylistOut，用于解析完整酷狗歌单。</li>
+          <li><strong>BBPlayer 共享歌单（<code>be.bbplayer.roitium.com</code>）</strong>：使用 BBPlayer 共享歌单功能时，会将共享歌单的标题与曲目列表同步至该服务，并附带登录 BBPlayer 获得的令牌用于账号识别。</li>
+          <li><strong>AMLL 歌词数据库</strong>：匹配逐字歌词时，会向公共 TTML 歌词数据库（<code>amll-ttml-db.stevexmh.net</code> 等镜像）请求歌曲标识对应的歌词文件。</li>
+          <li><strong>极验（<code>static.geetest.com</code>）</strong>：触发 B 站风控验证时，会加载极验官方提供的 JS 完成验证码流程。</li>
           <li><strong>微软 Bing 翻译</strong>：开启歌词翻译且歌词没有自带译文时，会将歌词文本发送至 <code>cn.bing.com</code>（必要时为 <code>www.bing.com</code>）进行机器翻译。</li>
-          <li><strong>一起听（BiuRoom）</strong>：连接你选择的房间服务器（默认为 <code>wss://biumusic.xyz</code>，也可自建）后，房间内的昵称、聊天消息、播放队列与播放状态会在房间成员之间同步。</li>
+          <li><strong>一起听（BiuRoom）</strong>：连接你选择的房间服务器（默认为 <code>wss://biumusic.xyz</code>，备用 <code>wss://frp.biumusic.xyz</code>，也可自建）后，房间内的昵称、聊天消息、播放队列与播放状态会在房间成员之间同步。</li>
           <li><strong>GitHub</strong>：检查应用更新时，会请求 <code>api.github.com</code> 上的 Releases 列表。</li>
           <li><strong>图片与媒体 CDN</strong>：加载封面、头像与音频流时，会访问对应平台的 CDN。</li>
         </ul>
@@ -213,7 +216,7 @@
         <h2>8. 联系方式</h2>
         <p>
           如对本政策或数据处理有疑问，请通过
-          <a href="https://github.com/biumuisc/biumusic/issues" target="_blank" rel="noreferrer">项目 Issues</a>
+          <a href="https://github.com/biumusic/biumusic/issues" target="_blank" rel="noreferrer">项目 Issues</a>
           反馈。
         </p>
       </section>

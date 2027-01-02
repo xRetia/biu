@@ -244,7 +244,7 @@ const FullScreenPlayer = () => {
     const vars: React.CSSProperties = {
       ...cssVars,
       ["--heroui-primary" as any]: hexToHsl(primaryColor),
-      ["--heroui-primary-foreground" as any]: hexToHsl("#ffffff"),
+      ["--heroui-primary-foreground" as any]: hexToHsl(readableColor(primaryColor)),
     };
     if (computedForegroundHex) {
       vars["--heroui-foreground" as any] = hexToHsl(computedForegroundHex);

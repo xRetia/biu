@@ -368,7 +368,18 @@ fn register_linux_protocol() {
     use std::path::PathBuf;
     use std::process::Command;
 
-    let Ok(exe) = std::env::current_exe() else {
+    // AppImage 运行时 current_exe() 指向 /tmp/.mount_* 的临时挂载点，重启后失效；
+    // 优先用 AppImage 注入的环境变量定位真实入口，再回退 current_exe()。
+    let exe_path = std::env::var_os("APPIMAGE")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("APPDIR")
+                .filter(|value| !value.is_empty())
+                .map(|dir| PathBuf::from(&dir).join("AppRun"))
+        })
+        .or_else(|| std::env::current_exe().ok());
+    let Some(exe_path) = exe_path else {
         return;
     };
     let Some(home) = std::env::var_os("HOME") else {
@@ -380,7 +391,7 @@ fn register_linux_protocol() {
         return;
     }
 
-    let exe = exe.to_string_lossy();
+    let exe = exe_path.to_string_lossy();
     let exec_path = if exe.contains(' ') {
         format!("\"{exe}\"")
     } else {

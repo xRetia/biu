@@ -24,23 +24,42 @@ function keysFromUrls(img_url?: string, sub_url?: string) {
   };
 }
 
-let wbiKeysPromise: Promise<{ img_key: string; sub_key: string }> | null = null;
+interface WbiKeys {
+  img_key: string;
+  sub_key: string;
+}
+
+/** wbi 键每日轮换，进程内缓存 12 小时覆盖一个轮换周期，避免每个签名请求都重打 nav。 */
+const WBI_KEYS_TTL_MS = 12 * 60 * 60 * 1000;
+
+let wbiKeysCache: { keys: WbiKeys; fetchedAt: number } | null = null;
+let wbiKeysPromise: Promise<WbiKeys> | null = null;
+
+function isWbiKeysCacheFresh(): boolean {
+  return wbiKeysCache !== null && Date.now() - wbiKeysCache.fetchedAt < WBI_KEYS_TTL_MS;
+}
 
 // 获取最新的 img_key 和 sub_key。登录态直接用用户信息里的 wbi_img；
-// 未登录时导航接口返回的签名键在进程内只取一次，避免每个签名请求都重打 nav。
-async function getWbiKeys() {
+// 未登录时导航接口返回的签名键持久缓存一个轮换周期（并发请求共享进行中的那次拉取）。
+async function getWbiKeys(): Promise<WbiKeys> {
   const user = useUser.getState().user;
   const userKeys =
     user?.wbi_img?.img_url && user?.wbi_img?.sub_url ? keysFromUrls(user.wbi_img.img_url, user.wbi_img.sub_url) : null;
   if (userKeys) return userKeys;
   // 登录态但没有 wbi_img：不用未登录时缓存的匿名键
-  if (user) wbiKeysPromise = null;
+  if (user) wbiKeysCache = null;
+  if (isWbiKeysCacheFresh()) return wbiKeysCache!.keys;
   if (wbiKeysPromise) return wbiKeysPromise;
 
   wbiKeysPromise = getUserInfo()
-    .then(getUserSignRes =>
-      keysFromUrls(getUserSignRes?.data?.wbi_img?.img_url, getUserSignRes?.data?.wbi_img?.sub_url),
-    )
+    .then(getUserSignRes => {
+      const keys = keysFromUrls(getUserSignRes?.data?.wbi_img?.img_url, getUserSignRes?.data?.wbi_img?.sub_url);
+      // 拉取失败回退的空键不进缓存，保证下一次请求仍会重试
+      if (keys.img_key && keys.sub_key) {
+        wbiKeysCache = { keys, fetchedAt: Date.now() };
+      }
+      return keys;
+    })
     .catch(() => ({ img_key: "", sub_key: "" }))
     .finally(() => {
       wbiKeysPromise = null;

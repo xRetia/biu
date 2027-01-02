@@ -6,7 +6,7 @@ Biu 音乐播放器 — AI Agent 工作指南
 
 Biu 是基于哔哩哔哩（B 站）公开接口的跨平台桌面音乐播放器，使用 Tauri 2 + Rust + React + TypeScript 构建。
 
-- **仓库**: `https://github.com/biumuisc/biumusic`
+- **仓库**: `https://github.com/biumusic/biumusic`
 - **当前版本**: `v4.0.0`
 - **许可**: PolyForm Noncommercial 1.0.0
 - **包管理器**: pnpm 10.24.0
@@ -65,11 +65,12 @@ biu/
 ├── docs/                  # 静态页面（GitHub Pages）
 │   ├── index.html         # 官网首页（与 master 发布目录保持一致）
 │   ├── screenshots/       # 官网首页与分享页引用的截图/图标
+│   ├── privacy.html       # 隐私政策
 │   └── share.html         # 收藏夹/歌单/房间分享页
 ├── shared/                # 前后端共享
 │   ├── types/             # 全局类型声明（.d.ts）
 │   ├── settings/          # 默认设置
-│   └── store.ts           # Store 名称映射
+│   └── store/index.ts     # Store 名称映射（StoreNameMap）
 └── tests/                 # 测试文件
 ```
 
@@ -115,6 +116,8 @@ pnpm knip             # 检查未使用的代码
 | `usePlayProgress` | `src/store/play-progress.ts` | 播放进度（currentTime） |
 | `useSettings` | `src/store/settings.ts` | 应用设置（持久化到 Tauri 后端 store） |
 | `useFullScreenPlayerSettings` | `src/store/full-screen-player-settings.ts` | 全屏播放器显示设置 |
+
+完整 store 清单以 `src/store/` 目录为准：另有 `syncplay`、`token`/`user`、`favorite`、`music-fav`、`bbp-playlist`/`bbp-token`、`kugou-auth`、`external-playlist-import`、`deep-link`、`shortcuts`、`search-history`、`modal/*` 等按域拆分的 store。
 
 ### IPC 通信
 
@@ -183,11 +186,11 @@ pnpm knip             # 检查未使用的代码
 
 ## 版本发布铁律
 
-- Tauri 版（`tauri` 分支）对外版本号使用 `vX.Y.Z`（正式发布）或 `vX.Y.Z-beta.N`（预发布）形式（当前 `v4.0.0`）。
+- Tauri 版对外版本号使用 `vX.Y.Z`（正式发布）或 `vX.Y.Z-beta.N`（预发布）形式（当前 `v4.0.0`）。
 - `package.json` 的 `version` 写合法 semver（当前 `4.0.0`，不带 `v`）；对外显示、README、CHANGELOG 标题与 git tag 使用带 `v` 的 `v4.0.0`。
-- Cargo 只接受合法 semver：`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 写 `4.0.0`，`src-tauri/tauri.conf.json` 写 `4.0.0`（预发布标识保持纯数字，兼容 MSI 打包）；`src-tauri/src/commands/system.rs` 的 `app_version` 在 Cargo 版本前加 `v` 返回给前端展示（`v4.0.0`）。
+- Cargo 只接受合法 semver：`src-tauri/Cargo.toml` 与 `src-tauri/Cargo.lock` 写 `4.0.0`，`src-tauri/tauri.conf.json` 写 `4.0.0`（预发布标识保持纯数字）；`src-tauri/src/commands/system.rs` 的 `app_version` 在 Cargo 版本前加 `v` 返回给前端展示（`v4.0.0`）。
 - 发版必须同步 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json` 与 `CHANGELOG.md` 标题。tag 名与 CHANGELOG 的 `##` 标题逐字符一致。
-- 发布流程：版本变更提交到 `tauri` 并推送，再推送 `vX.Y.Z` tag；由 Tauri Build workflow（推送 `tauri` 自动触发或手动触发）或本地 `pnpm build` 构建并上传全平台产物。
+- 发布流程：版本变更提交并推送，再推送 `vX.Y.Z` tag；由 Tauri Build workflow（推送 `master` 自动触发或手动触发）或本地 `pnpm build` 构建并上传全平台产物。
 
 ## 修改记录
 

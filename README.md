@@ -9,8 +9,8 @@
   非官方项目，与哔哩哔哩无任何官方关联或背书
 </p>
 <p align="center">
-  <a href="https://github.com/biumuisc/biumusic/releases">
-    <img src="https://badgen.net/github/tag/biumuisc/biumusic?label=最新版本&color=blueviolet" alt="Latest Version" />
+  <a href="https://github.com/biumusic/biumusic/releases">
+    <img src="https://badgen.net/github/tag/biumusic/biumusic?label=最新版本&color=blueviolet" alt="Latest Version" />
   </a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-orange.svg" alt="License" /></a>
 </p>
@@ -143,7 +143,6 @@
 - ⬆️ 返回顶部按钮：毛玻璃 + 出场动画，全局可用
 - 🪧 播放列表：主界面与全屏播放器均采用毛玻璃背景 + 正在播放绿色强调色
 - 📐 avatar 尺寸自适应
-- 🎚️ 「动画帧率上限」设置（30/60/90/120/144）：频谱、背景虚化与边缘灯带统一按它限帧，低配显卡明显省力
 - 🖼️ 全屏播放器背景虚化改用封面图一次性预糊好的小图，不再每帧跑高斯模糊
 - 🌈 边缘灯带由一块 canvas 绘制（预糊贴图 + 相加混合），暂停、隐藏窗口或系统「减少动态效果」时自动停帧
 
@@ -163,7 +162,7 @@
 ### 系统集成
 - ⌨️ 系统全局快捷键功能，支持快捷键控制播放
 - 🔔 系统托盘与最小化隐藏，便捷控制播放
-- 🍎 macOS Dock 右键菜单支持
+- 🍎 macOS 保留系统红绿灯窗口控制（关闭/最小化/最大化）
 - 🌐 代理设置功能
 - ♻️ 安装包支持自动检测更新，可手动检查更新
 - 🛡️ 错误边界与反馈机制
@@ -171,13 +170,13 @@
 
 ## 下载和使用
 
-- 下载页面：[GitHub Releases](https://github.com/biumuisc/biumusic/releases/latest)
+- 下载页面：[GitHub Releases](https://github.com/biumusic/biumusic/releases/latest)
 - 当前版本：`v4.0.0`
-- 当前 `tauri` 分支为 Biu 的 Tauri 2 版本，由 Tauri Build workflow 构建各平台产物：
+- Biu 的 Tauri 2 版本由 Tauri Build workflow 构建各平台产物（推送 `master` 自动触发）：
 
 | 平台 | 产物 |
 |------|------|
-| Windows | NSIS 安装包（`*.exe`）、MSI 安装包（`*.msi`） |
+| Windows | NSIS 安装包（`*.exe`） |
 | macOS | DMG / `.app` |
 | Linux | DEB / RPM / AppImage |
 
@@ -189,7 +188,7 @@
 本项目以 PolyForm Noncommercial License 1.0.0（非商业许可）发布，禁止任何商业用途。详情参见 [`LICENSE`](LICENSE)（SPDX：`PolyForm-Noncommercial-1.0.0`）。
 
 ## 🔐 隐私政策
-本软件不主动上传你的设置、播放记录与登录凭证，相关数据仅保存在本机；登录、歌词搜索、机器翻译、一起听等在线功能会向对应第三方平台发送实现功能所必需的请求。完整说明见 [隐私政策](https://biumuisc.github.io/biumusic/privacy.html)。
+本软件不主动上传你的设置、播放记录与登录凭证，相关数据仅保存在本机；登录、歌词搜索、机器翻译、一起听等在线功能会向对应第三方平台发送实现功能所必需的请求。完整说明见 [隐私政策](https://www.biumusic.xyz/privacy.html)。
 
 ---
 
@@ -213,12 +212,12 @@
 - 本项目与 Bilibili 无任何官方关联或背书，不使用其商标与标识；涉及的名称与商标归其权利人所有。
 - 数据来源于用户调用的公开接口与个人账户授权；使用时需遵守 Bilibili 的《用户协议》《社区规则》及相关法律法规。
 - 禁止绕过登录/会员权限、DRM/加密措施，或进行批量爬取、恶意抓取等违反平台规则的行为。
-- 本地数据与第三方请求的处理方式详见 [隐私政策](https://biumuisc.github.io/biumusic/privacy.html)。
+- 本地数据与第三方请求的处理方式详见 [隐私政策](https://www.biumusic.xyz/privacy.html)。
 - 如需商业授权或调整许可，请联系作者；如涉及权利或合规问题，请通过 Issues 反馈以便及时处理。
 ---
 
 ## 🐛 提交 Bug 与需求
-欢迎通过 [GitHub Issues](https://github.com/biumuisc/biumusic/issues) 反馈问题或提出建议。**AI 会自动接单处理提交的问题，如有修复内容，将在每周的大版本中发布。** 为帮助 AI 快速定位与解决，请按以下方式正确提交：
+欢迎通过 [GitHub Issues](https://github.com/biumusic/biumusic/issues) 反馈问题或提出建议。**AI 会自动接单处理提交的问题，如有修复内容，将在每周的大版本中发布。** 为帮助 AI 快速定位与解决，请按以下方式正确提交：
 
 ### 提交 Bug
 使用「🐛 Bug 反馈」模板，并按要求填写：
@@ -278,12 +277,12 @@ node scripts/check-prod-deps.mjs
 
 ## ♥️ Contributors
 
-<a href="https://github.com/biumuisc/biumusic/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=biumuisc/biumusic" />
+<a href="https://github.com/biumusic/biumusic/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=biumusic/biumusic" />
 </a>
 
 ## 🌟 Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=biumuisc/biumusic&type=date&legend=top-left)](https://www.star-history.com/#biumuisc/biumusic&type=date&legend=top-left)
+[![Star History Chart](https://api.star-history.com/svg?repos=biumusic/biumusic&type=date&legend=top-left)](https://www.star-history.com/#biumusic/biumusic&type=date&legend=top-left)
 
 > AI生成

@@ -630,7 +630,9 @@ fn embedded_ffmpeg_bytes() -> Option<&'static [u8]> {
             "/resources/ffmpeg/ffmpeg-mac-x64"
         )));
     }
-    #[cfg(target_os = "linux")]
+    // linux 仅内置 x86_64 版本；aarch64 返回 None 走 find_ffmpeg 的 PATH/用户配置回退，
+    // 待补入 resources/ffmpeg/ffmpeg-linux-arm64 资源后改为按架构嵌入。
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         return Some(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),

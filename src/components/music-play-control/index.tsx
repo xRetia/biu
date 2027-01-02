@@ -32,10 +32,10 @@ const MusicPlayControl = () => {
         onPress={togglePlay}
         variant="solid"
         color="primary"
-        className="size-10 min-w-10 text-white"
+        className="size-10 min-w-10"
         aria-label={isPlaying ? "暂停" : "播放"}
       >
-        {isPlaying ? <RiPauseFill size={20} className="text-white" /> : <RiPlayFill size={20} className="text-white" />}
+        {isPlaying ? <RiPauseFill size={20} /> : <RiPlayFill size={20} />}
       </IconButton>
       <IconButton
         radius="full"
