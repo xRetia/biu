@@ -28,6 +28,7 @@ const BOUNDS_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 pub(crate) const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion --autoplay-policy=no-user-gesture-required --app-user-model-id=com.biu.music";
 
 pub(crate) fn browser_args() -> String {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut args = String::from(BROWSER_ARGS);
     #[cfg(target_os = "windows")]
     if let Some(url) = crate::services::webview_proxy::url() {
