@@ -12,9 +12,11 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
 /// 便携标记文件名：放在可执行文件同目录时，Windows 判定为便携版。
+#[cfg(windows)]
 const PORTABLE_MARKER: &str = "biu-portable";
 const DATA_SUBDIR: &str = "data";
 const CACHE_SUBDIR: &str = "cache";
+#[cfg(windows)]
 const LOCAL_DATA_SUBDIR: &str = "local";
 const LOG_SUBDIR: &str = "logs";
 
@@ -67,6 +69,7 @@ pub fn cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 /// 本机本地数据目录（视频歌词增强包等）。
+#[cfg(windows)]
 pub fn local_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     resolve(LOCAL_DATA_SUBDIR, || {
         app.path()
