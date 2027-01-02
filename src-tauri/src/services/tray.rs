@@ -8,7 +8,9 @@ use tauri::{LogicalPosition, WebviewUrl, WebviewWindowBuilder};
 use crate::services::windows::{request_app_quit, show_main_window};
 
 const MENU_LABEL: &str = "tray-menu";
+#[cfg(target_os = "windows")]
 const MENU_WIDTH: f64 = 118.0;
+#[cfg(target_os = "windows")]
 const MENU_HEIGHT: f64 = 209.0;
 #[cfg(target_os = "windows")]
 /// 给菜单 CSS 阴影留出的透明边距（四周各 10px），菜单本体尺寸不变
