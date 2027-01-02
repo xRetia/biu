@@ -7,7 +7,7 @@ export const Themes: ConfigThemes = {
       background: "#14151a",
       primary: {
         DEFAULT: "#7fc79a",
-        foreground: "#14151a",
+        foreground: "#ffffff",
       },
       focus: "#7fc79a",
     },
@@ -18,7 +18,7 @@ export const Themes: ConfigThemes = {
       background: "#f6f7f5",
       primary: {
         DEFAULT: "#5a9e7c",
-        foreground: "#000000",
+        foreground: "#ffffff",
       },
       focus: "#5a9e7c",
     },
