@@ -9,6 +9,7 @@ import { PRIVACY_POLICY_URL, THIRD_PARTY_NOTICES_URL } from "@/common/constants/
 import UpdateCheckButton from "@/components/update-check-button";
 
 import ImportExport from "./export-import";
+import ProxySettings from "./proxy-settings";
 import { StorageSettings } from "./storage-settings";
 
 type SystemSettingsTabProps = {
@@ -146,6 +147,10 @@ export const SystemSettingsTab = ({
           />
         </div>
       </div>
+
+      <Divider />
+      <h2>网络</h2>
+      <ProxySettings control={control} />
 
       <Divider />
       <StorageSettings />
