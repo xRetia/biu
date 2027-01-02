@@ -79,7 +79,14 @@ export const PlaybackSettingsTab = ({ audioQuality, control }: PlaybackSettingsT
           <Controller
             control={control}
             name="reportPlayHistory"
-            render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
+            render={({ field }) => (
+              <Switch
+                aria-label="上报本机播放记录"
+                disableAnimation
+                isSelected={field.value}
+                onValueChange={field.onChange}
+              />
+            )}
           />
         </SettingRow>
       </section>
@@ -91,7 +98,14 @@ export const PlaybackSettingsTab = ({ audioQuality, control }: PlaybackSettingsT
           <Controller
             control={control}
             name="showLyricsTranslation"
-            render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
+            render={({ field }) => (
+              <Switch
+                aria-label="显示歌词翻译"
+                disableAnimation
+                isSelected={field.value}
+                onValueChange={field.onChange}
+              />
+            )}
           />
         </SettingRow>
         {/* 歌词假名注音开关：与歌词页工具栏共用同一设置，仅对日语歌词生效 */}
@@ -102,7 +116,14 @@ export const PlaybackSettingsTab = ({ audioQuality, control }: PlaybackSettingsT
           <Controller
             control={control}
             name="showLyricsFurigana"
-            render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
+            render={({ field }) => (
+              <Switch
+                aria-label="歌词假名注音"
+                disableAnimation
+                isSelected={field.value}
+                onValueChange={field.onChange}
+              />
+            )}
           />
         </SettingRow>
       </section>

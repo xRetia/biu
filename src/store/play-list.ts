@@ -826,6 +826,7 @@ export const usePlayList = create<State & Action>()(
               touchStallTracking();
               // 真正出声了，说明这首能播，连续失败计数清零
               consecutivePlayFailures = 0;
+              schedulePrefetchNextAudio();
             };
 
             audio.onseeked = () => {
@@ -1639,6 +1640,61 @@ function cacheSource(item: PlayData, source: AudioSource, videoUrl?: string) {
     entry.isDolby = source.isDolby;
     if (item.type === "mv") entry.videoUrl = videoUrl;
   });
+}
+
+/** 自动连播预取：起播稳定后提前取下一首的音频地址写回队列，切歌只剩建流。 */
+const PREFETCH_DELAY_MS = 8000;
+let prefetchTimer: number | null = null;
+let prefetchRunId = 0;
+
+function schedulePrefetchNextAudio() {
+  if (prefetchTimer !== null) window.clearTimeout(prefetchTimer);
+  const runId = ++prefetchRunId;
+  prefetchTimer = window.setTimeout(() => {
+    prefetchTimer = null;
+    void prefetchNextAudio(runId);
+  }, PREFETCH_DELAY_MS);
+}
+
+/** 只覆盖确定性候选（显式 nextId 与顺序/循环模式）；随机模式下一首要到推进时才确定，不预取。 */
+async function prefetchNextAudio(runId: number) {
+  const { playMode, list, playId, nextId, useShuffleBagRandom } = usePlayList.getState();
+  if (!list?.length || !playId || useShuffleBagRandom) return;
+  if (isSyncplayActive()) return;
+
+  let candidate: PlayData | undefined;
+  if (nextId && nextId !== playId && list.some(item => item.id === nextId)) {
+    candidate = list.find(item => item.id === nextId);
+  } else if (playMode === PlayMode.Sequence || playMode === PlayMode.Loop) {
+    const index = list.findIndex(item => item.id === playId);
+    if (index !== -1) candidate = list[(index + 1) % list.length];
+  } else {
+    return;
+  }
+  if (!candidate || candidate.source === "local" || isUrlValid(candidate.audioUrl)) return;
+
+  const quality = useSettings.getState().audioQuality;
+  const premium = quality === "auto" || quality === "lossless";
+  if (!premium && (candidate.isLossless || candidate.isDolby)) return;
+  const { bvid, cid, sid, type } = candidate;
+  const fetchSource =
+    type === "mv" && bvid && cid
+      ? () => getDashUrl(bvid, cid, quality)
+      : type === "audio" && sid
+        ? () => getAudioUrl(sid)
+        : undefined;
+  if (!fetchSource) return;
+
+  try {
+    const data = await fetchSource();
+    if (runId !== prefetchRunId) return;
+    if (!data?.audioUrl || !isUrlValid(data.audioUrl) || !isAudioSourceSupported(candidate)) return;
+    // 预取期间已切到该曲的话，正常链路会自己处理
+    if (usePlayList.getState().playId === candidate.id) return;
+    cacheSource(candidate, { ...data, audioUrl: data.audioUrl }, data.videoUrl);
+  } catch {
+    // 预取失败静默忽略，真正切歌时走完整链路并重试
+  }
 }
 
 /** 每首歌先试有效缓存，再取新地址。备用签名链接只在当前尝试期间保存在内存中。 */

@@ -94,7 +94,14 @@ export const SystemSettingsTab = ({
         <Controller
           control={control}
           name="showSearchHistory"
-          render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
+          render={({ field }) => (
+            <Switch
+              aria-label="显示搜索历史"
+              disableAnimation
+              isSelected={field.value}
+              onValueChange={field.onChange}
+            />
+          )}
         />
       </div>
 
@@ -128,7 +135,14 @@ export const SystemSettingsTab = ({
           <Controller
             control={control}
             name="autoStart"
-            render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
+            render={({ field }) => (
+              <Switch
+                aria-label="开机自启动"
+                disableAnimation
+                isSelected={field.value}
+                onValueChange={field.onChange}
+              />
+            )}
           />
         </div>
       </div>

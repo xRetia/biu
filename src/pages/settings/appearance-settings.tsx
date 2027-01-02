@@ -159,7 +159,14 @@ export const AppearanceSettingsTab = ({ control }: AppearanceSettingsTabProps) =
           <Controller
             control={control}
             name="sideMenuCollapsedCenter"
-            render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
+            render={({ field }) => (
+              <Switch
+                aria-label="侧边栏垂直居中"
+                disableAnimation
+                isSelected={field.value}
+                onValueChange={field.onChange}
+              />
+            )}
           />
         </SettingRow>
         {/* 窗口七彩跑马灯 */}
@@ -167,7 +174,14 @@ export const AppearanceSettingsTab = ({ control }: AppearanceSettingsTabProps) =
           <Controller
             control={control}
             name="marqueeEnabled"
-            render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
+            render={({ field }) => (
+              <Switch
+                aria-label="七彩跑马灯"
+                disableAnimation
+                isSelected={field.value}
+                onValueChange={field.onChange}
+              />
+            )}
           />
         </SettingRow>
       </section>
@@ -179,7 +193,14 @@ export const AppearanceSettingsTab = ({ control }: AppearanceSettingsTabProps) =
           <Controller
             control={control}
             name="uiCompatMode"
-            render={({ field }) => <Switch disableAnimation isSelected={field.value} onValueChange={field.onChange} />}
+            render={({ field }) => (
+              <Switch
+                aria-label="启用 UI 兼容模式"
+                disableAnimation
+                isSelected={field.value}
+                onValueChange={field.onChange}
+              />
+            )}
           />
         </SettingRow>
       </section>

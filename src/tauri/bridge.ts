@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import axios from "axios";
 
 import { decodeKrcText } from "@/common/utils/lyric-words";
@@ -310,6 +311,55 @@ if (isTauri()) {
   resolveBridgeReady();
 }
 
+// 窗口最大化/全屏状态：订阅窗口 resize 事件（最大化与全屏切换都会触发尺寸变化），
+// 变化时才查询并通知订阅者，替代此前每个订阅者各自 400ms 的轮询。
+type WindowStateSubscriber = (value: boolean) => void;
+const maximizeSubscribers = new Set<WindowStateSubscriber>();
+const fullscreenSubscribers = new Set<WindowStateSubscriber>();
+let maximizeState: boolean | undefined;
+let fullscreenState: boolean | undefined;
+let windowStateListenerAttached = false;
+let windowStateNotifyTimer: number | null = null;
+let windowStateFallbackTimer: number | null = null;
+
+const notifyWindowStateChanged = () => {
+  if (windowStateNotifyTimer !== null) return;
+  windowStateNotifyTimer = window.setTimeout(() => {
+    windowStateNotifyTimer = null;
+    void (async () => {
+      try {
+        const [maximized, fullscreen] = await Promise.all([
+          invoke<boolean>("window_is_maximized"),
+          invoke<boolean>("window_is_fullscreen"),
+        ]);
+        if (maximized !== maximizeState) {
+          maximizeState = maximized;
+          maximizeSubscribers.forEach(cb => cb(maximized));
+        }
+        if (fullscreen !== fullscreenState) {
+          fullscreenState = fullscreen;
+          fullscreenSubscribers.forEach(cb => cb(fullscreen));
+        }
+      } catch {
+        // 忽略查询失败
+      }
+    })();
+  }, 150);
+};
+
+const ensureWindowStateTracking = () => {
+  if (windowStateListenerAttached) return;
+  windowStateListenerAttached = true;
+  getCurrentWindow()
+    .onResized(() => notifyWindowStateChanged())
+    .catch(() => {
+      // 事件订阅失败（非 Tauri 环境等）退回低频轮询兜底
+      if (windowStateFallbackTimer === null) {
+        windowStateFallbackTimer = window.setInterval(() => notifyWindowStateChanged(), 2000);
+      }
+    });
+};
+
 const tauriElectron = {
   videoLyrics: detectPlatform() === "windows" ? videoLyrics : undefined,
   getStore: (name: string) => invoke("store_get", { name }),
@@ -367,52 +417,20 @@ const tauriElectron = {
   },
   isMaximized: () => invoke<boolean>("window_is_maximized"),
   onWindowMaximizeChange: (cb: (isMaximized: boolean) => void) => {
-    let disposed = false;
-    let last: boolean | undefined;
-
-    const check = async () => {
-      if (disposed) return;
-      try {
-        const value = await invoke<boolean>("window_is_maximized");
-        if (!disposed && value !== last) {
-          last = value;
-          cb(value);
-        }
-      } catch {
-        // 忽略查询失败
-      }
-    };
-
-    void check();
-    const timer = window.setInterval(() => void check(), 400);
+    maximizeSubscribers.add(cb);
+    ensureWindowStateTracking();
+    notifyWindowStateChanged();
     return () => {
-      disposed = true;
-      window.clearInterval(timer);
+      maximizeSubscribers.delete(cb);
     };
   },
   isFullScreen: () => invoke<boolean>("window_is_fullscreen"),
   onWindowFullScreenChange: (cb: (isFullScreen: boolean) => void) => {
-    let disposed = false;
-    let last: boolean | undefined;
-
-    const check = async () => {
-      if (disposed) return;
-      try {
-        const value = await invoke<boolean>("window_is_fullscreen");
-        if (!disposed && value !== last) {
-          last = value;
-          cb(value);
-        }
-      } catch {
-        // 忽略查询失败
-      }
-    };
-
-    void check();
-    const timer = window.setInterval(() => void check(), 400);
+    fullscreenSubscribers.add(cb);
+    ensureWindowStateTracking();
+    notifyWindowStateChanged();
     return () => {
-      disposed = true;
-      window.clearInterval(timer);
+      fullscreenSubscribers.delete(cb);
     };
   },
   toggleDevTools: () => {
