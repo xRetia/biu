@@ -32,6 +32,17 @@ mingw32-make -j
 
 配置项与 Windows 相同，去掉 `--toolchain=msvc --disable-x86asm`，用系统 `make -j`。
 
+## 在 GitHub Actions 上构建（推荐，不占本地磁盘）
+
+`.github/workflows/ffmpeg-build.yml`（FFmpeg Binary Builder，手动触发）会在 GitHub 上为 6 个平台编译嵌入用二进制并上传 artifact：
+
+- `windows-x64`（windows-latest，MSVC x64）、`windows-arm64`（windows-11-arm，MSVC ARM64，原生）
+- `linux-x64`（ubuntu-22.04）、`linux-arm64`（ubuntu-22.04 + gcc-aarch64-linux-gnu 交叉）
+- `macos-x64`（macos-13）、`macos-arm64`（macos-14）
+
+构建参数与本文档一致，产物名即 `resources/ffmpeg/` 下的文件名。在 Actions 页面 Run workflow，跑完下载对应 artifact 覆盖到 `src-tauri/resources/ffmpeg/` 即可；版本固定 `FFMPEG_REF: n8.1`。
+> 拿到 `ffmpeg-win-arm64.exe` 后，需把 `download.rs` 的 Windows 分支按 `target_arch` 拆开：arm64 嵌入 win-arm64，x64 嵌入 `ffmpeg.exe`。
+
 ## Linux arm64 嵌入二进制（resources/ffmpeg/ffmpeg-linux-arm64）
 
 在 Windows 上用 zig（0.17.1）+ FFmpeg n8.1 交叉编译，配置项与上面一致，另加 `--enable-cross-compile --target-os=linux --arch=aarch64`：

@@ -1,0 +1,122 @@
+name: FFmpeg Binary Builder
+
+# 在 GitHub Actions 上编译嵌入用的精简 ffmpeg 二进制（src-tauri/resources/ffmpeg/），
+# 避免本地下载/编译占磁盘。参数与 src-tauri/resources/ffmpeg-libs/README.md 的记录一致。
+# 手动触发后在 run 页面下载各平台 artifact，覆盖到 src-tauri/resources/ffmpeg/ 对应文件。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FFMPEG_REF: n8.1
+
+jobs:
+  build:
+    name: build-${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            os: windows-latest
+            artifact: ffmpeg.exe
+          # 原生 Windows arm64：windows-11-arm runner + ARM64 MSVC 工具链
+          - target: windows-arm64
+            os: windows-11-arm
+            artifact: ffmpeg-win-arm64.exe
+          - target: linux-x64
+            os: ubuntu-22.04
+            artifact: ffmpeg-linux
+          - target: linux-arm64
+            os: ubuntu-22.04
+            artifact: ffmpeg-linux-arm64
+          - target: macos-x64
+            os: macos-13
+            artifact: ffmpeg-mac-x64
+          - target: macos-arm64
+            os: macos-14
+            artifact: ffmpeg-mac-arm64
+    steps:
+      - name: 安装 Linux 构建工具
+        if: startsWith(matrix.target, 'linux')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make nasm gcc-aarch64-linux-gnu
+
+      - name: 安装 macOS 构建工具
+        if: startsWith(matrix.target, 'macos')
+        run: |
+          if [ "${{ matrix.target }}" = "macos-x64" ]; then brew install nasm; fi
+
+      - name: 编译 FFmpeg（Linux / macOS）
+        if: "!startsWith(matrix.target, 'windows')"
+        env:
+          TARGET: ${{ matrix.target }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$FFMPEG_REF" https://github.com/FFmpeg/FFmpeg.git "$RUNNER_TEMP/FFmpeg"
+          cd "$RUNNER_TEMP/FFmpeg"
+          COMMON=(
+            --disable-debug --disable-doc --disable-ffplay --disable-ffprobe
+            --disable-avdevice --disable-swscale --disable-network
+            --disable-everything --enable-protocol=file
+            --enable-demuxer=mov,matroska,flac,mp3,aac,mpegts
+            --enable-muxer=mp4,ipod,matroska,flac,mp3
+            --enable-parser=aac,h264,hevc,mp3,flac,vorbis,opus
+            --enable-bsf=aac_adtstoasc,h264_metadata,hevc_metadata
+            --enable-small --disable-shared --enable-static
+          )
+          EXTRA=()
+          if [ "$TARGET" = "linux-arm64" ]; then
+            EXTRA=(--enable-cross-compile --target-os=linux --arch=aarch64 --cross-prefix=aarch64-linux-gnu-)
+          fi
+          ./configure "${EXTRA[@]}" "${COMMON[@]}"
+          NPROC=$(sysctl -n hw.ncpu 2>/dev/null || nproc)
+          make -j"$NPROC" ffmpeg
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp ffmpeg "$GITHUB_WORKSPACE/out/$ARTIFACT"
+          chmod +x "$GITHUB_WORKSPACE/out/$ARTIFACT"
+          ls -la "$GITHUB_WORKSPACE/out/$ARTIFACT"
+          sha256sum "$GITHUB_WORKSPACE/out/$ARTIFACT" 2>/dev/null || shasum -a 256 "$GITHUB_WORKSPACE/out/$ARTIFACT"
+          # 同架构构建可直接跑版本校验；linux-arm64 交叉产物只做 ELF 头校验
+          if [ "$TARGET" = "linux-arm64" ]; then
+            od -A d -t x1 -N 20 "$GITHUB_WORKSPACE/out/$ARTIFACT"
+          else
+            "$GITHUB_WORKSPACE/out/$ARTIFACT" -version | head -3
+          fi
+
+      - name: 编译 FFmpeg（Windows MSVC）
+        if: startsWith(matrix.target, 'windows')
+        shell: cmd
+        env:
+          TARGET: ${{ matrix.target }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VS_DIR=%%i"
+          if "%TARGET%"=="windows-x64" (
+            call "%VS_DIR%\VC\Auxiliary\Build\vcvars64.bat"
+          ) else (
+            call "%VS_DIR%\VC\Auxiliary\Build\vcvarsall.bat" arm64
+          )
+          if not exist "C:\msys64\usr\bin\make.exe" C:\msys64\usr\bin\pacman.exe -S --noconfirm make
+          set "PATH=C:\msys64\usr\bin;C:\Program Files\Git\bin;%PATH%"
+          git clone --depth 1 --branch %FFMPEG_REF% https://github.com/FFmpeg/FFmpeg.git "%RUNNER_TEMP%\FFmpeg"
+          cd /d "%RUNNER_TEMP%\FFmpeg"
+          bash -c "./configure --toolchain=msvc --disable-x86asm --disable-debug --disable-doc --disable-ffplay --disable-ffprobe --disable-avdevice --disable-swscale --disable-network --disable-everything --enable-protocol=file --enable-demuxer=mov,matroska,flac,mp3,aac,mpegts --enable-muxer=mp4,ipod,matroska,flac,mp3 --enable-parser=aac,h264,hevc,mp3,flac,vorbis,opus --enable-bsf=aac_adtstoasc,h264_metadata,hevc_metadata --enable-small --disable-shared --enable-static && make -j8 ffmpeg"
+          mkdir "%GITHUB_WORKSPACE%\out"
+          copy /Y ffmpeg "%GITHUB_WORKSPACE%\out\%ARTIFACT%"
+          dir "%GITHUB_WORKSPACE%\out\%ARTIFACT%"
+          "%GITHUB_WORKSPACE%\out\%ARTIFACT%" -version
+          certutil -hashfile "%GITHUB_WORKSPACE%\out\%ARTIFACT%" SHA256
+
+      - name: 上传产物
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: out/${{ matrix.artifact }}
+          if-no-files-found: error
