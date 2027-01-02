@@ -460,7 +460,7 @@ mod tests {
 
     #[test]
     fn switching_source_or_reloading_revokes_live_connections_and_pending_dialogs() {
-        super::super::audio_proxy::start().unwrap();
+        super::super::audio_proxy::start(None).unwrap();
         let tmp =
             std::env::temp_dir().join(format!("biu-preview-{:032x}.mp4", rand::random::<u128>()));
         std::fs::write(&tmp, b"preview").unwrap();

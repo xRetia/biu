@@ -37,7 +37,10 @@ pub fn run() {
             if let Err(error) = services::webview_proxy::start() {
                 crate::backend_log!("ERROR", "[webview-proxy] 启动失败: {error}");
             }
-            if let Err(error) = services::audio_proxy::start() {
+            let audio_cache_dir = services::paths::cache_dir(app.handle())
+                .ok()
+                .map(|dir| dir.join("audio"));
+            if let Err(error) = services::audio_proxy::start(audio_cache_dir) {
                 crate::backend_log!("ERROR", "[audio-proxy] 启动失败: {error}");
             }
             if let Ok(data_dir) = services::paths::data_dir(app.handle()) {
