@@ -19,6 +19,13 @@ export type SearchVideoProps = {
   getScrollElement: () => HTMLElement | null;
 };
 
+const getErrorToastTitle = (err: unknown, fallback: string) => {
+  const e = err as { code?: unknown; response?: { data?: { code?: unknown } } };
+  return e?.code === -352 || e?.response?.data?.code === -352
+    ? "搜索触发 B 站风控，未登录状态更易触发，建议登录 B 站账号后重试"
+    : fallback;
+};
+
 export default function SearchVideo({ keyword, getScrollElement }: SearchVideoProps) {
   const displayMode = useSettings(state => state.displayMode);
 
@@ -59,8 +66,8 @@ export default function SearchVideo({ keyword, getScrollElement }: SearchVideoPr
         return newList;
       });
       setPage(nextPage);
-    } catch {
-      addToast({ title: "加载更多失败", color: "danger" });
+    } catch (err) {
+      addToast({ title: getErrorToastTitle(err, "加载更多失败"), color: "danger" });
     } finally {
       setLoadingMore(false);
     }
@@ -76,8 +83,8 @@ export default function SearchVideo({ keyword, getScrollElement }: SearchVideoPr
       const { items, total } = await fetchPage(1);
       setList(items);
       setHasMore(items.length < total);
-    } catch {
-      addToast({ title: "加载失败", color: "danger" });
+    } catch (err) {
+      addToast({ title: getErrorToastTitle(err, "加载失败"), color: "danger" });
     } finally {
       setInitialLoading(false);
     }

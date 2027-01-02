@@ -35,7 +35,10 @@ const mockGeetest4 = (act: (on: Handlers) => void, result: typeof v4Result | fal
 };
 
 const blocked = () =>
-  ({ data: { code: -352, data: { v_voucher: "voucher" } }, config: { url: "/x/test", params: { mid: 1 } } }) as never;
+  ({
+    data: { code: -352, message: "风控校验失败", data: { v_voucher: "voucher" } },
+    config: { url: "/x/test", params: { mid: 1 } },
+  }) as never;
 
 beforeEach(() => {
   vi.stubGlobal("electron", { getCookie: vi.fn().mockResolvedValue("csrf"), setCookie });
@@ -81,13 +84,19 @@ test.each([
   expect(mocks.retry).not.toHaveBeenCalled();
 });
 
-test("B 站不认可结果时提示用户并返回原响应", async () => {
+test.each([
+  ["校验码非 0", { code: 100001, message: "验证码校验失败", data: null }],
+  ["未返回 grisk_id", { code: 0, message: "OK", data: { is_valid: 1, grisk_id: "" } }],
+])("B 站不认可结果（%s）时提示登录并透传原始 -352 错误", async (_name, validateRes) => {
   mockGeetest4(on => on.success());
-  mocks.validate.mockResolvedValue({ code: 100001, message: "验证码校验失败", data: null });
+  mocks.validate.mockResolvedValue(validateRes);
   const response = blocked();
 
-  await expect(geetestInterceptors(response)).resolves.toBe(response);
-  expect(mocks.toast).toHaveBeenCalledWith({ title: "验证码校验失败", color: "danger" });
+  await expect(geetestInterceptors(response)).rejects.toMatchObject({ code: -352, message: "风控校验失败" });
+  expect(mocks.toast).toHaveBeenCalledExactlyOnceWith({
+    title: "验证未通过，未登录状态更易触发 B 站风控，建议登录 B 站账号后重试",
+    color: "danger",
+  });
   expect(mocks.retry).not.toHaveBeenCalled();
 });
 

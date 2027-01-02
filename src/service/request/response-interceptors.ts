@@ -38,7 +38,14 @@ export const geetestInterceptors = async (response: AxiosResponse) => {
         return axios(config);
       }
       const { addToast } = await import("@heroui/react");
-      addToast({ title: (validateRes.code !== 0 && validateRes.message) || "验证未通过", color: "danger" });
+      addToast({
+        title: "验证未通过，未登录状态更易触发 B 站风控，建议登录 B 站账号后重试",
+        color: "danger",
+      });
+      // 保留原始 -352 错误，避免调用方把风控响应当空结果处理
+      const error = new Error(response?.data?.message || "请求被 B 站风控拦截") as Error & { code?: number };
+      error.code = response?.data?.code;
+      throw error;
     }
   }
   return response;
