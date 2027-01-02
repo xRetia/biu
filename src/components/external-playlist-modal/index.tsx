@@ -595,41 +595,18 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
       {phase !== "input" && renderKugouLoginPanel()}
       {phase === "input" ? (
         <>
-          <div className="space-y-1.5">
-            <div className="text-sm font-medium">通过 PlaylistOut 导入</div>
-            <p className="text-foreground-400 text-xs">导入 PlaylistOut 导出的 JSON，或前往 PlaylistOut 获取歌单链接</p>
-            <div className="flex gap-2">
-              <input
-                ref={jsonInputRef}
-                type="file"
-                accept=".json,application/json"
-                hidden
-                onChange={handleJsonFileChange}
-              />
-              <Button
-                variant="flat"
-                startContent={<RiExternalLinkLine size={16} />}
-                onPress={() => void window.electron.openExternal(PLAYLIST_OUT_HOME_URL)}
-              >
-                前往 PlaylistOut
-              </Button>
-              <Button
-                variant="flat"
-                startContent={<RiFileTextLine size={16} />}
-                onPress={() => jsonInputRef.current?.click()}
-                isDisabled={loading}
-              >
-                导入 JSON
-              </Button>
+          <div className="bg-danger/10 rounded-medium flex items-start gap-2 p-3">
+            <RiErrorWarningLine size={16} className="text-danger mt-0.5 flex-none" />
+            <div className="space-y-1">
+              <div className="text-danger text-sm font-medium">支持多平台歌单</div>
+              <div className="text-foreground-400 text-xs leading-relaxed">
+                网易云、QQ 音乐、酷狗、酷我、汽水、咪咕、Spotify、Apple Music、YouTube
+                音乐的歌单链接、分享短链或分享文本，统一由 PlaylistOut 解析。
+              </div>
+              <div className="text-foreground-400 text-xs leading-relaxed">
+                酷狗登录后可导入完整歌单；酷狗收藏列表分享链接（m.kugou.com/songlist/gcid_…）仅展示前 10 首预览。
+              </div>
             </div>
-          </div>
-          <div className="bg-danger/10 rounded-medium flex items-start gap-1.5 p-2.5">
-            <RiErrorWarningLine size={14} className="text-danger mt-0.5 flex-none" />
-            <p className="text-danger text-xs leading-relaxed">
-              支持网易云、QQ 音乐、酷狗、酷我、汽水、咪咕、Spotify、Apple Music、YouTube
-              音乐的歌单链接、分享短链或分享文本，统一由 PlaylistOut
-              解析。酷狗登录后可导入完整歌单；酷狗收藏列表分享链接（m.kugou.com/songlist/gcid_…）仅展示前 10 首预览
-            </p>
           </div>
           <Tabs
             aria-label="输入方式"
@@ -673,6 +650,34 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
               />
             </Tab>
           </Tabs>
+          <div className="space-y-1.5">
+            <div className="text-sm font-medium">通过 PlaylistOut 导入</div>
+            <p className="text-foreground-400 text-xs">导入 PlaylistOut 导出的 JSON，或前往 PlaylistOut 获取歌单链接</p>
+            <div className="flex gap-2">
+              <input
+                ref={jsonInputRef}
+                type="file"
+                accept=".json,application/json"
+                hidden
+                onChange={handleJsonFileChange}
+              />
+              <Button
+                variant="flat"
+                startContent={<RiExternalLinkLine size={16} />}
+                onPress={() => void window.electron.openExternal(PLAYLIST_OUT_HOME_URL)}
+              >
+                前往 PlaylistOut
+              </Button>
+              <Button
+                variant="flat"
+                startContent={<RiFileTextLine size={16} />}
+                onPress={() => jsonInputRef.current?.click()}
+                isDisabled={loading}
+              >
+                导入 JSON
+              </Button>
+            </div>
+          </div>
           {renderKugouLoginPanel()}
           <div className="flex flex-wrap items-center justify-end gap-2">
             {kugouLoggedIn ? (
@@ -683,7 +688,7 @@ const ExternalPlaylistImportFlow = ({ onFinished, onBusyChange }: Props) => {
                 </Button>
               </>
             ) : (
-              <Button color="primary" onPress={() => void openKugouLogin()} isLoading={kugouLoginLoading}>
+              <Button onPress={() => void openKugouLogin()} isLoading={kugouLoginLoading}>
                 登录酷狗 (可选)
               </Button>
             )}
