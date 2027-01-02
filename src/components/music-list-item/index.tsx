@@ -125,7 +125,6 @@ const MusicListItem = ({
                   width="100%"
                   height="100%"
                   className="m-0"
-                  loading="lazy"
                   params="192w_108h_1c.avif"
                 />
                 {!isPlay && typeof onPress === "function" && (
